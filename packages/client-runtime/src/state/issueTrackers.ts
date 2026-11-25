@@ -106,28 +106,48 @@ export function issueTrackerSummary(
   bindings: IssueTrackerConnectionList["bindings"],
   resolve: MFunctionType = mFallback,
 ): string {
-  if (!tracker.connected)
-    return knownTrackerSentence(
-      `Not connected. Add a ${tracker.credential.label.toLowerCase()} to list its issues.`,
-      [msg("Not connected. Add a personal api key to list its issues.")],
-      resolve,
-    );
+  if (!tracker.connected) {
+    const credential = tracker.credential.label.toLowerCase();
+    return tracker.server === undefined
+      ? knownTrackerSentence(
+          `Not connected. Add a ${credential} to list its issues.`,
+          [msg("Not connected. Add a personal api key to list its issues.")],
+          resolve,
+        )
+      : knownTrackerSentence(
+          `Not connected. Add a ${tracker.server.label.toLowerCase()} and a ${credential} to list its issues.`,
+          [msg("Not connected. Add a server url and a personal access token to list its issues.")],
+          resolve,
+        );
+  }
   if (tracker.account === null)
     return tracker.detail ?? resolve(msg("The saved credential was rejected."));
   const linked = Object.values(bindings).filter((binding) =>
     issueTrackerBindingIsFor(binding, tracker),
   ).length;
+  const account = tracker.account;
   return linked === 0
-    ? knownTrackerSentence(
-        `Connected as ${tracker.account} · no projects linked yet. Pick a ${tracker.scopeNoun} for a project to list its issues.`,
-        [
-          msg(
-            "Connected as {account} · no projects linked yet. Pick a team for a project to list its issues.",
-            { account: tracker.account },
-          ),
-        ],
-        resolve,
-      )
+    ? tracker.server === undefined
+      ? knownTrackerSentence(
+          `Connected as ${account} · no projects linked yet. Pick a ${tracker.scopeNoun} for a project to list its issues.`,
+          [
+            msg(
+              "Connected as {account} · no projects linked yet. Pick a team for a project to list its issues.",
+              { account },
+            ),
+          ],
+          resolve,
+        )
+      : knownTrackerSentence(
+          `Connected as ${account} · no projects linked yet. Bind a ${tracker.displayName} ${tracker.scopeNoun} to one of your projects to list its issues.`,
+          [
+            msg(
+              "Connected as {account} · no projects linked yet. Bind a Jira project to one of your projects to list its issues.",
+              { account },
+            ),
+          ],
+          resolve,
+        )
     : resolve(
         msg(
           "{count, plural, one {Connected as {account} · {count} project linked} other {Connected as {account} · {count} projects linked}}",

@@ -5,6 +5,7 @@ import {
   type IssueTrackerConnectionList,
   type RepositoryIdentity,
 } from "@t3tools/contracts";
+import { JIRA_KIND, parseJiraIssueUrl } from "@t3tools/issue-tracker-jira/shared/issueUrl";
 import {
   LINEAR_HOST,
   LINEAR_KIND,
@@ -62,12 +63,12 @@ function parseIssueLink(
 }
 
 function parseStandaloneIssueLink(url: string) {
-  try {
-    const link = parseLinearIssueUrl(new URL(url));
-    return link === null ? null : { tracker: LINEAR_KIND, link };
-  } catch {
-    return null;
-  }
+  if (!URL.canParse(url)) return null;
+  const parsed = new URL(url);
+  const linear = parseLinearIssueUrl(parsed);
+  if (linear !== null) return { tracker: LINEAR_KIND, link: linear };
+  const jira = parseJiraIssueUrl(parsed);
+  return jira === null ? null : { tracker: JIRA_KIND, link: jira };
 }
 
 /** Whether `url` is a standalone tracker's issue link, which only bindings can resolve. */
@@ -77,13 +78,14 @@ export function isStandaloneIssueLink(url: string): boolean {
 
 /** A cheap pre-check, so text without such a link never asks for the bindings. */
 export function mayContainStandaloneIssueLink(text: string): boolean {
-  return text.includes(`${LINEAR_HOST}/`);
+  return text.includes(`${LINEAR_HOST}/`) || text.includes("/browse/");
 }
 
 /**
  * A standalone tracker link resolves through the project bound to its scope, else any bound to
  * the tracker, and only through an account whose credential reaches the workspace it names: team
- * keys repeat across workspaces, so a link elsewhere stays an ordinary link.
+ * keys repeat across workspaces, and any server has `/browse/` pages, so a link elsewhere stays an
+ * ordinary link.
  */
 function resolveStandaloneIssueLink<Project extends LinkProject>(
   url: string,

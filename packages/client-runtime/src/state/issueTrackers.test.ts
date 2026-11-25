@@ -9,6 +9,7 @@ import {
   boundIssueTrackerScopes,
   issueTrackerBindingFor,
   issueTrackerScopeOptions,
+  issueTrackerSummary,
 } from "./issueTrackers.ts";
 
 describe("issueTrackerScopeOptions", () => {
@@ -51,5 +52,35 @@ describe("boundIssueTrackerScopes", () => {
     expect(binding).toEqual({ ...second, scope: "ENG", additionalScopes: ["OPS"] });
     expect(boundIssueTrackerScopes(second, binding)).toEqual(["ENG", "OPS"]);
     expect(boundIssueTrackerScopes({ tracker }, binding)).toEqual([]);
+  });
+});
+
+describe("issueTrackerSummary", () => {
+  const jira = {
+    tracker: IssueTrackerKind.make("jira"),
+    displayName: "Jira",
+    host: null,
+    scopeNoun: "project",
+    server: { label: "Server URL", placeholder: "https://jira.example.com" },
+    credential: { label: "Personal access token", helpUrl: null },
+    connected: false,
+    account: null,
+    detail: null,
+    scopes: [],
+  };
+
+  it("asks a self-hosted tracker for its server and credential, and says what to bind", () => {
+    expect(issueTrackerSummary(jira, {})).toBe(
+      "Not connected. Add a server url and a personal access token to list its issues.",
+    );
+    const accountId = IssueTrackerAccountId.make("a");
+    const connected = { ...jira, accountId, connected: true, account: "julius" };
+    expect(issueTrackerSummary(connected, {})).toBe(
+      "Connected as julius · no projects linked yet. Bind a Jira project to one of your projects to list its issues.",
+    );
+    const bound = { tracker: jira.tracker, accountId, scope: "PROJ" };
+    expect(issueTrackerSummary(connected, { p1: bound } as never)).toBe(
+      "Connected as julius · 1 project linked",
+    );
   });
 });

@@ -7,7 +7,11 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { resolveIssueLinkTarget } from "./issueLinks.ts";
+import {
+  isStandaloneIssueLink,
+  mayContainStandaloneIssueLink,
+  resolveIssueLinkTarget,
+} from "./issueLinks.ts";
 
 const project = (id: string, repository: string, origin?: string) =>
   ({
@@ -158,6 +162,77 @@ describe("resolveIssueLinkTarget", () => {
       both("https://linear.app/othercorp/issue/WEB-17"),
       both("https://linear.app/acme/issue/WEB-17"),
     ]).toEqual(["p2", "p1"]);
+  });
+
+  it("reads a Jira link only on the connected server it names, context path included", () => {
+    const jira = IssueTrackerKind.make("jira");
+    const connection = (accountId: string, workspace: string) => ({
+      tracker: jira,
+      displayName: "Jira",
+      host: workspace,
+      scopeNoun: "project",
+      server: { label: "Server URL", placeholder: "https://jira.example.com" },
+      credential: { label: "Personal access token", helpUrl: null },
+      accountId: IssueTrackerAccountId.make(accountId),
+      connected: true,
+      account: "julius",
+      detail: null,
+      workspace,
+      scopes: [],
+    });
+    const [p1, p2] = [ProjectId.make("p1"), ProjectId.make("p2")];
+    const trackers = {
+      trackers: [connection("root", "jira.corp")],
+      accounts: [connection("ctx", "jira.corp/jira")],
+      bindings: {},
+      accountBindings: {
+        [p1]: { tracker: jira, accountId: IssueTrackerAccountId.make("root"), scope: "PROJ" },
+        [p2]: {
+          tracker: jira,
+          accountId: IssueTrackerAccountId.make("ctx"),
+          scope: "OPS",
+          additionalScopes: ["PROJ"],
+        },
+      },
+    };
+    const resolve = (url: string) => resolveIssueLinkTarget({ url, projects, trackers });
+
+    expect(resolve("https://jira.corp/browse/PROJ-7")?.ref).toEqual({
+      projectId: "p1",
+      tracker: "jira",
+      host: "jira.corp",
+      scope: "PROJ",
+      key: "PROJ-7",
+    });
+    expect(resolve("https://Jira.Corp/jira/browse/PROJ-7")?.ref).toEqual({
+      projectId: "p2",
+      tracker: "jira",
+      host: "jira.corp/jira",
+      scope: "PROJ",
+      key: "PROJ-7",
+    });
+    // A project of another scope on the server still reads the link, read-only.
+    expect(resolve("https://jira.corp/jira/browse/NEW-1")?.ref).toMatchObject({
+      projectId: "p2",
+      scope: "NEW",
+    });
+    // Another server, another context path, or a server nobody connected is an ordinary link.
+    expect(resolve("https://jira.corp/other/browse/PROJ-7")).toBeNull();
+    expect(resolve("https://jira.evil.example/browse/PROJ-7")).toBeNull();
+    expect(resolveIssueLinkTarget({ url: "https://jira.corp/browse/PROJ-7", projects })).toBeNull();
+    // A rejected token does not vouch for its server.
+    expect(
+      resolveIssueLinkTarget({
+        url: "https://jira.corp/browse/PROJ-7",
+        projects,
+        trackers: { ...trackers, trackers: [{ ...trackers.trackers[0]!, account: null }] },
+      }),
+    ).toBeNull();
+
+    expect(isStandaloneIssueLink("https://jira.corp/jira/browse/PROJ-7")).toBe(true);
+    expect(isStandaloneIssueLink("https://jira.corp/projects/PROJ")).toBe(false);
+    expect(mayContainStandaloneIssueLink("see https://jira.corp/browse/PROJ-7")).toBe(true);
+    expect(mayContainStandaloneIssueLink("nothing to see")).toBe(false);
   });
 
   it.each([
