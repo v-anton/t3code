@@ -6,7 +6,6 @@ import * as SourceControlRateLimit from "@t3tools/source-control-core/server/Sou
 import {
   IssueTrackerAccountId,
   IssueTrackerKind,
-  type IssueTrackerProjectBinding,
   SourceControlProviderKind,
   type OrchestrationProjectShell,
   type ProjectId,
@@ -18,6 +17,10 @@ import {
   type TrackerIssueDetail,
 } from "@t3tools/source-control-core/server/IssueTracker";
 import { IssueTrackerAccount } from "@t3tools/source-control-core/server/IssueTrackerHost";
+import {
+  normalizeJiraServerUrl,
+  parseJiraIssueUrl,
+} from "@t3tools/issue-tracker-jira/shared/issueUrl";
 
 import { PersistenceSqlError } from "../persistence/Errors.ts";
 import * as IssueTrackerBindings from "../persistence/IssueTrackerBindings.ts";
@@ -68,6 +71,33 @@ function fakeStandaloneTracker(
         ? null
         : { host: "linear.app", workspace, scope: "ENG", key: "ENG-1" };
     },
+    probeCredential: () => Effect.succeed({ account: "julius", scopes: [] }),
+  };
+}
+
+/** A tracker on the user's own server: each account files its issues under that server's host. */
+function fakeSelfHostedTracker(): StandaloneIssueTrackerApi {
+  const JIRA = IssueTrackerKind.make("jira");
+  return {
+    ...fakeTracker({
+      getIssue: (input) =>
+        Effect.succeed({
+          ...issue(input.key),
+          url: `https://${input.host}/browse/${input.key}`,
+          displayKey: input.key,
+        }),
+    }),
+    kind: JIRA,
+    standalone: {
+      tracker: JIRA,
+      displayName: "Jira",
+      host: null,
+      scopeNoun: "project",
+      server: { label: "Server URL", placeholder: "https://jira.example.com" },
+      credential: { label: "Personal access token", helpUrl: null },
+    },
+    parseIssueUrl: parseJiraIssueUrl,
+    normalizeServerUrl: normalizeJiraServerUrl,
     probeCredential: () => Effect.succeed({ account: "julius", scopes: [] }),
   };
 }
@@ -158,7 +188,7 @@ function fakeTracker(overrides: Partial<IssueTrackerApi> = {}): IssueTrackerApi 
 function makeService(input: {
   readonly projects: ReadonlyArray<OrchestrationProjectShell>;
   readonly trackers: ReadonlyArray<IssueTrackerApi>;
-  readonly bindings?: Record<string, IssueTrackerProjectBinding>;
+  readonly bindings?: Record<string, IssueTrackerBindings.StoredIssueTrackerBinding>;
   readonly readBindings?: ReturnType<
     IssueTrackerBindings.IssueTrackerBindingsRepository["Service"]["list"]
   >;
@@ -733,6 +763,48 @@ describe("IssueService with a standalone tracker", () => {
         ),
       ).toMatchObject({ projectId: "eng", writable: true });
     }),
+  );
+
+  it.effect(
+    "serves a self-hosted link through the account on exactly its server and context path",
+    () =>
+      Effect.gen(function* () {
+        const JIRA = IssueTrackerKind.make("jira");
+        const binding = (id: string, serverUrl: string) => ({
+          tracker: JIRA,
+          accountId: IssueTrackerAccountId.make(id),
+          scope: "PROJ",
+          serverUrl,
+        });
+        const service = yield* makeService({
+          projects: [project({ id: "root" }), project({ id: "context" })],
+          trackers: [fakeSelfHostedTracker()],
+          bindings: {
+            root: binding("a", "https://jira.corp"),
+            context: binding("b", "https://jira.corp/Jira"),
+          },
+        });
+        expect(yield* service.resolveUrl("https://jira.corp/jira/browse/PROJ-1")).toMatchObject({
+          projectId: "context",
+          host: "jira.corp/jira",
+          scope: "PROJ",
+          key: "PROJ-1",
+          writable: true,
+        });
+        expect(yield* service.resolveUrl("https://jira.corp/browse/PROJ-1")).toMatchObject({
+          projectId: "root",
+          host: "jira.corp",
+        });
+        const listed = yield* service.list({ state: "open" });
+        expect(listed.scopes?.map((scope) => [scope.projectId, scope.host])).toEqual([
+          ["root", "jira.corp"],
+          ["context", "jira.corp/jira"],
+        ]);
+        expect(
+          (yield* service.resolveUrl("https://jira.elsewhere/browse/PROJ-1").pipe(Effect.result))
+            ._tag,
+        ).toBe("Failure");
+      }),
   );
 
   it.effect("rejects a URL from another workspace with the same team and issue key", () =>
