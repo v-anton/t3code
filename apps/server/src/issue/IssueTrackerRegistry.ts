@@ -44,6 +44,7 @@ const make = Effect.gen(function* () {
   return fromTrackers([...drivers.flatMap(({ instance }) => instance.issues ?? []), ...standalone]);
 });
 
+/** Needs the bindings repository, which the host reads each account's server from. */
 export const layer = Layer.effect(IssueTrackerRegistry, make).pipe(
   Layer.provide(Layer.merge(BuiltInDrivers.layer, IssueTrackerHostLive.layer)),
 );

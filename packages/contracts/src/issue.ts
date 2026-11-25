@@ -31,8 +31,9 @@ export const IssueTrackerKind = TrimmedNonEmptyString.check(
 export type IssueTrackerKind = typeof IssueTrackerKind.Type;
 
 /**
- * One saved account of a standalone tracker. A tracker's first account has none: it predates
- * accounts, and keeps its credential and bindings unchanged.
+ * One saved account of a standalone tracker. A tracker's first account has none when it predates
+ * accounts, and keeps its credential and bindings unchanged. A tracker served from a server of
+ * the user's own gives every account an id.
  */
 export const IssueTrackerAccountId = TrimmedNonEmptyString.check(
   Schema.isMaxLength(64),
@@ -573,6 +574,18 @@ export const IssueLinkedThreadsResult = Schema.Struct({
 export type IssueLinkedThreadsResult = typeof IssueLinkedThreadsResult.Type;
 
 /**
+ * The address a tracker served from the user's own server is connected to. Its presence is what
+ * marks the tracker as self-hosted.
+ */
+export const StandaloneIssueTrackerServerField = Schema.Struct({
+  /** What the tracker calls the address: "Server URL". */
+  label: TrimmedNonEmptyString,
+  /** An example address, shown in the empty field. */
+  placeholder: TrimmedNonEmptyString,
+});
+export type StandaloneIssueTrackerServerField = typeof StandaloneIssueTrackerServerField.Type;
+
+/**
  * A tracker that is not a git host: it is reached with its own credential rather than a
  * checkout's, and a project opts into it by binding one of the tracker's scopes. Everything a
  * client needs to draw the connect flow for any such tracker without knowing which one it is.
@@ -580,10 +593,15 @@ export type IssueLinkedThreadsResult = typeof IssueLinkedThreadsResult.Type;
 export const StandaloneIssueTrackerDescriptor = Schema.Struct({
   tracker: IssueTrackerKind,
   displayName: TrimmedNonEmptyString,
-  /** Where the tracker is served from; what `IssueRef.host` carries for its issues. */
-  host: TrimmedNonEmptyString,
+  /**
+   * Where the tracker is served from; what `IssueRef.host` carries for its issues. Null for a
+   * tracker on the user's own server that is not connected, which has no host yet.
+   */
+  host: Schema.NullOr(TrimmedNonEmptyString),
   /** What the tracker calls its container, in the singular: "team" on Linear, "project" on Jira. */
   scopeNoun: TrimmedNonEmptyString,
+  /** Present when the user names the server the tracker runs on. */
+  server: Schema.optional(StandaloneIssueTrackerServerField),
   credential: Schema.Struct({
     /** What the tracker calls the credential: "Personal API key", "API token". */
     label: TrimmedNonEmptyString,
@@ -630,7 +648,7 @@ export type IssueTrackerScope = typeof IssueTrackerScope.Type;
  */
 export const IssueTrackerConnection = Schema.Struct({
   ...StandaloneIssueTrackerDescriptor.fields,
-  /** Which of the tracker's accounts this is; absent for its first. */
+  /** Which of the tracker's accounts this is; absent for a first account that predates accounts. */
   accountId: Schema.optional(IssueTrackerAccountId),
   /** A credential is stored. It may still be rejected, which `account` being null reports. */
   connected: Schema.Boolean,
@@ -640,6 +658,8 @@ export const IssueTrackerConnection = Schema.Struct({
   detail: Schema.NullOr(TrimmedNonEmptyString),
   /** The workspace the credential reaches, as its issue URLs name it; links elsewhere are foreign. */
   workspace: Schema.optional(TrimmedNonEmptyString),
+  /** The server the account is connected to, exactly as it is called: scheme and context path. */
+  serverUrl: Schema.optional(TrimmedNonEmptyString),
   scopes: Schema.Array(IssueTrackerScope),
 });
 export type IssueTrackerConnection = typeof IssueTrackerConnection.Type;
@@ -663,11 +683,14 @@ export type IssueTrackerConnectionList = typeof IssueTrackerConnectionList.Type;
 /**
  * A credential for one standalone tracker account; `null` disconnects it and unbinds its
  * projects. `addAccount` saves the credential as a new account beside the existing ones.
+ * `serverUrl` names the server of a self-hosted tracker; an account keeps the one it was first
+ * connected to, so a replacement credential may leave it out.
  */
 export const IssueTrackerConnectInput = Schema.Struct({
   tracker: IssueTrackerKind,
   accountId: Schema.optional(IssueTrackerAccountId),
   addAccount: Schema.optional(Schema.Boolean),
+  serverUrl: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(2_048))),
   token: Schema.NullOr(TrimmedNonEmptyString.check(Schema.isMaxLength(4_096))),
 });
 export type IssueTrackerConnectInput = typeof IssueTrackerConnectInput.Type;

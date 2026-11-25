@@ -21,6 +21,8 @@ export const CLIENT_CAPABILITIES_QUERY_PARAM = "clientCapabilities";
 export const SETTINGS_SECRET_REFERENCES_CAPABILITY = "settingsSecretReferences";
 /** Usage limit sources may be of kind "http", not only "cliproxy". */
 export const HTTP_USAGE_LIMIT_SOURCES_CAPABILITY = "httpUsageLimitSources";
+/** Issue trackers served from the user's own server may be listed beside the hosted ones. */
+export const SELF_HOSTED_ISSUE_TRACKERS_CAPABILITY = "selfHostedIssueTrackers";
 
 export const ExecutionEnvironmentPlatformOs = Schema.Literals([
   "darwin",

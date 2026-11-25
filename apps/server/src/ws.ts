@@ -66,6 +66,7 @@ import {
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
   CLIENT_CAPABILITIES_QUERY_PARAM,
   HTTP_USAGE_LIMIT_SOURCES_CAPABILITY,
+  SELF_HOSTED_ISSUE_TRACKERS_CAPABILITY,
   SETTINGS_SECRET_REFERENCES_CAPABILITY,
   ORCHESTRATION_PROTOCOL_VERSION,
   OrchestrationV2DispatchCommandError,
@@ -818,6 +819,12 @@ function hasCompatibleOrchestrationProtocol(url: URL): boolean {
   );
 }
 
+function readSelfHostedIssueTrackers(url: URL): boolean {
+  return (url.searchParams.get(CLIENT_CAPABILITIES_QUERY_PARAM)?.split(",") ?? []).includes(
+    SELF_HOSTED_ISSUE_TRACKERS_CAPABILITY,
+  );
+}
+
 function readSettingsClient(url: URL) {
   const capabilities = url.searchParams.get(CLIENT_CAPABILITIES_QUERY_PARAM)?.split(",") ?? [];
   return {
@@ -1461,6 +1468,7 @@ export const layerWsRpc = (
   serverBrowser: ServerBrowser.ServerBrowser["Service"],
   reportProfiles: ServerBrowser.ProfileReporter,
   settingsClient: ServerSettings.SettingsClient,
+  selfHostedIssueTrackers = false,
 ) =>
   Layer.effectContext(
     Effect.gen(function* () {
@@ -2052,7 +2060,13 @@ export const layerWsRpc = (
         [WS_METHODS.issuesUpdate]: (input) => issues.update(input),
         [WS_METHODS.issuesSetState]: (input) => issues.setState(input),
         [WS_METHODS.issuesReact]: (input) => issues.react(input),
-        [WS_METHODS.issueTrackersList]: () => issueTrackers.list,
+        [WS_METHODS.issueTrackersList]: () =>
+          selfHostedIssueTrackers
+            ? issueTrackers.list
+            : Effect.map(
+                issueTrackers.list,
+                IssueTrackerConnections.withoutSelfHostedIssueTrackers,
+              ),
         [WS_METHODS.issueTrackersConnect]: (input) => issueTrackers.connect(input),
         [WS_METHODS.issueTrackersBindProject]: (input) => issueTrackers.bindProject(input),
         [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command) =>
@@ -3891,6 +3905,7 @@ export const layer = Layer.unwrap(
               serverBrowser,
               reportProfiles,
               readSettingsClient(url.value),
+              readSelfHostedIssueTrackers(url.value),
             ).pipe(
               Layer.provideMerge(RpcSerialization.layerJson),
               // Handler-context reporters see only request defects, not server-wide defects.

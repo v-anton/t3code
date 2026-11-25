@@ -1,6 +1,7 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlSchema from "effect/sql/SqlSchema";
@@ -25,9 +26,35 @@ const BindingRow = Schema.Struct({
   additionalScopes: Schema.fromJsonString(Schema.Array(Schema.String)),
 });
 
+const BindingWithServerRow = Schema.Struct({
+  ...BindingRow.fields,
+  serverUrl: Schema.NullOr(Schema.String),
+});
+
 const AccountRow = Schema.Struct({
   tracker: IssueTrackerKind,
   accountId: IssueTrackerAccountId,
+  serverUrl: Schema.NullOr(Schema.String),
+});
+
+/** An added account of a standalone tracker; `serverUrl` is set for one on the user's own server. */
+export interface IssueTrackerAccountRecord {
+  readonly tracker: IssueTrackerKind;
+  readonly accountId: IssueTrackerAccountId;
+  readonly serverUrl?: string;
+}
+
+/** A project's binding, with the server its account was connected to where it has one. */
+export type StoredIssueTrackerBinding = IssueTrackerProjectBinding & {
+  readonly serverUrl?: string;
+};
+
+const toAccountRecord = ({
+  serverUrl,
+  ...account
+}: typeof AccountRow.Type): IssueTrackerAccountRecord => ({
+  ...account,
+  ...(serverUrl === null ? {} : { serverUrl }),
 });
 
 /**
@@ -40,7 +67,7 @@ export class IssueTrackerBindingsRepository extends Context.Service<
     readonly list: (
       projectId?: ProjectId,
     ) => Effect.Effect<
-      ReadonlyMap<ProjectId, IssueTrackerProjectBinding>,
+      ReadonlyMap<ProjectId, StoredIssueTrackerBinding>,
       IssueTrackerBindingsRepositoryError
     >;
     /** Null unbinds. */
@@ -58,17 +85,23 @@ export class IssueTrackerBindingsRepository extends Context.Service<
       readonly tracker: IssueTrackerKind;
       readonly accountId: IssueTrackerAccountId | null;
     }) => Effect.Effect<void, IssueTrackerBindingsRepositoryError>;
-    /** The accounts added beside each tracker's first, oldest first. */
+    /** The saved accounts of every tracker, oldest first. */
     readonly listAccounts: Effect.Effect<
-      ReadonlyArray<{
-        readonly tracker: IssueTrackerKind;
-        readonly accountId: IssueTrackerAccountId;
-      }>,
+      ReadonlyArray<IssueTrackerAccountRecord>,
+      IssueTrackerBindingsRepositoryError
+    >;
+    readonly getAccount: (input: {
+      readonly tracker: IssueTrackerKind;
+      readonly accountId: IssueTrackerAccountId;
+    }) => Effect.Effect<
+      Option.Option<IssueTrackerAccountRecord>,
       IssueTrackerBindingsRepositoryError
     >;
     readonly addAccount: (input: {
       readonly tracker: IssueTrackerKind;
       readonly accountId: IssueTrackerAccountId;
+      /** The server a self-hosted tracker's account is connected to. */
+      readonly serverUrl?: string | undefined;
       /** When the account was added, as an ISO instant. */
       readonly createdAt: string;
     }) => Effect.Effect<void, IssueTrackerBindingsRepositoryError>;
@@ -88,15 +121,17 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
 
   const select = sql`
-    SELECT project_id AS "projectId", tracker AS "tracker", account_id AS "accountId",
-      scope AS "scope", additional_scopes AS "additionalScopes"
-    FROM issue_tracker_bindings
+    SELECT b.project_id AS "projectId", b.tracker AS "tracker", b.account_id AS "accountId",
+      b.scope AS "scope", b.additional_scopes AS "additionalScopes",
+      a.server_url AS "serverUrl"
+    FROM issue_tracker_bindings b
+    LEFT JOIN issue_tracker_accounts a ON a.tracker = b.tracker AND a.account_id = b.account_id
   `;
   const listRows = SqlSchema.findAll({
     Request: Schema.UndefinedOr(ProjectId),
-    Result: BindingRow,
+    Result: BindingWithServerRow,
     execute: (projectId) =>
-      projectId === undefined ? select : sql`${select} WHERE project_id = ${projectId}`,
+      projectId === undefined ? select : sql`${select} WHERE b.project_id = ${projectId}`,
   });
 
   const listAccountRows = SqlSchema.findAll({
@@ -104,9 +139,20 @@ const make = Effect.gen(function* () {
     Result: AccountRow,
     execute: () =>
       sql`
-        SELECT tracker AS "tracker", account_id AS "accountId"
+        SELECT tracker AS "tracker", account_id AS "accountId", server_url AS "serverUrl"
         FROM issue_tracker_accounts
         ORDER BY created_at, account_id
+      `,
+  });
+
+  const getAccountRow = SqlSchema.findOneOption({
+    Request: Schema.Struct({ tracker: IssueTrackerKind, accountId: IssueTrackerAccountId }),
+    Result: AccountRow,
+    execute: ({ tracker, accountId }) =>
+      sql`
+        SELECT tracker AS "tracker", account_id AS "accountId", server_url AS "serverUrl"
+        FROM issue_tracker_accounts
+        WHERE tracker = ${tracker} AND account_id = ${accountId}
       `,
   });
 
@@ -117,13 +163,14 @@ const make = Effect.gen(function* () {
           (rows) =>
             new Map(
               rows.map(
-                ({ projectId, accountId, additionalScopes, ...binding }) =>
+                ({ projectId, accountId, additionalScopes, serverUrl, ...binding }) =>
                   [
                     projectId,
                     {
                       ...binding,
                       ...(accountId === null ? {} : { accountId }),
                       ...(additionalScopes.length === 0 ? {} : { additionalScopes }),
+                      ...(serverUrl === null ? {} : { serverUrl }),
                     },
                   ] as const,
               ),
@@ -171,13 +218,20 @@ const make = Effect.gen(function* () {
       ),
     ),
     listAccounts: listAccountRows(undefined).pipe(
+      Effect.map((rows) => rows.map(toAccountRecord)),
       Effect.mapError(toSqlOrDecodeError("listIssueTrackerAccounts", "IssueTrackerAccount")),
+    ),
+    getAccount: Effect.fn("IssueTrackerBindingsRepository.getAccount")(
+      function* (input) {
+        return Option.map(yield* getAccountRow(input), toAccountRecord);
+      },
+      Effect.mapError(toSqlOrDecodeError("getIssueTrackerAccount", "IssueTrackerAccount")),
     ),
     addAccount: Effect.fn("IssueTrackerBindingsRepository.addAccount")(
       function* (input) {
         yield* sql`
-          INSERT INTO issue_tracker_accounts (tracker, account_id, created_at)
-          VALUES (${input.tracker}, ${input.accountId}, ${input.createdAt})
+          INSERT INTO issue_tracker_accounts (tracker, account_id, server_url, created_at)
+          VALUES (${input.tracker}, ${input.accountId}, ${input.serverUrl ?? null}, ${input.createdAt})
         `;
       },
       Effect.mapError(

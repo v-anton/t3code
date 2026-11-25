@@ -205,10 +205,20 @@ export interface IssueTrackerApi {
 }
 
 /**
+ * What a standalone tracker call is signed with: the token saved in Settings, and for a tracker
+ * on the user's own server, the address that account was connected to.
+ */
+export interface IssueTrackerCredential {
+  readonly token: string;
+  /** Exactly as `normalizeServerUrl` returned it: `http(s)://host[:port][/context]`. */
+  readonly serverUrl?: string | undefined;
+}
+
+/**
  * A tracker reached with its own credential rather than a checkout's: Linear, Jira. The server
- * stores one credential per kind and offers the connect flow from `standalone`; a project reads
- * the tracker by binding one of the scopes `probeCredential` lists. The `cwd` on every target is
- * then only the project's root, which such a tracker ignores.
+ * stores one credential per account and offers the connect flow from `standalone`; a project
+ * reads the tracker by binding one of the scopes `probeCredential` lists. The `cwd` on every
+ * target is then only the project's root, which such a tracker ignores.
  */
 export interface StandaloneIssueTrackerApi extends IssueTrackerApi {
   readonly standalone: StandaloneIssueTrackerDescriptor;
@@ -218,7 +228,7 @@ export interface StandaloneIssueTrackerApi extends IssueTrackerApi {
    * Who a credential signs in as and which scopes it reaches, asked of the tracker itself. Run on
    * a credential before it is stored, and on the stored one to report connection status.
    */
-  readonly probeCredential: (token: string) => Effect.Effect<
+  readonly probeCredential: (credential: IssueTrackerCredential) => Effect.Effect<
     {
       readonly account: string;
       /** What the tracker's issue URLs name the credential's workspace by, where they name one. */
@@ -227,6 +237,14 @@ export interface StandaloneIssueTrackerApi extends IssueTrackerApi {
     },
     IssueTrackerError
   >;
+  /**
+   * Reads the address a user typed for `standalone.server`: the exact URL to call, and the host
+   * its issues are filed under (lower case, with port and context path). Null refuses it. A
+   * tracker without `standalone.server` has none.
+   */
+  readonly normalizeServerUrl?: (
+    raw: string,
+  ) => { readonly serverUrl: string; readonly host: string } | null;
 }
 
 export function isStandaloneIssueTracker(api: IssueTrackerApi): api is StandaloneIssueTrackerApi {

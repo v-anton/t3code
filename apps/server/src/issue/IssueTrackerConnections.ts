@@ -1,8 +1,6 @@
 /**
- * Standalone issue trackers as Settings manages them: one credential per tracker account in the
- * secret store, and the per-project binding that puts an account's scope beside the project's
- * git-host issues. A tracker's first account predates accounts and has no id; each added one
- * gets its own. Disconnecting an account clears the bindings that pointed at it.
+ * Standalone tracker accounts as Settings manages them. Every account of a tracker on the user's
+ * own server has an id and keeps the server it was first connected to; it is never moved.
  */
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -20,7 +18,10 @@ import {
   type IssueTrackerConnection,
   type IssueTrackerConnectionList,
 } from "@t3tools/contracts";
-import type { StandaloneIssueTrackerApi } from "@t3tools/source-control-core/server/IssueTracker";
+import type {
+  IssueTrackerCredential,
+  StandaloneIssueTrackerApi,
+} from "@t3tools/source-control-core/server/IssueTracker";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as IssueTrackerBindings from "../persistence/IssueTrackerBindings.ts";
@@ -29,6 +30,34 @@ import { issueTrackerSecretName } from "./IssueTrackerHostLive.ts";
 import * as IssueTrackerRegistry from "./IssueTrackerRegistry.ts";
 
 const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+const isSelfHosted = (api: StandaloneIssueTrackerApi) => api.standalone.server !== undefined;
+
+/**
+ * What a client that predates self-hosted trackers can show: their connections need a server
+ * field it does not draw, and their bindings point at accounts it does not list.
+ */
+export function withoutSelfHostedIssueTrackers(
+  list: IssueTrackerConnectionList,
+): IssueTrackerConnectionList {
+  const hosted = (connection: IssueTrackerConnection) => connection.server === undefined;
+  const selfHosted = new Set(
+    [...list.trackers, ...(list.accounts ?? [])]
+      .filter((connection) => !hosted(connection))
+      .map((connection) => connection.tracker),
+  );
+  const keep = (bindings: IssueTrackerConnectionList["bindings"]) =>
+    Object.fromEntries(
+      Object.entries(bindings).filter(([, binding]) => !selfHosted.has(binding.tracker)),
+    );
+  return {
+    trackers: list.trackers.filter(hosted),
+    ...(list.accounts === undefined ? {} : { accounts: list.accounts.filter(hosted) }),
+    bindings: keep(list.bindings),
+    ...(list.accountBindings === undefined ? {} : { accountBindings: keep(list.accountBindings) }),
+  };
+}
 
 export class IssueTrackerConnections extends Context.Service<
   IssueTrackerConnections,
@@ -82,6 +111,12 @@ const make = Effect.gen(function* () {
   const accountFields = (accountId: IssueTrackerAccountId | null) =>
     accountId === null ? {} : { accountId };
 
+  /** The server a connection names, and the host its issues are filed under. */
+  const serverFields = (api: StandaloneIssueTrackerApi, serverUrl: string | undefined) => {
+    const server = serverUrl === undefined ? null : (api.normalizeServerUrl?.(serverUrl) ?? null);
+    return server === null ? {} : { host: server.host, serverUrl: server.serverUrl };
+  };
+
   const disconnected = (
     api: StandaloneIssueTrackerApi,
     accountId: IssueTrackerAccountId | null,
@@ -94,33 +129,40 @@ const make = Effect.gen(function* () {
     scopes: [],
   });
 
-  const requireAccount = Effect.fn("IssueTrackerConnections.requireAccount")(function* (
-    tracker: IssueTrackerKind,
-    accountId: IssueTrackerAccountId | undefined,
-  ) {
-    if (accountId === undefined) return null;
-    const saved = yield* bindings.listAccounts.pipe(
-      Effect.mapError(secretFailure(tracker, "The saved accounts could not be read.")),
-    );
-    if (saved.some((account) => account.tracker === tracker && account.accountId === accountId))
-      return accountId;
-    return yield* new IssueTrackerConnectionError({
+  const notSaved = (tracker: IssueTrackerKind) =>
+    new IssueTrackerConnectionError({
       tracker,
       reason: "failed",
       detail: "This account is not saved on the server.",
     });
+
+  const requireAccount = Effect.fn("IssueTrackerConnections.requireAccount")(function* (
+    api: StandaloneIssueTrackerApi,
+    accountId: IssueTrackerAccountId | undefined,
+  ) {
+    if (accountId === undefined) {
+      // A self-hosted account always has an id; only a hosted tracker's first account has none.
+      return isSelfHosted(api) ? yield* notSaved(api.kind) : null;
+    }
+    const saved = yield* bindings.listAccounts.pipe(
+      Effect.mapError(secretFailure(api.kind, "The saved accounts could not be read.")),
+    );
+    if (saved.some((account) => account.tracker === api.kind && account.accountId === accountId))
+      return accountId;
+    return yield* notSaved(api.kind);
   });
 
   /** The tracker's view of a stored credential; a refusal is status, not a failure. */
   const status = (
     api: StandaloneIssueTrackerApi,
     accountId: IssueTrackerAccountId | null,
-    token: string,
+    credential: IssueTrackerCredential,
   ) =>
-    api.probeCredential(token).pipe(
+    api.probeCredential(credential).pipe(
       Effect.map((probe): IssueTrackerConnection => ({
         ...api.standalone,
         ...accountFields(accountId),
+        ...serverFields(api, credential.serverUrl),
         connected: true,
         account: probe.account,
         detail: null,
@@ -131,6 +173,7 @@ const make = Effect.gen(function* () {
         Effect.succeed<IssueTrackerConnection>({
           ...api.standalone,
           ...accountFields(accountId),
+          ...serverFields(api, credential.serverUrl),
           connected: true,
           account: null,
           detail: IssueService.trackerDetail(error),
@@ -139,47 +182,75 @@ const make = Effect.gen(function* () {
       ),
     );
 
-  const current = (api: StandaloneIssueTrackerApi, accountId: IssueTrackerAccountId | null) =>
+  const current = (
+    api: StandaloneIssueTrackerApi,
+    accountId: IssueTrackerAccountId | null,
+    serverUrl?: string,
+  ) =>
     secrets.get(issueTrackerSecretName(api.kind, accountId)).pipe(
       Effect.mapError(secretFailure(api.kind, "The stored credential could not be read.")),
       Effect.flatMap((stored) =>
         Option.isNone(stored)
-          ? Effect.succeed(disconnected(api, accountId))
-          : status(api, accountId, new TextDecoder().decode(stored.value)),
+          ? Effect.succeed({ ...disconnected(api, accountId), ...serverFields(api, serverUrl) })
+          : status(api, accountId, { token: decoder.decode(stored.value), serverUrl }),
       ),
     );
 
+  /**
+   * A hosted tracker lists its first account, which has no id, then the added ones. A self-hosted
+   * tracker has only accounts with ids: the oldest leads, or a disconnected placeholder stands in.
+   */
+  const accountsOf = (
+    api: StandaloneIssueTrackerApi,
+    saved: ReadonlyArray<IssueTrackerBindings.IssueTrackerAccountRecord>,
+  ) => {
+    const own = saved.filter((account) => account.tracker === api.kind);
+    return isSelfHosted(api) ? { lead: own[0], added: own.slice(1) } : { lead: null, added: own };
+  };
+
   const list: IssueTrackerConnections["Service"]["list"] = Effect.all({
-    trackers: Effect.forEach(registry.standalone, (api) => current(api, null), { concurrency: 4 }),
-    accounts: bindings.listAccounts.pipe(
+    saved: bindings.listAccounts.pipe(
       Effect.mapError(secretFailure(anyTracker, "The saved accounts could not be read.")),
-      Effect.flatMap((accounts) =>
-        Effect.forEach(
-          accounts.flatMap((account) => {
-            const api = registry.standalone.find((tracker) => tracker.kind === account.tracker);
-            return api === undefined ? [] : [{ api, accountId: account.accountId }];
-          }),
-          ({ api, accountId }) => current(api, accountId),
-          { concurrency: 4 },
-        ),
-      ),
     ),
     bindings: bindings.list().pipe(
       // No single tracker is at fault; the first registered one carries the report.
       Effect.mapError(secretFailure(anyTracker, "The project bindings could not be read.")),
     ),
   }).pipe(
-    Effect.map(({ trackers, accounts, bindings: bound }) => {
-      const all = [...bound];
-      return {
-        trackers,
-        accounts,
-        bindings: Object.fromEntries(all.filter(([, binding]) => binding.accountId === undefined)),
-        accountBindings: Object.fromEntries(
-          all.filter(([, binding]) => binding.accountId !== undefined),
+    Effect.flatMap(({ saved, bindings: bound }) =>
+      Effect.all({
+        trackers: Effect.forEach(
+          registry.standalone,
+          (api) => {
+            const { lead } = accountsOf(api, saved);
+            return lead === null || lead === undefined
+              ? Effect.succeed(disconnected(api, null))
+              : current(api, lead.accountId, lead.serverUrl);
+          },
+          { concurrency: 4 },
         ),
-      };
-    }),
+        accounts: Effect.forEach(
+          registry.standalone.flatMap((api) =>
+            accountsOf(api, saved).added.map((account) => ({ api, account })),
+          ),
+          ({ api, account }) => current(api, account.accountId, account.serverUrl),
+          { concurrency: 4 },
+        ),
+        bindings: Effect.succeed(
+          [...bound].map(
+            ([projectId, { serverUrl: _, ...binding }]) => [projectId, binding] as const,
+          ),
+        ),
+      }),
+    ),
+    Effect.map(({ trackers, accounts, bindings: all }) => ({
+      trackers,
+      accounts,
+      bindings: Object.fromEntries(all.filter(([, binding]) => binding.accountId === undefined)),
+      accountBindings: Object.fromEntries(
+        all.filter(([, binding]) => binding.accountId !== undefined),
+      ),
+    })),
   );
 
   const disconnect = Effect.fn("IssueTrackerConnections.disconnect")(function* (
@@ -196,28 +267,79 @@ const make = Effect.gen(function* () {
     return disconnected(api, accountId);
   });
 
-  /** Whether another of the tracker's accounts already holds this exact credential. */
+  /**
+   * Whether another of the tracker's accounts already holds this exact credential on this server:
+   * the same token on two servers is two accounts.
+   */
   const heldElsewhere = Effect.fn("IssueTrackerConnections.heldElsewhere")(function* (
     api: StandaloneIssueTrackerApi,
     accountId: IssueTrackerAccountId | null,
-    token: string,
+    credential: IssueTrackerCredential,
   ) {
     const saved = yield* bindings.listAccounts.pipe(
       Effect.mapError(secretFailure(api.kind, "The saved accounts could not be read.")),
     );
-    const others = [
-      null,
+    const others: ReadonlyArray<{
+      readonly accountId: IssueTrackerAccountId | null;
+      readonly serverUrl: string | undefined;
+    }> = [
+      { accountId: null, serverUrl: undefined },
       ...saved
         .filter((account) => account.tracker === api.kind)
-        .map((account) => account.accountId),
-    ].filter((other) => other !== accountId);
+        .map((account) => ({ accountId: account.accountId, serverUrl: account.serverUrl })),
+    ].filter((other) => other.accountId !== accountId);
     for (const other of others) {
+      if (other.serverUrl !== credential.serverUrl) continue;
       const stored = yield* secrets
-        .get(issueTrackerSecretName(api.kind, other))
+        .get(issueTrackerSecretName(api.kind, other.accountId))
         .pipe(Effect.mapError(secretFailure(api.kind, "The stored credential could not be read.")));
-      if (Option.isSome(stored) && new TextDecoder().decode(stored.value) === token) return true;
+      if (Option.isSome(stored) && decoder.decode(stored.value) === credential.token) return true;
     }
     return false;
+  });
+
+  /**
+   * The server a credential is vetted and saved against. A new self-hosted account names it; an
+   * existing one keeps the server it was connected to, so a replacement token may leave it out and
+   * a different one is refused: its bindings and linked threads belong to the old server.
+   */
+  const serverFor = Effect.fn("IssueTrackerConnections.serverFor")(function* (
+    api: StandaloneIssueTrackerApi,
+    input: IssueTrackerConnectInput,
+    isNew: boolean,
+  ) {
+    if (!isSelfHosted(api)) return undefined;
+    const fail = (detail: string) =>
+      new IssueTrackerConnectionError({ tracker: api.kind, reason: "failed", detail });
+    const typed =
+      input.serverUrl === undefined
+        ? undefined
+        : (api.normalizeServerUrl?.(input.serverUrl) ?? null);
+    if (typed === null) {
+      return yield* fail(
+        "The server URL must be an http or https address, such as the one in the placeholder.",
+      );
+    }
+    if (isNew) {
+      return typed === undefined
+        ? yield* fail("A new account needs a server URL.")
+        : typed.serverUrl;
+    }
+    if (input.accountId === undefined) return yield* notSaved(api.kind);
+    const account = yield* bindings
+      .getAccount({ tracker: api.kind, accountId: input.accountId })
+      .pipe(Effect.mapError(secretFailure(api.kind, "The saved accounts could not be read.")));
+    if (Option.isNone(account)) return yield* notSaved(api.kind);
+    const stored = account.value.serverUrl;
+    if (stored === undefined) {
+      return yield* fail("This account has no server saved. Disconnect it and connect again.");
+    }
+    if (typed !== undefined && typed.serverUrl !== stored) {
+      return yield* fail(
+        `This account is connected to ${stored}. Disconnect it, or add another account, to use a different server.`,
+      );
+    }
+    return stored;
   });
 
   const connect: IssueTrackerConnections["Service"]["connect"] = Effect.fn(
@@ -235,13 +357,17 @@ const make = Effect.gen(function* () {
         });
       }
       return yield* accountLock.withPermits(1)(
-        Effect.flatMap(requireAccount(api.kind, input.accountId), (existing) =>
+        Effect.flatMap(requireAccount(api, input.accountId), (existing) =>
           disconnect(api, existing),
         ),
       );
     }
+    // A self-hosted tracker has no account to replace until its first is saved.
+    const isNew = addAccount || (isSelfHosted(api) && input.accountId === undefined);
+    const serverUrl = yield* serverFor(api, input, isNew);
+    const credential: IssueTrackerCredential = { token, serverUrl };
     // The tracker is asked before the lock, so a slow probe never holds up other settings.
-    const probed = yield* api.probeCredential(token).pipe(
+    const probed = yield* api.probeCredential(credential).pipe(
       Effect.mapError(
         (error) =>
           new IssueTrackerConnectionError({
@@ -254,7 +380,7 @@ const make = Effect.gen(function* () {
     );
     const accountId = yield* accountLock.withPermits(1)(
       Effect.gen(function* () {
-        const accountId = addAccount
+        const accountId = isNew
           ? IssueTrackerAccountId.make(
               yield* random
                 .uuidV4()
@@ -262,8 +388,8 @@ const make = Effect.gen(function* () {
                   Effect.mapError(secretFailure(api.kind, "The account could not be created.")),
                 ),
             )
-          : yield* requireAccount(api.kind, input.accountId);
-        if (yield* heldElsewhere(api, accountId, token)) {
+          : yield* requireAccount(api, input.accountId);
+        if (yield* heldElsewhere(api, accountId, credential)) {
           return yield* new IssueTrackerConnectionError({
             tracker: input.tracker,
             reason: "failed",
@@ -273,9 +399,9 @@ const make = Effect.gen(function* () {
         yield* secrets
           .set(issueTrackerSecretName(api.kind, accountId), encoder.encode(token))
           .pipe(Effect.mapError(secretFailure(api.kind, "The credential could not be stored.")));
-        if (addAccount && accountId !== null) {
+        if (isNew && accountId !== null) {
           const createdAt = DateTime.formatIso(yield* DateTime.now);
-          yield* bindings.addAccount({ tracker: api.kind, accountId, createdAt }).pipe(
+          yield* bindings.addAccount({ tracker: api.kind, accountId, serverUrl, createdAt }).pipe(
             Effect.tapError(() =>
               Effect.ignore(secrets.remove(issueTrackerSecretName(api.kind, accountId))),
             ),
@@ -288,6 +414,7 @@ const make = Effect.gen(function* () {
     return {
       ...api.standalone,
       ...accountFields(accountId),
+      ...serverFields(api, serverUrl),
       connected: true,
       account: probed.account,
       detail: null,
@@ -309,10 +436,7 @@ const make = Effect.gen(function* () {
         )).get(input.projectId);
       if (current !== undefined && current.accountId !== input.accountId) return;
     } else {
-      yield* requireAccount(
-        (yield* requireTracker(input.binding.tracker)).kind,
-        input.binding.accountId,
-      );
+      yield* requireAccount(yield* requireTracker(input.binding.tracker), input.binding.accountId);
     }
     // Unbinding names no tracker; the first registered one carries any report.
     const tracker = input.binding?.tracker ?? anyTracker;

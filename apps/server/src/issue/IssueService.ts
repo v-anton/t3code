@@ -29,7 +29,6 @@ import {
   type IssueSetStateInput,
   type IssueTemplateList,
   type IssueTrackerSummary,
-  type IssueTrackerProjectBinding,
   issueTrackerBindingScopes,
   type IssueUpdateInput,
   type OrchestrationProjectShell,
@@ -210,12 +209,17 @@ const make = Effect.gen(function* () {
   const bindings = yield* IssueTrackerBindings.IssueTrackerBindingsRepository;
 
   const resolveStandaloneBindings = (
-    binding: IssueTrackerProjectBinding | undefined,
+    binding: IssueTrackerBindings.StoredIssueTrackerBinding | undefined,
   ): ReadonlyArray<ProjectTrackerBinding> => {
     if (binding === undefined) return [];
     const api = registry.get(binding.tracker);
     if (api === null || !isStandaloneIssueTracker(api)) return [];
-    const host = api.standalone.host;
+    // A tracker on the user's own server is filed under the server its account was connected to.
+    const host =
+      binding.serverUrl === undefined
+        ? api.standalone.host
+        : (api.normalizeServerUrl?.(binding.serverUrl)?.host ?? null);
+    if (host === null) return [];
     const accountId = binding.accountId ?? null;
     return issueTrackerBindingScopes(binding).map((scope) => ({
       tracker: binding.tracker,
@@ -231,7 +235,7 @@ const make = Effect.gen(function* () {
    */
   const resolveProjectTracker = (
     project: OrchestrationProjectShell,
-    binding: IssueTrackerProjectBinding | undefined,
+    binding: IssueTrackerBindings.StoredIssueTrackerBinding | undefined,
   ) =>
     (project.repositoryIdentity != null
       ? Effect.succeed(project.repositoryIdentity)
@@ -798,8 +802,10 @@ const make = Effect.gen(function* () {
         });
       }
       const { tracker, link } = parsed;
-      // A link names its server's port; a binding does only when its remote or web URL did.
-      const authority = new URL(url).host.toLowerCase();
+      // A link names its server's port; a binding does only when its remote or web URL did. A
+      // standalone tracker's host already carries the port and context path, which an authority
+      // would let a root-path server outrank.
+      const authority = standalone === null ? new URL(url).host.toLowerCase() : undefined;
       const { supported } = yield* listProjects({ host: link.host, authority });
       const onHost = supported.filter((project) => project.tracker === tracker);
       const onAuthority = onHost.filter((project) => project.host === authority);
