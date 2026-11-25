@@ -49,10 +49,19 @@ const TransitionField = Schema.Struct({
   required: Schema.optional(Schema.Boolean),
   hasDefaultValue: Schema.optional(Schema.Boolean),
   name: Schema.optional(Schema.String),
-  allowedValues: Schema.optional(
-    Schema.Array(Schema.Struct({ name: Schema.optional(Schema.String) })),
-  ),
+  // Jira's untyped `List<Object>`: any field on the screen, plugins' included, may send null,
+  // strings or objects here, so only a name that is a string is read, by `allowedNames`.
+  allowedValues: Schema.optional(Schema.NullOr(Schema.Array(Schema.Unknown))),
 });
+
+/** The names among a transition field's allowed values; values that carry none are skipped. */
+export function allowedNames(field: typeof TransitionField.Type): ReadonlyArray<string> {
+  return (field.allowedValues ?? []).flatMap((value) =>
+    typeof value === "object" && value !== null && "name" in value && typeof value.name === "string"
+      ? [value.name]
+      : [],
+  );
+}
 
 const Transition = Schema.Struct({
   id: Schema.String,
@@ -265,21 +274,34 @@ function jiraMessage(text: string): string | undefined {
 const SIGNED_OUT_REASONS = ["authentication_denied", "authenticated_failed", "out"];
 
 interface Reply {
+  readonly url: string;
   readonly status: number;
   readonly headers: Readonly<Record<string, string>>;
   readonly text: string;
+}
+
+/**
+ * The server address a redirect names. The redirect points at the route that was asked for, so
+ * the address is what comes before `/rest/api/2`; without one, only the origin is trusted.
+ */
+function movedTo(requestUrl: string, location: string | undefined): string {
+  const target = location === undefined || !URL.canParse(location, requestUrl) ? null : location;
+  if (target === null) return "another address";
+  const url = new URL(target, requestUrl);
+  const at = url.pathname.indexOf("/rest/api/2");
+  const address = at === -1 ? url.origin : `${url.origin}${url.pathname.slice(0, at)}`;
+  return address.length > MAX_DETAIL ? `${address.slice(0, MAX_DETAIL)}…` : address;
 }
 
 /** Jira's refusal as the tracker's error, or null for an answer to use. */
 function refusal(operation: string, reply: Reply, now: number): IssueTrackerError | null {
   const { status, headers } = reply;
   if (status >= 300 && status < 400) {
-    const location = headers["location"];
     return status === 301 || status === 308
       ? fail(
           operation,
           "failed",
-          `Jira moved to ${location ?? "another address"}. Connect with that address as the server URL.`,
+          `Jira moved to ${movedTo(reply.url, headers["location"])}. Connect with that address as the server URL.`,
         )
       : fail(operation, "unauthenticated", "Jira sent the request to a sign-in page.");
   }
@@ -295,14 +317,18 @@ function refusal(operation: string, reply: Reply, now: number): IssueTrackerErro
     return null;
   }
   if (status === 401) return fail(operation, "unauthenticated", "Jira rejected the access token.");
-  if (
-    status === 403 &&
-    SIGNED_OUT_REASONS.includes((headers["x-seraph-loginreason"] ?? "").toLowerCase())
-  ) {
+  // Several reasons arrive as one comma-separated value: `OUT, AUTHENTICATION_DENIED`.
+  const loginReasons = (headers["x-seraph-loginreason"] ?? "")
+    .toLowerCase()
+    .split(",")
+    .map((reason) => reason.trim());
+  if (status === 403 && loginReasons.some((reason) => SIGNED_OUT_REASONS.includes(reason))) {
     return fail(operation, "unauthenticated", "Jira refused to sign in with the access token.");
   }
   if (status === 429) {
-    const seconds = Number(headers["retry-after"]);
+    // An empty header is no delay given, not a delay of none.
+    const wait = headers["retry-after"]?.trim();
+    const seconds = wait === undefined || wait === "" ? Number.NaN : Number(wait);
     return fail(operation, "rate-limited", "Jira's rate limit was reached.", {
       retryAt: Number.isFinite(seconds) && seconds >= 0 ? now + seconds * 1_000 : undefined,
     });
@@ -371,7 +397,12 @@ export const make = Effect.gen(function* () {
           Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
           Effect.provideService(FetchHttpClient.RequestInit, NO_REDIRECT),
         );
-      return { status: response.status, headers: response.headers, text: yield* response.text };
+      return {
+        url: response.request.url,
+        status: response.status,
+        headers: response.headers,
+        text: yield* response.text,
+      };
     }).pipe(
       Effect.timeout(TIMEOUT),
       Effect.mapError((cause) =>

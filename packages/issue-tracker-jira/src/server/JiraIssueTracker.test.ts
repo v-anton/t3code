@@ -332,6 +332,17 @@ describe("JiraIssueTracker", () => {
           },
         },
         {
+          // Fields Jira sends untyped: a screen's custom fields need not carry names.
+          id: "41",
+          name: "Park",
+          to: status("Parked", "indeterminate"),
+          fields: {
+            note: { allowedValues: null },
+            choice: { allowedValues: ["Yes", "No"] },
+            nameless: { allowedValues: [{ name: null }, 7] },
+          },
+        },
+        {
           id: "31",
           name: "Review",
           to: status("In Review", "indeterminate"),
@@ -350,6 +361,9 @@ describe("JiraIssueTracker", () => {
       yield* api.setState({ ...target, key: "PROJ-1", state: "In Progress" });
       expect(posts().map((request) => request.body)).toEqual([{ transition: { id: "11" } }]);
 
+      yield* api.setState({ ...target, key: "PROJ-1", state: "Parked" });
+      expect(posts().at(-1)?.body).toEqual({ transition: { id: "41" } });
+
       yield* api.setState({ ...target, key: "PROJ-1", state: "Done" });
       expect(posts().at(-1)?.body).toEqual({
         transition: { id: "21" },
@@ -358,7 +372,7 @@ describe("JiraIssueTracker", () => {
 
       // A state the issue is already in needs no move.
       yield* api.setState({ ...target, key: "PROJ-1", state: "To Do" });
-      expect(posts()).toHaveLength(2);
+      expect(posts()).toHaveLength(3);
 
       expect(
         yield* Effect.flip(api.setState({ ...target, key: "PROJ-1", state: "Invented" })),
@@ -369,7 +383,7 @@ describe("JiraIssueTracker", () => {
       expect(
         yield* Effect.flip(api.setState({ ...target, key: "PROJ-1", state: "In Review" })),
       ).toMatchObject({ reason: "failed", detail: expect.stringContaining("Reviewer") });
-      expect(posts()).toHaveLength(2);
+      expect(posts()).toHaveLength(3);
     }),
   );
 
@@ -540,6 +554,7 @@ describe("JiraIssueTracker", () => {
           const cases: ReadonlyArray<Answer> = [
             { status: 401, headers: { "x-ausername": "anonymous" } },
             { status: 403, headers: { "x-seraph-loginreason": "AUTHENTICATION_DENIED" } },
+            { status: 403, headers: { "x-seraph-loginreason": "OUT, AUTHENTICATION_DENIED" } },
             { status: 302, headers: { location: "https://sso.corp/login" } },
             { status: 200, headers: { "content-type": "text/html" }, body: "<html></html>" },
             { status: 200, headers: { "x-ausername": "anonymous" }, body: {} },
@@ -578,12 +593,22 @@ describe("JiraIssueTracker", () => {
           reason: "failed",
           detail: "Jira answered HTTP 500.",
         });
+        expect(yield* fails({ status: 429, headers: { "retry-after": "" } })).not.toHaveProperty(
+          "retryAt",
+        );
+        // The redirect names the route that was asked for; the address to connect with is its base.
+        for (const location of [
+          "https://jira.example.com/jira/rest/api/2/myself?x=1",
+          "/jira/rest/api/2/myself",
+        ]) {
+          expect(yield* fails({ status: 301, headers: { location } })).toMatchObject({
+            reason: "failed",
+            detail: `Jira moved to ${location.startsWith("/") ? "https://jira.corp" : "https://jira.example.com"}/jira. Connect with that address as the server URL.`,
+          });
+        }
         expect(
-          yield* fails({ status: 301, headers: { location: "https://jira.corp/" } }),
-        ).toMatchObject({
-          reason: "failed",
-          detail: expect.stringContaining("https://jira.corp/"),
-        });
+          yield* fails({ status: 308, headers: { location: "https://login.corp/path?token=x" } }),
+        ).toMatchObject({ detail: expect.stringContaining("https://login.corp.") });
       }),
     );
 

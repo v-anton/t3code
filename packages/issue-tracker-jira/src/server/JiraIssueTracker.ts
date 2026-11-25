@@ -464,8 +464,9 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, JiraApi.JiraA
         }
         const missing = required(wanted);
         // shortcut: a required resolution is filled with the workflow's first, upgrade to ask for it
-        const resolution = missing.find(([id]) => id === "resolution")?.[1].allowedValues?.[0]
-          ?.name;
+        const resolutionField = missing.find(([id]) => id === "resolution")?.[1];
+        const resolution =
+          resolutionField === undefined ? undefined : JiraApi.allowedNames(resolutionField)[0];
         const others = missing.filter(([id]) => id !== "resolution" || resolution === undefined);
         if (others.length > 0) {
           return yield* failed(
