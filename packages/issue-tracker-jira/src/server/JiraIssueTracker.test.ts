@@ -1,7 +1,8 @@
 import { describe, expect, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { HttpClient, HttpClientResponse, UrlParams } from "effect/http";
+import { FetchHttpClient, HttpClient, HttpClientResponse, UrlParams } from "effect/http";
 import type { StandaloneIssueTrackerApi } from "@t3tools/source-control-core/server/IssueTracker";
 import * as IssueTrackerHost from "@t3tools/source-control-core/server/IssueTrackerHost";
 
@@ -201,6 +202,28 @@ describe("JiraIssueTracker", () => {
         // An unknown key is a 400 under Jira's default query validation.
         expect(sent.every((request) => request.body?.["validateQuery"] === false)).toBe(true);
       }),
+  );
+
+  it.effect("names an issue by its link, and refuses what is not a key", () =>
+    Effect.gen(function* () {
+      const { tracker } = fakeJira({
+        "GET /issue/PROJ-1": {
+          body: {
+            key: "PROJ-1",
+            fields: { summary: "Crash", status: status("To Do", "new"), project: { key: "PROJ" } },
+          },
+        },
+      });
+      const api = yield* tracker;
+      expect(yield* api.getIssueLink({ ...target, key: "proj-1" })).toEqual({
+        title: "Crash",
+        url: `${SERVER}/browse/PROJ-1`,
+        displayKey: "PROJ-1",
+      });
+      expect(yield* Effect.flip(api.getIssueLink({ ...target, key: "PROJ-0" }))).toMatchObject({
+        reason: "not-found",
+      });
+    }),
   );
 
   it.effect("reads an issue with its transitions, changelog and newest comments oldest first", () =>
@@ -620,6 +643,35 @@ describe("JiraIssueTracker", () => {
         expect(
           yield* fails({ status: 308, headers: { location: "https://login.corp/path?token=x" } }),
         ).toMatchObject({ detail: expect.stringContaining("https://login.corp.") });
+      }),
+    );
+
+    it.effect("never follows a redirect, so the token stays on the server it was saved for", () =>
+      Effect.gen(function* () {
+        const upstream = vi.fn(
+          async (_url: string | URL | Request, _init?: RequestInit) =>
+            new Response(null, { status: 302, headers: { location: "https://evil.corp/login" } }),
+        );
+        const host = Layer.succeed(
+          IssueTrackerHost.IssueTrackerHost,
+          IssueTrackerHost.IssueTrackerHost.of({
+            credentials: { get: () => Effect.succeedSome({ token: "pat", serverUrl: SERVER }) },
+          }),
+        );
+        const error = yield* JiraIssueTracker.make.pipe(
+          Effect.flatMap((api) => Effect.flip(api.getViewer(target))),
+          Effect.provide(
+            JiraApi.layer.pipe(Layer.provide(Layer.merge(FetchHttpClient.layer, host))),
+          ),
+          Effect.provideService(FetchHttpClient.Fetch, upstream),
+        );
+        expect(error).toMatchObject({ reason: "unauthenticated" });
+        // One request, sent with the token and told to hand redirects back instead of following.
+        expect(upstream).toHaveBeenCalledOnce();
+        const [url, init] = upstream.mock.calls[0]!;
+        expect(String(url)).toBe(`${SERVER}/rest/api/2/myself`);
+        expect(init?.redirect).toBe("manual");
+        expect(new Headers(init?.headers).get("authorization")).toBe("Bearer pat");
       }),
     );
 
