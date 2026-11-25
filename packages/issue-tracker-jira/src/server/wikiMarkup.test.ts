@@ -29,6 +29,21 @@ describe("wikiToMarkdown", () => {
     );
   });
 
+  it("keeps a link whose label is code, and a literal NUL out of the tokens", () => {
+    expect(wikiToMarkdown("See [{{IssueService.ts}}|https://example.com/a]")).toBe(
+      "See [`IssueService.ts`](https://example.com/a)",
+    );
+    expect(wikiToMarkdown("{code}\u00000\u0000{code}")).toBe("```\n0\n```");
+  });
+
+  it("reads code parameters by name, and closes a macro only with its own name", () => {
+    expect(
+      wikiToMarkdown(
+        "{code:title=App.java|language=java}\nint a;\n{code}\n{noformat}\nUse {code}foo{code}\n{noformat}",
+      ),
+    ).toBe("```java\nint a;\n```\n```\nUse {code}foo{code}\n```");
+  });
+
   it("leaves macros it does not know as they are", () => {
     expect(wikiToMarkdown("{panel:title=Note}\nbody *bold*\n{panel}\n{color:red}x{color}")).toBe(
       "{panel:title=Note}\nbody **bold**\n{panel}\n{color:red}x{color}",
@@ -57,6 +72,18 @@ describe("markdownToWiki", () => {
     expect(markdownToWiki("```ts\nconst a = **b**; # not a heading\n```\n\n```\nplain\n```")).toBe(
       "{code:ts}\nconst a = **b**; # not a heading\n{code}\n\n{code}\nplain\n{code}",
     );
+  });
+
+  it("keeps a link whose label is code", () => {
+    expect(markdownToWiki("See [`IssueService.ts`](https://example.com/a)")).toBe(
+      "See [{{IssueService.ts}}|https://example.com/a]",
+    );
+  });
+
+  it("writes a fence indented under a list item without touching its contents", () => {
+    expect(
+      markdownToWiki("- Step 1\n  ```sh\n  # comment *glob*\n    indented\n  ```\n- Step 2"),
+    ).toBe("* Step 1\n{code:sh}\n# comment *glob*\n  indented\n{code}\n* Step 2");
   });
 
   it("keeps Jira macros verbatim", () => {

@@ -6,17 +6,17 @@
 
 const HOLD = "\u0000";
 
-/** Swaps matches for tokens that no later rule touches, and puts them back at the end. */
+/**
+ * Swaps matches for tokens that no later rule touches, and puts them back at the end. A held
+ * match may contain tokens held before it, so a release expands those too.
+ */
 function stash() {
   const held: string[] = [];
-  return {
-    hold: (text: string) => `${HOLD}${held.push(text) - 1}${HOLD}`,
-    release: (text: string) =>
-      text.replace(
-        new RegExp(`${HOLD}(\\d+)${HOLD}`, "g"),
-        (_, index: string) => held[Number(index)]!,
-      ),
-  };
+  const release = (text: string): string =>
+    text.replace(new RegExp(`${HOLD}(\\d+)${HOLD}`, "g"), (_, index: string) =>
+      release(held[Number(index)]!),
+    );
+  return { hold: (text: string) => `${HOLD}${held.push(text) - 1}${HOLD}`, release };
 }
 
 const URL_TEXT = /https?:\/\/[^\s\]|)>]+/g;
@@ -24,13 +24,23 @@ const BOLD_WIKI = /(^|[^\w*])\*(?=\S)([^*\n]+?)(?<=\S)\*(?![\w*])/g;
 const ITALIC_WIKI = /(^|[^\w])_(?=\S)([^_\n]+?)(?<=\S)_(?![\w])/g;
 const ITALIC_MD = /(^|[^\w*])\*(?=\S)([^*\n]+?)(?<=\S)\*(?![\w*])/g;
 
+/** `{code:java|title=A.java}` and `{code:title=A.java|language=java}` both name Java. */
+function codeLanguage(parameters: string | undefined): string {
+  const parts = (parameters ?? "").split("|").map((part) => part.trim());
+  const named = parts.find((part) => part.startsWith("language="));
+  if (named !== undefined) return named.slice("language=".length);
+  return parts[0] === undefined || parts[0].includes("=") ? "" : parts[0];
+}
+
 export function wikiToMarkdown(wiki: string): string {
   const { hold, release } = stash();
-  let text = wiki.replaceAll("\r\n", "\n");
+  // A literal NUL would read as a token, so none survives into the text.
+  let text = wiki.replaceAll("\r\n", "\n").replaceAll(HOLD, "");
+  // A macro closes with its own name, so a `{noformat}` block may show `{code}`.
   text = text.replace(
-    /(?<!\{)\{(?:code(?::([^}|]*)[^}]*)?|noformat[^}]*)\}\n?([\s\S]*?)\n?\{(?:code|noformat)\}/g,
-    (_, language: string | undefined, code: string) =>
-      hold(`\`\`\`${language?.trim() ?? ""}\n${code}\n\`\`\``),
+    /(?<!\{)\{(code|noformat)(?::([^}]*))?\}\n?([\s\S]*?)\n?\{\1\}/g,
+    (_, macro: string, parameters: string | undefined, code: string) =>
+      hold(`\`\`\`${macro === "code" ? codeLanguage(parameters) : ""}\n${code}\n\`\`\``),
   );
   text = text.replace(/\{\{([^}\n]+)\}\}/g, (_, code: string) => hold(`\`${code}\``));
   text = text.replace(/\[([^\]|\n]+)\|(https?:\/\/[^\]\s]+|mailto:[^\]\s]+)\]/g, (_, label, url) =>
@@ -65,11 +75,17 @@ function inlineWikiToMarkdown(text: string): string {
 
 export function markdownToWiki(markdown: string): string {
   const { hold, release } = stash();
-  let text = markdown.replaceAll("\r\n", "\n");
+  let text = markdown.replaceAll("\r\n", "\n").replaceAll(HOLD, "");
+  // A fence indented under a list item loses that indent, which Jira's lists cannot carry.
   text = text.replace(
-    /^```([^\n`]*)\n([\s\S]*?)\n?```[ \t]*$/gm,
-    (_, language: string, code: string) =>
-      hold(`{code${language.trim() === "" ? "" : `:${language.trim()}`}}\n${code}\n{code}`),
+    /^([ \t]*)```([^\n`]*)\n(?:([\s\S]*?)\n)?[ \t]*```[ \t]*$/gm,
+    (_, indent: string, language: string, code: string | undefined) =>
+      hold(
+        `{code${language.trim() === "" ? "" : `:${language.trim()}`}}\n${(code ?? "")
+          .split("\n")
+          .map((line) => line.replace(new RegExp(`^[ \\t]{0,${indent.length}}`), ""))
+          .join("\n")}\n{code}`,
+      ),
   );
   text = text.replace(/`([^`\n]+)`/g, (_, code: string) => hold(`{{${code}}}`));
   text = text.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, (_, label, url) => hold(`[${label}|${url}]`));
