@@ -75,12 +75,21 @@ function parseKey(key: string): string | null {
   return ISSUE_KEY.test(key.trim()) ? key.trim().toUpperCase() : null;
 }
 
+/** Resolutions that mean the work was done; any other closes the issue as not done. */
+const COMPLETED_RESOLUTIONS = new Set(["done", "fixed", "resolved", "complete", "completed"]);
+
 function toState(status: JiraApi.JiraStatus, resolution?: string | undefined): IssueState {
   return (STATE_CATEGORY[status.statusCategory.key] ?? "open") === "closed"
     ? {
         category: "closed",
         name: status.name,
-        ...(resolution === undefined ? {} : { closeReason: resolution }),
+        ...(resolution === undefined
+          ? {}
+          : {
+              closeReason: COMPLETED_RESOLUTIONS.has(resolution.toLowerCase())
+                ? "completed"
+                : resolution,
+            }),
       }
     : { category: "open", name: status.name };
 }

@@ -115,6 +115,13 @@ describe("JiraIssueTracker", () => {
                   assignee: null,
                 },
               }),
+              issue("PROJ-3", {
+                fields: {
+                  ...issue("PROJ-3").fields,
+                  status: status("Closed", "done"),
+                  resolution: { name: "Fixed" },
+                },
+              }),
             ],
           },
         },
@@ -141,7 +148,7 @@ describe("JiraIssueTracker", () => {
       expect(request?.body?.["jql"]).toBe(
         'project = "PROJ" AND statusCategory != Done AND assignee = currentUser() AND assignee = "theo" AND labels = "bug" AND text ~ "crash \\\\\\"now\\\\\\"" ORDER BY updated DESC',
       );
-      expect(page.nextCursor).toBe("6");
+      expect(page.nextCursor).toBe("7");
       expect(page.items[0]).toEqual({
         key: "PROJ-2",
         displayKey: "PROJ-2",
@@ -160,6 +167,11 @@ describe("JiraIssueTracker", () => {
         state: { category: "closed", name: "Done", closeReason: "Won't Do" },
         closedAt: "2026-07-03T08:00:00.000+00:00",
         assignees: [],
+      });
+      expect(page.items[2]?.state).toEqual({
+        category: "closed",
+        name: "Closed",
+        closeReason: "completed",
       });
     }),
   );
