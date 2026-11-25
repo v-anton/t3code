@@ -197,8 +197,8 @@ describe("JiraIssueTracker", () => {
           expect(page.nextCursor).toBeNull();
         }
         expect(
-          sent.map((request) => String(request.body?.["jql"]).includes('key = "PROJ-7"')),
-        ).toEqual([true, false, true, false, false]);
+          sent.map((request) => /\bkey = "[^"]*"/.exec(String(request.body?.["jql"]))?.[0]),
+        ).toEqual(['key = "PROJ-7"', undefined, 'key = "PROJ-7"', undefined, undefined]);
         // An unknown key is a 400 under Jira's default query validation.
         expect(sent.every((request) => request.body?.["validateQuery"] === false)).toBe(true);
       }),
@@ -643,6 +643,12 @@ describe("JiraIssueTracker", () => {
         expect(
           yield* fails({ status: 308, headers: { location: "https://login.corp/path?token=x" } }),
         ).toMatchObject({ detail: expect.stringContaining("https://login.corp.") });
+        // An empty or non-web location names no address to connect with.
+        for (const location of ["", "  ", "javascript:alert(1)"]) {
+          expect(yield* fails({ status: 301, headers: { location } })).toMatchObject({
+            detail: expect.stringContaining("Jira moved to another address."),
+          });
+        }
       }),
     );
 

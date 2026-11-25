@@ -285,9 +285,9 @@ interface Reply {
  * the address is what comes before `/rest/api/2`; without one, only the origin is trusted.
  */
 function movedTo(requestUrl: string, location: string | undefined): string {
-  const target = location === undefined || !URL.canParse(location, requestUrl) ? null : location;
-  if (target === null) return "another address";
-  const url = new URL(target, requestUrl);
+  const url = location?.trim() ? URL.parse(location, requestUrl) : null;
+  if (url === null || (url.protocol !== "https:" && url.protocol !== "http:"))
+    return "another address";
   const at = url.pathname.indexOf("/rest/api/2");
   const address = at === -1 ? url.origin : `${url.origin}${url.pathname.slice(0, at)}`;
   return address.length > MAX_DETAIL ? `${address.slice(0, MAX_DETAIL)}…` : address;
