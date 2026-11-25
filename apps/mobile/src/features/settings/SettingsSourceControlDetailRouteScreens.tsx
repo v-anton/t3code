@@ -229,9 +229,15 @@ export function SettingsIssueTrackerRouteScreen({
           {canAddAccount ? (
             <SettingsSection
               title={gt("Another account")}
-              footer={gt("Connect a second {tracker} workspace or user.", {
-                tracker: tracker.displayName,
-              })}
+              footer={
+                tracker.server
+                  ? gt("Connect a second {tracker} server or user.", {
+                      tracker: tracker.displayName,
+                    })
+                  : gt("Connect a second {tracker} workspace or user.", {
+                      tracker: tracker.displayName,
+                    })
+              }
             >
               <IssueTrackerCredentialForm
                 environmentId={environmentId}

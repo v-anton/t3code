@@ -459,9 +459,11 @@ export function AddAccountRow({
     return (
       <SettingsRow
         title={gt("Another account")}
-        description={gt("Connect a second {tracker} workspace or user.", {
-          tracker: tracker.displayName,
-        })}
+        description={
+          tracker.server
+            ? gt("Connect a second {tracker} server or user.", { tracker: tracker.displayName })
+            : gt("Connect a second {tracker} workspace or user.", { tracker: tracker.displayName })
+        }
         control={
           <Button type="button" size="xs" variant="outline" onClick={() => setAdding(true)}>
             <PlusIcon className="size-3.5" />
