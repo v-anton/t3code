@@ -141,9 +141,10 @@ function TrackerRow({
   // A tracker on the user's own server is saved with its address, so it takes an explicit Connect.
   const namesServer = tracker.server !== undefined && !tracker.connected;
 
+  /** Null once the tracker accepted it; otherwise why not. An added account shows its own. */
   const submit = async (token: string | null, addAccount = false, serverUrl?: string) => {
     setBusy(true);
-    setFailure(null);
+    if (!addAccount) setFailure(null);
     const server = serverUrl === undefined ? {} : { serverUrl };
     const result = await connect({
       environmentId,
@@ -152,10 +153,11 @@ function TrackerRow({
         : { tracker: tracker.tracker, accountId: tracker.accountId, token, ...server },
     });
     setBusy(false);
-    if (result._tag === "Success") return true;
+    if (result._tag === "Success") return null;
     const error = squashAtomCommandFailure(result);
-    setFailure(error instanceof Error ? error.message : gt("The request failed."));
-    return false;
+    const message = error instanceof Error ? error.message : gt("The request failed.");
+    if (!addAccount) setFailure(message);
+    return message;
   };
 
   const inputId = `issue-tracker-${tracker.tracker}-${tracker.accountId ?? ""}-${environmentId}`;
@@ -451,7 +453,8 @@ export function AddAccountRow({
   onAdd,
 }: {
   readonly tracker: IssueTrackerConnection;
-  readonly onAdd: (token: string, serverUrl?: string) => Promise<boolean>;
+  /** Resolves to null once the account is saved, else to why it was refused. */
+  readonly onAdd: (token: string, serverUrl?: string) => Promise<string | null>;
 }) {
   const gt = useGT();
   const [adding, setAdding] = useState(false);
@@ -478,9 +481,9 @@ export function AddAccountRow({
     <AddAccountForm
       tracker={tracker}
       onAdd={(token, serverUrl) =>
-        onAdd(token, serverUrl).then((added) => {
-          if (added) setAdding(false);
-          return added;
+        onAdd(token, serverUrl).then((failure) => {
+          if (failure === null) setAdding(false);
+          return failure;
         })
       }
     />
@@ -492,11 +495,17 @@ function AddAccountForm({
   onAdd,
 }: {
   readonly tracker: IssueTrackerConnection;
-  readonly onAdd: (token: string, serverUrl?: string) => Promise<boolean>;
+  readonly onAdd: (token: string, serverUrl?: string) => Promise<string | null>;
 }) {
   const gt = useGT();
   const [serverDraft, setServerDraft] = useState("");
   const [tokenDraft, setTokenDraft] = useState("");
+  const [failure, setFailure] = useState<string | null>(null);
+  const add = (token: string, serverUrl?: string) => {
+    setFailure(null);
+    void onAdd(token, serverUrl).then(setFailure);
+  };
+  const failureText = failure ? <span className="block text-destructive">{failure}</span> : null;
   const inputId = `issue-tracker-${tracker.tracker}-add-account`;
   if (tracker.server) {
     return (
@@ -520,6 +529,7 @@ function AddAccountForm({
         />
         <SettingsRow
           title={<label htmlFor={inputId}>{tracker.credential.label}</label>}
+          description={failureText}
           control={
             <div className="flex w-full min-w-0 items-center gap-2 @min-[32rem]/settings-row:w-56">
               <SecretInput
@@ -533,7 +543,7 @@ function AddAccountForm({
                 type="button"
                 size="xs"
                 disabled={!serverDraft.trim() || !tokenDraft.trim()}
-                onClick={() => void onAdd(tokenDraft.trim(), serverDraft.trim())}
+                onClick={() => add(tokenDraft.trim(), serverDraft.trim())}
               >
                 <T>Connect</T>
               </Button>
@@ -546,7 +556,12 @@ function AddAccountForm({
   return (
     <SettingsRow
       title={<label htmlFor={inputId}>{tracker.credential.label}</label>}
-      description={gt("For the new {tracker} account.", { tracker: tracker.displayName })}
+      description={
+        <>
+          {gt("For the new {tracker} account.", { tracker: tracker.displayName })}
+          {failureText}
+        </>
+      }
       control={
         <SecretInput
           id={inputId}
@@ -554,7 +569,7 @@ function AddAccountForm({
           className="w-full min-w-0 @min-[32rem]/settings-row:w-56"
           value=""
           onCommit={(next) => {
-            if (next.trim()) void onAdd(next.trim());
+            if (next.trim()) add(next.trim());
           }}
         />
       }
