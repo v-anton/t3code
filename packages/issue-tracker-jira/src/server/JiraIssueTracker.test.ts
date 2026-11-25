@@ -143,7 +143,7 @@ describe("JiraIssueTracker", () => {
       const [request] = sent;
       expect(request?.origin).toBe("https://jira.corp");
       expect(request?.authorization).toBe("Bearer pat");
-      expect(request?.body).toMatchObject({ startAt: 4, maxResults: 2 });
+      expect(request?.body).toMatchObject({ startAt: 4, maxResults: 2, validateQuery: false });
       expect(request?.body?.["fields"]).not.toContain("comment");
       expect(request?.body?.["jql"]).toBe(
         'project = "PROJ" AND statusCategory != Done AND assignee = currentUser() AND assignee = "theo" AND labels = "bug" AND text ~ "crash \\\\\\"now\\\\\\"" ORDER BY updated DESC',
@@ -184,7 +184,7 @@ describe("JiraIssueTracker", () => {
           "POST /search": { body: { total: 1, issues: [issue("PROJ-7")] } },
         });
         const api = yield* tracker;
-        for (const query of ["proj-7", "OTHER-7", "#7"]) {
+        for (const query of ["proj-7", "OTHER-7", "#7", "0", "PROJ-0"]) {
           const page = yield* api.listIssues({
             ...target,
             involvement: "all",
@@ -197,7 +197,9 @@ describe("JiraIssueTracker", () => {
         }
         expect(
           sent.map((request) => String(request.body?.["jql"]).includes('key = "PROJ-7"')),
-        ).toEqual([true, false, true]);
+        ).toEqual([true, false, true, false, false]);
+        // An unknown key is a 400 under Jira's default query validation.
+        expect(sent.every((request) => request.body?.["validateQuery"] === false)).toBe(true);
       }),
   );
 

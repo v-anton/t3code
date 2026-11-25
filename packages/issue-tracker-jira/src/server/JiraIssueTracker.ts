@@ -287,10 +287,13 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, JiraApi.JiraA
           input.query === undefined
             ? null
             : /^(?:([A-Za-z][A-Za-z0-9_]*)-|#)?(\d+)$/.exec(input.query.trim());
+        const number = Number(reference?.[2]);
         const issueKey =
           reference !== null &&
+          Number.isSafeInteger(number) &&
+          number > 0 &&
           (reference[1] === undefined || reference[1].toUpperCase() === project)
-            ? `${project}-${Number(reference[2])}`
+            ? `${project}-${number}`
             : null;
         const clauses = [
           `project = ${jqlString(project)}`,

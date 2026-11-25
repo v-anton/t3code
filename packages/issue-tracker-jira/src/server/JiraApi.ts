@@ -419,6 +419,8 @@ export const make = Effect.gen(function* () {
           jql: input.jql,
           startAt: input.startAt,
           maxResults: input.maxResults,
+          // A `key = X` clause for an issue that does not exist is a 400 under strict validation.
+          validateQuery: false,
           // `comment` is left out: it returns every comment body of every issue.
           fields: SUMMARY_FIELDS,
         },
