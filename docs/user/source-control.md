@@ -426,6 +426,16 @@ each can be loaded further on its own. Agents file new issues in the first team 
 connect another Linear workspace or user, add another account in the same place; each project
 reads its teams through the account you picked them under.
 
+To list Jira issues, connect a Jira Data Center or Jira Server (8.14 or later) site under the
+same settings. Enter the server address, such as `https://jira.example.com`, and a personal
+access token from your Jira profile (**Personal Access Tokens**), then press **Connect**. Pick
+one or more Jira projects for each project, as for Linear teams. The address of an account
+cannot be changed; to use another server, add another account. Agents file new issues in the
+first Jira project picked, as a Task, and move an issue only to a state its workflow offers
+from where it stands. Jira Cloud is not supported. T3 Code sends the token only to the server
+you entered and does not follow redirects, so an address that redirects to a sign-in page is
+refused. Pasted `/browse/KEY-1` links to a connected server open in the issue panel.
+
 Select an issue to open it beside the list: description, comments, state changes, linked pull
 requests, labels, assignees, and reactions. Linked pull requests open in the same panel. You can
 comment, edit the title and description, change labels and assignees, react, and move it to
