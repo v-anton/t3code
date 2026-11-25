@@ -133,6 +133,7 @@ describe("IssueTrackerConnections", () => {
       });
       // Older clients read `bindings` as the first account's, so the second one's are apart.
       expect(yield* connections.list).toMatchObject({
+        trackers: [{ connected: true, account: "user-work" }],
         accounts: [{ accountId, account: "user-home" }],
         bindings: { work: { tracker: LINEAR, scope: "ENG" } },
         accountBindings: { home: { tracker: LINEAR, accountId, scope: "ENG" } },

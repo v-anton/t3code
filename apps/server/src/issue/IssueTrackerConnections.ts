@@ -34,6 +34,18 @@ const decoder = new TextDecoder();
 
 const isSelfHosted = (api: StandaloneIssueTrackerApi) => api.standalone.server !== undefined;
 
+type SavedAccount = IssueTrackerBindings.IssueTrackerAccountRecord;
+
+/**
+ * The row `trackers` carries for a tracker: a hosted tracker's first account, which has no id
+ * (`Legacy`); a self-hosted tracker's oldest saved account (`Saved`); or, before a self-hosted
+ * tracker has any account, a disconnected placeholder (`Unsaved`).
+ */
+type LeadAccount =
+  | { readonly _tag: "Legacy" }
+  | { readonly _tag: "Saved"; readonly account: SavedAccount }
+  | { readonly _tag: "Unsaved" };
+
 /**
  * What a client that predates self-hosted trackers can show: their connections need a server
  * field it does not draw, and their bindings point at accounts it does not list.
@@ -203,9 +215,14 @@ const make = Effect.gen(function* () {
   const accountsOf = (
     api: StandaloneIssueTrackerApi,
     saved: ReadonlyArray<IssueTrackerBindings.IssueTrackerAccountRecord>,
-  ) => {
+  ): { readonly lead: LeadAccount; readonly added: ReadonlyArray<SavedAccount> } => {
     const own = saved.filter((account) => account.tracker === api.kind);
-    return isSelfHosted(api) ? { lead: own[0], added: own.slice(1) } : { lead: null, added: own };
+    if (!isSelfHosted(api)) return { lead: { _tag: "Legacy" }, added: own };
+    const [first, ...rest] = own;
+    return {
+      lead: first === undefined ? { _tag: "Unsaved" } : { _tag: "Saved", account: first },
+      added: rest,
+    };
   };
 
   const list: IssueTrackerConnections["Service"]["list"] = Effect.all({
@@ -223,9 +240,14 @@ const make = Effect.gen(function* () {
           registry.standalone,
           (api) => {
             const { lead } = accountsOf(api, saved);
-            return lead === null || lead === undefined
-              ? Effect.succeed(disconnected(api, null))
-              : current(api, lead.accountId, lead.serverUrl);
+            switch (lead._tag) {
+              case "Legacy":
+                return current(api, null);
+              case "Saved":
+                return current(api, lead.account.accountId, lead.account.serverUrl);
+              case "Unsaved":
+                return Effect.succeed(disconnected(api, null));
+            }
           },
           { concurrency: 4 },
         ),
