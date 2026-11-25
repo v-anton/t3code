@@ -23,7 +23,7 @@ import Svg, { Path } from "react-native-svg";
 import { withUniwind } from "uniwind";
 
 import { SymbolView } from "../../../components/ui/AppSymbol";
-import { AppText as Text } from "../../../components/ui/AppText";
+import { AppText as Text, AppTextInput } from "../../../components/ui/AppText";
 import { Button } from "../../../components/ui/Button";
 import { Menu } from "../../../components/ui/Menu";
 import { SecretTextInput } from "../../../components/ui/SecretTextInput";
@@ -41,10 +41,17 @@ const ThemedSvg = withUniwind(Svg);
 const ICON_SIZE = Platform.OS === "android" ? 20 : 18;
 
 /** Art per tracker kind; the server supplies everything else about a tracker. */
-const TRACKER_MARKS: Partial<Record<string, string>> = {
-  linear:
-    "M1.225 61.523c-.222-.949.908-1.546 1.597-.857l36.512 36.512c.69.69.092 1.82-.857 1.597C20.15 94.612 5.388 79.85 1.225 61.523ZM.002 46.889a.99.99 0 0 0 .29.76l52.062 52.061a.99.99 0 0 0 .76.29c2.765-.169 5.47-.559 8.1-1.152.75-.169 1.014-1.084.47-1.63L2.784 38.32c-.545-.545-1.46-.28-1.63.47A50.229 50.229 0 0 0 .002 46.89ZM4.472 29.34a.99.99 0 0 0 .208 1.104l64.878 64.877a.99.99 0 0 0 1.104.208 50.293 50.293 0 0 0 5.807-3.132.99.99 0 0 0 .154-1.53L9.135 23.38a.99.99 0 0 0-1.53.154 50.29 50.29 0 0 0-3.132 5.807ZM12.293 18.229c-.309-.309-.334-.803-.045-1.13C21.376 6.626 34.637 0 49.45 0 76.869 0 99.1 22.231 99.1 49.65c0 14.813-6.626 28.074-17.099 37.202-.327.29-.821.264-1.13-.045L12.293 18.23Z",
-};
+const TRACKER_MARKS: Partial<Record<string, { readonly viewBox: string; readonly path: string }>> =
+  {
+    linear: {
+      viewBox: "0 0 100 100",
+      path: "M1.225 61.523c-.222-.949.908-1.546 1.597-.857l36.512 36.512c.69.69.092 1.82-.857 1.597C20.15 94.612 5.388 79.85 1.225 61.523ZM.002 46.889a.99.99 0 0 0 .29.76l52.062 52.061a.99.99 0 0 0 .76.29c2.765-.169 5.47-.559 8.1-1.152.75-.169 1.014-1.084.47-1.63L2.784 38.32c-.545-.545-1.46-.28-1.63.47A50.229 50.229 0 0 0 .002 46.89ZM4.472 29.34a.99.99 0 0 0 .208 1.104l64.878 64.877a.99.99 0 0 0 1.104.208 50.293 50.293 0 0 0 5.807-3.132.99.99 0 0 0 .154-1.53L9.135 23.38a.99.99 0 0 0-1.53.154 50.29 50.29 0 0 0-3.132 5.807ZM12.293 18.229c-.309-.309-.334-.803-.045-1.13C21.376 6.626 34.637 0 49.45 0 76.869 0 99.1 22.231 99.1 49.65c0 14.813-6.626 28.074-17.099 37.202-.327.29-.821.264-1.13-.045L12.293 18.23Z",
+    },
+    jira: {
+      viewBox: "0 0 24 24",
+      path: "M11.571 11.513H0a5.218 5.218 0 0 0 5.232 5.215h2.13v2.057A5.215 5.215 0 0 0 12.575 24V12.518a1.005 1.005 0 0 0-1.005-1.005zm5.723-5.756H5.736a5.215 5.215 0 0 0 5.215 5.214h2.129v2.058a5.218 5.218 0 0 0 5.215 5.214V6.758a1.001 1.001 0 0 0-1.001-1.001zM23.013 0H11.455a5.215 5.215 0 0 0 5.215 5.215h2.129v2.057A5.215 5.215 0 0 0 24 12.483V1.005A1.001 1.001 0 0 0 23.013 0Z",
+    },
+  };
 
 /**
  * Standalone issue trackers, such as Linear, for each selected environment: connect one with a
@@ -129,10 +136,10 @@ export function IssueTrackerMark(props: { readonly tracker: string }) {
     <ThemedSvg
       width={ICON_SIZE}
       height={ICON_SIZE}
-      viewBox="0 0 100 100"
+      viewBox={mark.viewBox}
       colorClassName="accent-icon"
     >
-      <Path fill="currentColor" d={mark} />
+      <Path fill="currentColor" d={mark.path} />
     </ThemedSvg>
   ) : (
     <SymbolView name="circle.dashed" size={ICON_SIZE} tintColorClassName="accent-icon" />
@@ -151,20 +158,26 @@ export function IssueTrackerCredentialForm(props: {
   const { environmentId, tracker } = props;
   const connect = useAtomCommand(issueTrackerEnvironment.connect, { reportFailure: false });
   const [draft, setDraft] = useState("");
+  const [serverDraft, setServerDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
+  // A tracker on the user's own server is saved with its address; the address cannot change later.
+  const namesServer =
+    tracker.server !== undefined && (props.addAccount === true || !tracker.connected);
+  const server = namesServer && serverDraft.trim() ? { serverUrl: serverDraft.trim() } : {};
   const submit = async (token: string | null) => {
     setBusy(true);
     setFailure(null);
     const result = await connect({
       environmentId,
       input: props.addAccount
-        ? { tracker: tracker.tracker, token, addAccount: true }
-        : { tracker: tracker.tracker, accountId: tracker.accountId, token },
+        ? { tracker: tracker.tracker, token, addAccount: true, ...server }
+        : { tracker: tracker.tracker, accountId: tracker.accountId, token, ...server },
     });
     setBusy(false);
     if (!AsyncResult.isFailure(result)) {
       setDraft("");
+      setServerDraft("");
       return;
     }
     const error = squashAtomCommandFailure(result);
@@ -173,8 +186,27 @@ export function IssueTrackerCredentialForm(props: {
   const helpUrl = tracker.credential.helpUrl;
   const locked = props.disabled || busy;
   const replacing = tracker.connected && !props.addAccount;
+  const ready = draft.trim() !== "" && (!namesServer || serverDraft.trim() !== "");
   return (
     <View className="gap-3 p-4">
+      {tracker.server && namesServer ? (
+        <AppTextInput
+          accessibilityLabel={tracker.server.label}
+          placeholder={tracker.server.placeholder}
+          value={serverDraft}
+          onChangeText={setServerDraft}
+          editable={!locked}
+          keyboardType="url"
+          autoCapitalize="none"
+          autoCorrect={false}
+          autoComplete="off"
+          spellCheck={false}
+        />
+      ) : tracker.server ? (
+        <Text selectable className="text-sm text-foreground-muted">
+          {gt("Server: {server}", { server: tracker.serverUrl ?? tracker.host ?? "" })}
+        </Text>
+      ) : null}
       <SecretTextInput
         accessibilityLabel={tracker.credential.label}
         placeholder={
@@ -183,7 +215,7 @@ export function IssueTrackerCredentialForm(props: {
         value={draft}
         onChangeText={setDraft}
         onSubmitEditing={(value) => {
-          if (value.trim()) void submit(value.trim());
+          if (value.trim() && (!namesServer || serverDraft.trim())) void submit(value.trim());
         }}
         editable={!locked}
       />
@@ -219,7 +251,7 @@ export function IssueTrackerCredentialForm(props: {
           tone="primary"
           size="compact"
           loading={busy}
-          disabled={locked || !draft.trim()}
+          disabled={locked || !ready}
           onPress={() => void submit(draft.trim())}
         />
       </View>
