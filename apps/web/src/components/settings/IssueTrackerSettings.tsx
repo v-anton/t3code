@@ -446,7 +446,7 @@ function ProjectBindings({
 }
 
 /** A credential, and the server where the tracker has one, for another account of the tracker. */
-function AddAccountRow({
+export function AddAccountRow({
   tracker,
   onAdd,
 }: {
@@ -455,9 +455,6 @@ function AddAccountRow({
 }) {
   const gt = useGT();
   const [adding, setAdding] = useState(false);
-  const [serverDraft, setServerDraft] = useState("");
-  const [tokenDraft, setTokenDraft] = useState("");
-  const inputId = `issue-tracker-${tracker.tracker}-add-account`;
   if (!adding) {
     return (
       <SettingsRow
@@ -474,6 +471,31 @@ function AddAccountRow({
       />
     );
   }
+  // The form owns its drafts, so closing it leaves the next one empty.
+  return (
+    <AddAccountForm
+      tracker={tracker}
+      onAdd={(token, serverUrl) =>
+        onAdd(token, serverUrl).then((added) => {
+          if (added) setAdding(false);
+          return added;
+        })
+      }
+    />
+  );
+}
+
+function AddAccountForm({
+  tracker,
+  onAdd,
+}: {
+  readonly tracker: IssueTrackerConnection;
+  readonly onAdd: (token: string, serverUrl?: string) => Promise<boolean>;
+}) {
+  const gt = useGT();
+  const [serverDraft, setServerDraft] = useState("");
+  const [tokenDraft, setTokenDraft] = useState("");
+  const inputId = `issue-tracker-${tracker.tracker}-add-account`;
   if (tracker.server) {
     return (
       <>
@@ -509,11 +531,7 @@ function AddAccountRow({
                 type="button"
                 size="xs"
                 disabled={!serverDraft.trim() || !tokenDraft.trim()}
-                onClick={() =>
-                  void onAdd(tokenDraft.trim(), serverDraft.trim()).then(
-                    (added) => added && setAdding(false),
-                  )
-                }
+                onClick={() => void onAdd(tokenDraft.trim(), serverDraft.trim())}
               >
                 <T>Connect</T>
               </Button>
@@ -534,7 +552,7 @@ function AddAccountRow({
           className="w-full min-w-0 @min-[32rem]/settings-row:w-56"
           value=""
           onCommit={(next) => {
-            if (next.trim()) void onAdd(next.trim()).then((added) => added && setAdding(false));
+            if (next.trim()) void onAdd(next.trim());
           }}
         />
       }
