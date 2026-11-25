@@ -7,7 +7,9 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   boundIssueTrackerScopes,
+  findIssueTrackerConnection,
   issueTrackerBindingFor,
+  issueTrackerRows,
   issueTrackerScopeOptions,
   issueTrackerSummary,
 } from "./issueTrackers.ts";
@@ -82,5 +84,45 @@ describe("issueTrackerSummary", () => {
     expect(issueTrackerSummary(connected, { p1: bound } as never)).toBe(
       "Connected as julius · 1 project linked",
     );
+  });
+});
+
+describe("issueTrackerRows", () => {
+  const jira = {
+    tracker: IssueTrackerKind.make("jira"),
+    displayName: "Jira",
+    host: null,
+    scopeNoun: "project",
+    credential: { label: "Personal access token", helpUrl: null },
+    connected: false,
+    account: null,
+    detail: null,
+    scopes: [],
+  };
+
+  it("names the lead row by its tracker, so connecting or disconnecting it keeps the row", () => {
+    const disconnected = { trackers: [jira], bindings: {} };
+    const connected = {
+      trackers: [{ ...jira, accountId: IssueTrackerAccountId.make("u1"), connected: true }],
+      bindings: {},
+    };
+    expect(issueTrackerRows(disconnected).map((row) => row.key)).toEqual(
+      issueTrackerRows(connected).map((row) => row.key),
+    );
+    // Opening the lead's settings by tracker alone still lands on it after the account appears.
+    expect(findIssueTrackerConnection(connected, "jira", undefined)).toBe(connected.trackers[0]);
+    expect(findIssueTrackerConnection(disconnected, "jira", undefined)).toBe(jira);
+  });
+
+  it("finds an added account by its id and keeps it apart from the lead", () => {
+    const lead = { ...jira, accountId: IssueTrackerAccountId.make("u1"), connected: true };
+    const added = { ...jira, accountId: IssueTrackerAccountId.make("u2"), connected: true };
+    const list = { trackers: [lead], accounts: [added], bindings: {} };
+    expect(issueTrackerRows(list).map((row) => [row.lead, row.key])).toEqual([
+      [true, "jira-lead"],
+      [false, "jira-u2"],
+    ]);
+    expect(findIssueTrackerConnection(list, "jira", "u2")).toBe(added);
+    expect(findIssueTrackerConnection(list, "jira", "gone")).toBeUndefined();
   });
 });

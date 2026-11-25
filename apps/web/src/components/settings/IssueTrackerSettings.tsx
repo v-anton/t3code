@@ -5,6 +5,7 @@ import {
   issueTrackerBindInput,
   issueTrackerBindingFor,
   issueTrackerBindings,
+  issueTrackerRows,
   issueTrackerScopeOptions,
   issueTrackerSummary,
 } from "@t3tools/client-runtime/state/issue-trackers";
@@ -89,23 +90,23 @@ export function IssueTrackerSettings({ environmentId }: { readonly environmentId
   if (trackers.length === 0) return null;
   return (
     <SettingsSection id={searchableSetting("issue-trackers").id} title={title}>
-      {trackers.flatMap((tracker) => {
-        const added = accounts.filter((account) => account.tracker === tracker.tracker);
-        // Another account is added from the lead row, which stays while any is connected.
-        const canAddAccount = canAddAccounts && (tracker.connected || added.length > 0);
-        return [tracker, ...added].map((account) => (
-          <TrackerRow
-            // Drafts belong to one environment; switching must not carry them over.
-            key={`${tracker.tracker}-${account.accountId ?? ""}-${environmentId}`}
-            environmentId={environmentId}
-            tracker={account}
-            bindings={issueTrackerBindings(query.data)}
-            refreshing={query.isPending}
-            refreshFailed={query.error !== null}
-            canAddAccount={canAddAccount && account === tracker}
-          />
-        ));
-      })}
+      {issueTrackerRows(query.data).map(({ connection, lead, key }) => (
+        <TrackerRow
+          // Drafts belong to one environment; switching must not carry them over.
+          key={`${key}-${environmentId}`}
+          environmentId={environmentId}
+          tracker={connection}
+          bindings={issueTrackerBindings(query.data)}
+          refreshing={query.isPending}
+          refreshFailed={query.error !== null}
+          // Another account is added from the lead row, which stays while any is connected.
+          canAddAccount={
+            canAddAccounts &&
+            lead &&
+            (connection.connected || accounts.some((added) => added.tracker === connection.tracker))
+          }
+        />
+      ))}
     </SettingsSection>
   );
 }

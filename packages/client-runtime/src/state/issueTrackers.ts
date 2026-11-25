@@ -89,6 +89,44 @@ export function issueTrackerBindings(
   return { ...list?.bindings, ...list?.accountBindings };
 }
 
+/**
+ * One settings row per standalone account: each tracker's lead row, then its added accounts. A row
+ * is named by tracker plus lead-or-added, because the lead's account id appears when its account
+ * is first connected and changes when it is disconnected; `key` stays put through both.
+ */
+export function issueTrackerRows(
+  list: IssueTrackerConnectionList | null | undefined,
+): ReadonlyArray<{
+  readonly connection: IssueTrackerConnection;
+  readonly lead: boolean;
+  readonly key: string;
+}> {
+  return (list?.trackers ?? []).flatMap((lead) => [
+    { connection: lead, lead: true, key: `${lead.tracker}-lead` },
+    ...(list?.accounts ?? [])
+      .filter((account) => account.tracker === lead.tracker)
+      .map((connection) => ({
+        connection,
+        lead: false,
+        key: `${connection.tracker}-${connection.accountId ?? ""}`,
+      })),
+  ]);
+}
+
+/** The connection a settings route names: the tracker's lead row unless it names an added account. */
+export function findIssueTrackerConnection(
+  list: IssueTrackerConnectionList | null | undefined,
+  tracker: string,
+  accountId: string | undefined,
+): IssueTrackerConnection | undefined {
+  const rows = issueTrackerRows(list).filter((row) => row.connection.tracker === tracker);
+  return (
+    accountId === undefined
+      ? rows.find((row) => row.lead)
+      : rows.find((row) => row.connection.accountId === accountId)
+  )?.connection;
+}
+
 /** Whether a project binding reads through this account of the tracker. */
 function issueTrackerBindingIsFor(
   binding: IssueTrackerProjectBinding,

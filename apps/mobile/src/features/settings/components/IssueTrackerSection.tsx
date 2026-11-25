@@ -3,6 +3,7 @@ import {
   issueTrackerBindInput,
   issueTrackerBindingFor,
   issueTrackerBindings,
+  issueTrackerRows,
   issueTrackerScopeOptions,
   issueTrackerSummary,
 } from "@t3tools/client-runtime/state/issue-trackers";
@@ -89,12 +90,8 @@ function EnvironmentTrackers(props: {
   const query = useEnvironmentQuery(
     issueTrackerEnvironment.connections({ environmentId, input: {} }),
   );
-  const firstAccounts = query.data?.trackers ?? [];
-  const trackers = firstAccounts.flatMap((tracker) => [
-    tracker,
-    ...(query.data?.accounts ?? []).filter((account) => account.tracker === tracker.tracker),
-  ]);
-  if (trackers.length === 0) {
+  const rows = issueTrackerRows(query.data);
+  if (rows.length === 0) {
     return query.error ? (
       <SettingsSection title={props.title} footer={query.error}>
         <View className="p-4">
@@ -105,9 +102,9 @@ function EnvironmentTrackers(props: {
   }
   return (
     <SettingsSection title={props.title}>
-      {trackers.map((tracker, index) => (
+      {rows.map(({ connection: tracker, lead, key }, index) => (
         <SettingsProviderRow
-          key={`${tracker.tracker}-${tracker.accountId ?? ""}`}
+          key={key}
           icon={<IssueTrackerMark tracker={tracker.tracker} />}
           label={
             tracker.workspace
@@ -121,7 +118,8 @@ function EnvironmentTrackers(props: {
             navigation.navigate("SettingsIssueTracker", {
               environmentId,
               tracker: tracker.tracker,
-              ...(tracker.accountId === undefined ? {} : { accountId: tracker.accountId }),
+              // The lead row is named by its tracker alone: its account id comes and goes.
+              ...(lead || tracker.accountId === undefined ? {} : { accountId: tracker.accountId }),
             })
           }
         />

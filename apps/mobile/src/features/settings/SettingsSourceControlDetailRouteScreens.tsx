@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import type { StaticScreenProps } from "@react-navigation/native";
 import {
   hasIssueTrackerTeams,
+  findIssueTrackerConnection,
   issueTrackerBindings,
   issueTrackerSummary,
 } from "@t3tools/client-runtime/state/issue-trackers";
@@ -178,8 +179,10 @@ export function SettingsIssueTrackerRouteScreen({
     issueTrackerEnvironment.connections({ environmentId, input: {} }),
   );
   const canEdit = useAtomValue(issueTrackerEnvironment.connect.permissionAtom(environmentId));
-  const tracker = [...(query.data?.trackers ?? []), ...(query.data?.accounts ?? [])].find(
-    (entry) => entry.tracker === route.params.tracker && entry.accountId === route.params.accountId,
+  const tracker = findIssueTrackerConnection(
+    query.data,
+    route.params.tracker,
+    route.params.accountId,
   );
   const disabled = !canWrite || !canEdit;
   const usable = tracker?.connected === true && tracker.account !== null;
