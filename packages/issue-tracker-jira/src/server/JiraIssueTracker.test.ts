@@ -260,6 +260,7 @@ describe("JiraIssueTracker", () => {
       });
       expect(detail.body).toBe("## Why\nIt is **broken**.");
       expect(detail.viewer).toBe("julius");
+      expect(detail.commentCount).toBe(80);
       expect(detail.states).toEqual([
         { category: "open", name: "In Progress" },
         { category: "closed", name: "Done" },
@@ -483,8 +484,9 @@ describe("JiraIssueTracker", () => {
 
   it.effect("vets a credential against the server it names, and lists its projects", () =>
     Effect.gen(function* () {
+      let profile: Record<string, unknown> = user("julius", "Julius Marminge");
       const { tracker, sent } = fakeJira({
-        "GET /myself": { body: user("julius", "Julius Marminge") },
+        "GET /myself": () => ({ body: profile }),
         "GET /project": {
           body: [
             { key: "OPS", name: "Operations" },
@@ -509,6 +511,15 @@ describe("JiraIssueTracker", () => {
         ["https://other.corp", "Bearer new"],
         ["https://other.corp", "Bearer new"],
       ]);
+      // A blank profile field is no name: the contract's account name is never empty.
+      profile = { name: "julius", displayName: "" };
+      expect((yield* api.probeCredential({ token: "new", serverUrl: SERVER })).account).toBe(
+        "julius",
+      );
+      profile = { name: "", displayName: " " };
+      expect((yield* api.probeCredential({ token: "new", serverUrl: SERVER })).account).toBe(
+        "Jira user",
+      );
       expect(api.normalizeServerUrl("  http://Jira.Corp:8080/Jira/?x=1#y ")).toEqual({
         serverUrl: "http://jira.corp:8080/Jira",
         host: "jira.corp:8080/jira",

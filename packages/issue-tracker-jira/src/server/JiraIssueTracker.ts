@@ -94,6 +94,10 @@ function toState(status: JiraApi.JiraStatus, resolution?: string | undefined): I
     : { category: "open", name: status.name };
 }
 
+/** The first value that says something: Jira sends `""` for a profile field nobody filled in. */
+const firstPresent = (...values: ReadonlyArray<string | undefined>) =>
+  values.find((value) => value !== undefined && value.trim() !== "");
+
 /** The server's avatar routes need a browser session this client does not hold, so none is sent. */
 function toActor(user: JiraApi.JiraUser | null | undefined): IssueActor | null {
   const login = user?.name ?? user?.key;
@@ -263,7 +267,7 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, JiraApi.JiraA
         const server =
           credential.serverUrl === undefined ? null : normalizeJiraServerUrl(credential.serverUrl);
         return {
-          account: me.displayName ?? me.name ?? me.key ?? "Jira user",
+          account: firstPresent(me.displayName, me.name, me.key) ?? "Jira user",
           ...(server === null ? {} : { workspace: server.host }),
           scopes: projects
             .map((project) => ({ key: project.key, name: project.name }))
@@ -274,7 +278,7 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, JiraApi.JiraA
       getViewer: () =>
         jira.myself().pipe(
           Effect.flatMap((me) => {
-            const login = me.name ?? me.key;
+            const login = firstPresent(me.name, me.key);
             return login === undefined
               ? Effect.fail(failed("getViewer", "Jira did not name the signed-in account."))
               : Effect.succeed(login);
@@ -334,7 +338,7 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, JiraApi.JiraA
             jira.getComments({ key, startAt: 0, maxResults: COMMENTS_PAGE }),
             jira.serverUrl,
             jira.myself().pipe(
-              Effect.map((me) => me.name ?? me.key ?? null),
+              Effect.map((me) => firstPresent(me.name, me.key) ?? null),
               Effect.orElseSucceed(() => null),
             ),
           ],
@@ -353,6 +357,7 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, JiraApi.JiraA
         ];
         return {
           ...toSummary(issue, serverUrl),
+          commentCount: comments.total,
           body: wikiToMarkdown(fields.description ?? ""),
           viewer,
           viewerPermissions: VIEWER_PERMISSIONS,
