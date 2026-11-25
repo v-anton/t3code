@@ -23,12 +23,13 @@ import { useEnvironmentQuery } from "../../state/query";
 import { issueTrackerEnvironment } from "../../state/issueTrackers";
 import { useProjects, useServerConfigs } from "../../state/entities";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { LinearIcon } from "../Icons";
+import { JiraIcon, LinearIcon } from "../Icons";
 import { cn } from "~/lib/utils";
 
 import { Badge } from "../ui/badge";
 import { CheckboxMark } from "../ui/checkbox";
 import { Button, InlineButton } from "../ui/button";
+import { Input } from "../ui/input";
 import { Collapsible, CollapsibleContent } from "../ui/collapsible";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Skeleton } from "../ui/skeleton";
@@ -41,6 +42,7 @@ type TrackerIcon = ElementType<{ className?: string }>;
 /** Web art per tracker kind; the server supplies everything else about a tracker. */
 const TRACKER_ICONS: Partial<Record<string, TrackerIcon>> = {
   linear: LinearIcon,
+  jira: JiraIcon,
 };
 
 /**
@@ -89,7 +91,7 @@ export function IssueTrackerSettings({ environmentId }: { readonly environmentId
     <SettingsSection id={searchableSetting("issue-trackers").id} title={title}>
       {trackers.flatMap((tracker) => {
         const added = accounts.filter((account) => account.tracker === tracker.tracker);
-        // Another account is added from the first one's row, which stays while any is connected.
+        // Another account is added from the lead row, which stays while any is connected.
         const canAddAccount = canAddAccounts && (tracker.connected || added.length > 0);
         return [tracker, ...added].map((account) => (
           <TrackerRow
@@ -100,7 +102,7 @@ export function IssueTrackerSettings({ environmentId }: { readonly environmentId
             bindings={issueTrackerBindings(query.data)}
             refreshing={query.isPending}
             refreshFailed={query.error !== null}
-            canAddAccount={canAddAccount && account.accountId === undefined}
+            canAddAccount={canAddAccount && account === tracker}
           />
         ));
       })}
@@ -133,15 +135,20 @@ function TrackerRow({
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [isExpanded, setIsExpanded] = useState(false);
+  const [serverDraft, setServerDraft] = useState(tracker.serverUrl ?? "");
+  const [tokenDraft, setTokenDraft] = useState("");
+  // A tracker on the user's own server is saved with its address, so it takes an explicit Connect.
+  const namesServer = tracker.server !== undefined && !tracker.connected;
 
-  const submit = async (token: string | null, addAccount = false) => {
+  const submit = async (token: string | null, addAccount = false, serverUrl?: string) => {
     setBusy(true);
     setFailure(null);
+    const server = serverUrl === undefined ? {} : { serverUrl };
     const result = await connect({
       environmentId,
       input: addAccount
-        ? { tracker: tracker.tracker, token, addAccount }
-        : { tracker: tracker.tracker, accountId: tracker.accountId, token },
+        ? { tracker: tracker.tracker, token, addAccount, ...server }
+        : { tracker: tracker.tracker, accountId: tracker.accountId, token, ...server },
     });
     setBusy(false);
     if (result._tag === "Success") return true;
@@ -201,6 +208,35 @@ function TrackerRow({
           {/* Locked while saving, so an edit made mid-request is not overwritten by the saved value. */}
           <fieldset disabled={!canEdit || busy} className="contents">
             <div className="px-3 pb-4 pt-1 sm:px-4">
+              {tracker.server ? (
+                <SettingsRow
+                  title={<label htmlFor={`${inputId}-server`}>{tracker.server.label}</label>}
+                  description={
+                    tracker.connected
+                      ? gt("The server this account is connected to. It cannot be changed.")
+                      : undefined
+                  }
+                  control={
+                    tracker.connected ? (
+                      <span className="min-w-0 truncate text-xs text-muted-foreground">
+                        {tracker.serverUrl ?? tracker.host}
+                      </span>
+                    ) : (
+                      <Input
+                        id={`${inputId}-server`}
+                        size="sm"
+                        className="w-full min-w-0 @min-[32rem]/settings-row:w-56"
+                        inputMode="url"
+                        autoComplete="off"
+                        spellCheck={false}
+                        placeholder={tracker.server.placeholder}
+                        value={serverDraft}
+                        onChange={(event) => setServerDraft(event.target.value)}
+                      />
+                    )
+                  }
+                />
+              ) : null}
               <SettingsRow
                 title={<label htmlFor={inputId}>{tracker.credential.label}</label>}
                 description={
@@ -228,16 +264,36 @@ function TrackerRow({
                 }
                 control={
                   <div className="flex w-full min-w-0 items-center gap-2 @min-[32rem]/settings-row:w-56">
-                    <SecretInput
-                      id={inputId}
-                      size="sm"
-                      className="min-w-0 flex-1"
-                      configured={tracker.connected}
-                      value=""
-                      onCommit={(next) => {
-                        if (next.trim()) void submit(next.trim());
-                      }}
-                    />
+                    {namesServer ? (
+                      <>
+                        <SecretInput
+                          id={inputId}
+                          size="sm"
+                          className="min-w-0 flex-1"
+                          value={tokenDraft}
+                          onChange={(event) => setTokenDraft(event.target.value)}
+                        />
+                        <Button
+                          type="button"
+                          size="xs"
+                          disabled={!serverDraft.trim() || !tokenDraft.trim()}
+                          onClick={() => void submit(tokenDraft.trim(), false, serverDraft.trim())}
+                        >
+                          <T>Connect</T>
+                        </Button>
+                      </>
+                    ) : (
+                      <SecretInput
+                        id={inputId}
+                        size="sm"
+                        className="min-w-0 flex-1"
+                        configured={tracker.connected}
+                        value=""
+                        onCommit={(next) => {
+                          if (next.trim()) void submit(next.trim());
+                        }}
+                      />
+                    )}
                     {tracker.connected ? (
                       <Button
                         type="button"
@@ -262,7 +318,10 @@ function TrackerRow({
                 />
               ) : null}
               {canAddAccount ? (
-                <AddAccountRow tracker={tracker} onAdd={(token) => submit(token, true)} />
+                <AddAccountRow
+                  tracker={tracker}
+                  onAdd={(token, serverUrl) => submit(token, true, serverUrl)}
+                />
               ) : null}
             </div>
           </fieldset>
@@ -385,16 +444,18 @@ function ProjectBindings({
   );
 }
 
-/** A credential for another account of the tracker, kept beside this one. */
+/** A credential, and the server where the tracker has one, for another account of the tracker. */
 function AddAccountRow({
   tracker,
   onAdd,
 }: {
   readonly tracker: IssueTrackerConnection;
-  readonly onAdd: (token: string) => Promise<boolean>;
+  readonly onAdd: (token: string, serverUrl?: string) => Promise<boolean>;
 }) {
   const gt = useGT();
   const [adding, setAdding] = useState(false);
+  const [serverDraft, setServerDraft] = useState("");
+  const [tokenDraft, setTokenDraft] = useState("");
   const inputId = `issue-tracker-${tracker.tracker}-add-account`;
   if (!adding) {
     return (
@@ -410,6 +471,55 @@ function AddAccountRow({
           </Button>
         }
       />
+    );
+  }
+  if (tracker.server) {
+    return (
+      <>
+        <SettingsRow
+          title={<label htmlFor={`${inputId}-server`}>{tracker.server.label}</label>}
+          description={gt("For the new {tracker} account.", { tracker: tracker.displayName })}
+          control={
+            <Input
+              id={`${inputId}-server`}
+              size="sm"
+              className="w-full min-w-0 @min-[32rem]/settings-row:w-56"
+              inputMode="url"
+              autoComplete="off"
+              spellCheck={false}
+              placeholder={tracker.server.placeholder}
+              value={serverDraft}
+              onChange={(event) => setServerDraft(event.target.value)}
+            />
+          }
+        />
+        <SettingsRow
+          title={<label htmlFor={inputId}>{tracker.credential.label}</label>}
+          control={
+            <div className="flex w-full min-w-0 items-center gap-2 @min-[32rem]/settings-row:w-56">
+              <SecretInput
+                id={inputId}
+                size="sm"
+                className="min-w-0 flex-1"
+                value={tokenDraft}
+                onChange={(event) => setTokenDraft(event.target.value)}
+              />
+              <Button
+                type="button"
+                size="xs"
+                disabled={!serverDraft.trim() || !tokenDraft.trim()}
+                onClick={() =>
+                  void onAdd(tokenDraft.trim(), serverDraft.trim()).then(
+                    (added) => added && setAdding(false),
+                  )
+                }
+              >
+                <T>Connect</T>
+              </Button>
+            </div>
+          }
+        />
+      </>
     );
   }
   return (
