@@ -153,7 +153,14 @@ function TrackerRow({
         : { tracker: tracker.tracker, accountId: tracker.accountId, token, ...server },
     });
     setBusy(false);
-    if (result._tag === "Success") return null;
+    if (result._tag === "Success") {
+      // The row outlives a connect or disconnect, so what was typed must not reappear.
+      if (!addAccount) {
+        setServerDraft("");
+        setTokenDraft("");
+      }
+      return null;
+    }
     const error = squashAtomCommandFailure(result);
     const message = error instanceof Error ? error.message : gt("The request failed.");
     if (!addAccount) setFailure(message);
