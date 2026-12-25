@@ -4868,7 +4868,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     "Orchestrator.disposeDelegatedCompletionCohort",
   )(function* (
     input: CompletionDisposal & {
-      readonly command: OrchestrationV2ServerCommand;
+      readonly command: DispatchCommand;
       readonly events: Ref.Ref<Array<OrchestrationV2DomainEvent>>;
       readonly parentRunId: RunId;
       readonly disposition: "stopped" | "disposed";
@@ -4891,15 +4891,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     const emitEvent = emit(input.events, input.command);
     const wakeTaskIds = input.interruptedWakeTaskIds;
-    // A turn interrupt leaves other runs waiting for their answers. Stop ends every wait.
-    const interruptedRunId =
-      input.command.type === "run.interrupt" && !input.command.holdQueue
+    // Force stop ends its run's waits but leaves other runs waiting. Stop ends every wait.
+    const forceStoppedRunId =
+      input.command.type === "run.interrupt" && input.command.allowAlreadySettled === true
         ? input.command.runId
         : undefined;
     const keptTaskIds = new Set<NodeId>();
     if (
       cohort?.disposition === "open" &&
-      (wakeTaskIds !== undefined || interruptedRunId === parentRun.id)
+      (wakeTaskIds !== undefined || forceStoppedRunId === parentRun.id)
     ) {
       const interrupted = wakeTaskIds && new Set(wakeTaskIds);
       for (const task of tasks) {
@@ -4925,7 +4925,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           },
         });
         for (const sibling of subagents) {
-          if (interrupted?.has(sibling.id) || sibling.runId === interruptedRunId) continue;
+          if (interrupted?.has(sibling.id) || sibling.runId === forceStoppedRunId) continue;
           const transferred = yield* emitRemoteTaskCompletion(
             input.command,
             input.events,
@@ -16128,7 +16128,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const disposeStoppedCompletionCohort = Effect.fn("Orchestrator.disposeStoppedCompletionCohort")(
     function* (input: {
       readonly command: Extract<
-        OrchestrationV2ServerCommand,
+        DispatchCommand,
         { readonly type: "run.interrupt" | "thread.stop" }
       >;
       readonly events: Ref.Ref<Array<OrchestrationV2DomainEvent>>;
@@ -16754,6 +16754,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       messageIds: [run.userMessageId],
     });
     const completionCohortRunId = completionMessage?.delegatedCompletion?.parentRunId ?? run.id;
+    // Stop and Force stop end the thread's work; a plain interrupt ends only the turn.
+    const keepDelegatedTasks = command.holdQueue !== true && command.allowAlreadySettled !== true;
     const stopRemainingWork = () =>
       (command.holdQueue === true
         ? holdStoppedThread({
@@ -16764,8 +16766,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             now,
           })
         : Effect.gen(function* () {
-            // The run's own waits go first: a reply it hands to the wake's parent keeps that cohort open.
-            for (const parentRunId of new Set([run.id, completionCohortRunId])) {
+            const cohortRunIds = new Set<RunId>();
+            // Force stop ends the run's own waits, and first: a reply it hands to the wake's parent
+            // keeps that cohort open. A plain interrupt leaves them, so its delegates still report.
+            if (!keepDelegatedTasks) cohortRunIds.add(run.id);
+            if (completionCohortRunId !== run.id) cohortRunIds.add(completionCohortRunId);
+            for (const parentRunId of cohortRunIds) {
               yield* disposeStoppedCompletionCohort({
                 command,
                 events,
@@ -16813,8 +16819,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(command.stoppedBy === undefined ? {} : { stoppedBy: command.stoppedBy }),
     };
 
-    // Stop and Force stop end the thread's work; a plain interrupt ends only the turn.
-    const keepDelegatedTasks = command.holdQueue !== true && command.allowAlreadySettled !== true;
     const interruptScope = keepDelegatedTasks ? { keepDelegatedTasks: true as const } : {};
     const otherProviderInterrupts: Array<PendingOrchestrationEffectV2> = [];
     if (hasBackgroundWork || command.holdQueue === true) {

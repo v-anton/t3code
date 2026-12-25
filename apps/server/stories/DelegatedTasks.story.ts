@@ -197,7 +197,8 @@ describe("Spec: Delegated Completion Delivery", () => {
         Story.projection(parent, ({ subagents }) => {
           assert.deepEqual(
             subagents.map((task) => task.completionDelivery?.state),
-            [stop ? "disposed" : "delivered", "disposed"],
+            // The interrupted turn's own delegate still reports, so its claim stands.
+            ["disposed", stop ? "disposed" : "delivered"],
           );
         }),
       );
@@ -234,7 +235,7 @@ describe("Spec: Delegated Completion Delivery", () => {
   );
 
   it.effect(
-    "interrupting a completion wake disposes both cohorts and ignores late child results",
+    "interrupting a completion wake drops the result it carried and still wakes for its own delegate",
     () => {
       const parent = Thread.ref("interrupt-wake-parent");
       const round1 = Thread.ref("interrupt-wake-round1");
@@ -252,28 +253,53 @@ describe("Spec: Delegated Completion Delivery", () => {
         Story.when(Thread.delegate(parent, "round 2", { as: round2, completionWake: "always" })),
         Story.turnStarts(round2, /round 2/),
 
-        // User interrupts the wake run -> both cohorts are stopped and both tasks are disposed.
         Story.when(Thread.interrupt(parent)),
         Story.turnInterrupts(parent),
-        Story.projection(parent, (p) => {
-          assert.equal(p.runs[0]?.delegatedCompletion?.disposition, "stopped");
-          assert.equal(p.runs[1]?.delegatedCompletion?.disposition, "stopped");
-          assert.equal(p.subagents[0]?.completionDelivery?.state, "disposed");
-          assert.equal(p.subagents[1]?.completionDelivery?.state, "disposed");
-        }),
+        Story.runs(parent, ["completed", "interrupted"]),
 
-        // Round 2 finishes later -> records result while staying disposed and never wakes parent.
+        // Round 1 was already in the interrupted turn, so only round 2 wakes the parent.
         Story.emit(Provider.assistantMessage(round2, "LATE_ROUND_2")),
         Story.emit(Provider.turnCompleted(round2)),
-        Story.runs(parent, ["completed", "interrupted"]),
+        Story.turnStarts(parent, /^(?!.*ROUND_1_DONE)[^]*LATE_ROUND_2/),
+        Story.emit(Provider.turnCompleted(parent)),
+        Story.runs(parent, ["completed", "interrupted", "completed"]),
         Story.projection(parent, (p) => {
-          const late = p.subagents[1];
-          assert.equal(late?.status, "completed");
-          assert.equal(late?.completionDelivery?.state, "disposed");
+          assert.deepEqual(
+            p.subagents.map((task) => task.completionDelivery?.state),
+            ["disposed", "delivered"],
+          );
         }),
       );
     },
   );
+
+  it.effect("a turn interrupt still delivers its running and its just-finished delegate", () => {
+    const parent = Thread.ref("interrupt-delivers-parent");
+    const finished = Thread.ref("interrupt-delivers-finished");
+    const running = Thread.ref("interrupt-delivers-running");
+    return story(
+      Story.runningTurn(parent, "spawn two workers"),
+      Story.when(Thread.delegate(parent, "worker one", { as: finished, completionWake: "always" })),
+      Story.turnStarts(finished, /worker one/),
+      Story.when(Thread.delegate(parent, "worker two", { as: running, completionWake: "always" })),
+      Story.turnStarts(running, /worker two/),
+      Story.emit(Provider.assistantMessage(finished, "RESULT_ONE")),
+      Story.emit(Provider.turnCompleted(finished)),
+      Story.call(Provider.steerTurn, { threadId: parent, delegatedCompletion: true }),
+      Story.fail(Provider.steerTurn, Provider.steerDeclined()),
+
+      Story.when(Thread.interrupt(parent)),
+      Story.turnInterrupts(parent),
+
+      Story.turnStarts(parent, /RESULT_ONE/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.emit(Provider.assistantMessage(running, "RESULT_TWO")),
+      Story.emit(Provider.turnCompleted(running)),
+      Story.turnStarts(parent, /RESULT_TWO/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.runs(parent, ["interrupted", "completed", "completed"]),
+    );
+  });
 
   it.effect.each([
     { action: "interrupting a later turn keeps", stop: false, rows: ["running"] },
