@@ -133,6 +133,7 @@ import {
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import { TURN_FOLD_CLASSIFICATION_TEXT_MAX_CHARS } from "@t3tools/shared/turnFoldReplies";
 import { threadHtmlRenderAttachmentIds } from "../attachmentStore.ts";
+import { rollbackMemoriesForRunStatements } from "../memory/memorySql.ts";
 import { DELEGATED_TASK_MESSAGE_CONDITION } from "./delegatedTaskMessage.ts";
 import {
   DEFERRED_COMMAND_MESSAGE_CONDITION,
@@ -3688,6 +3689,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   ),
                 )}
             `);
+              if (event.payload.status === "rolled_back") {
+                writes.push(
+                  ...rollbackMemoriesForRunStatements(sql, {
+                    runId: event.payload.id,
+                    occurredAt: DateTime.formatIso(event.occurredAt),
+                  }),
+                );
+              }
               break;
             }
             case "run.background-work-cancelled": {

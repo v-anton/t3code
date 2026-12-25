@@ -40,7 +40,7 @@ const PATH = new RegExp(String.raw`(?:${PATH_START})[^\n]*`, "gu");
 // Runs last: a long run that already holds a redaction goes whole, whatever is left of it.
 const LONG_RUN = /(?:[A-Za-z0-9_+=-]|\[redacted\])+/gu;
 
-const entropy = (value: string) => {
+export const entropy = (value: string) => {
   const counts = new Map<string, number>();
   for (const char of value) counts.set(char, (counts.get(char) ?? 0) + 1);
   let bits = 0;

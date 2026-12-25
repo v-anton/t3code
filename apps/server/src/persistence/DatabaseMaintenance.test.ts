@@ -301,6 +301,15 @@ it.layer(DatabaseMaintenance.layer.pipe(Layer.provideMerge(NodeServices.layer)))
             INSERT INTO orchestration_v2_message_search (orchestration_v2_message_search)
             VALUES ('delete-all')
           `;
+          yield* sql`
+            INSERT INTO memories (
+              id, scope_type, scope_key, kind, title, summary, body, origin, created_at, updated_at
+            )
+            VALUES (
+              'memory-1', 'global', '', 'fact', 'resolveBillingZone', 'Summary', 'Body', 'inline',
+              '2026-09-01T00:00:00.000Z', '2026-09-01T00:00:00.000Z'
+            )
+          `;
           yield* sql`PRAGMA wal_checkpoint(TRUNCATE)`;
           yield* sql`INSERT INTO orchestration_v2_legacy_imports (
             thread_id, source_updated_at, shell_imported_at, transcript_imported_at, imported_message_count
@@ -357,6 +366,16 @@ it.layer(DatabaseMaintenance.layer.pipe(Layer.provideMerge(NodeServices.layer)))
               WHERE orchestration_v2_message_search MATCH '"needle"'
             `,
             [{ messageId: "message-1" }],
+          );
+          assert.deepEqual(
+            yield* sql`
+              SELECT memories.id
+              FROM memories
+              INNER JOIN memories_fts ON memories_fts.rowid = memories.rowid
+              INNER JOIN memories_trigram ON memories_trigram.rowid = memories.rowid
+              WHERE memories_fts MATCH 'billing' AND memories_trigram MATCH '"billingz"'
+            `,
+            [{ id: "memory-1" }],
           );
         }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath, readonly: true })));
       }),
