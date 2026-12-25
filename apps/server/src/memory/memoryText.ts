@@ -34,6 +34,10 @@ export function splitIdentifiers(text: string): string {
   return extras.size > 0 ? `${text} ${[...extras].join(" ")}` : text;
 }
 
+/** Trims to at most `maxLength` characters. A cut through an emoji stays valid Unicode. */
+export const clipText = (text: string, maxLength: number): string =>
+  text.trim().slice(0, maxLength).trimEnd().toWellFormed();
+
 const distinctTokens = (text: string, minLength: number) => [
   ...new Set(
     Array.from(text.toLowerCase().matchAll(TOKEN), ([raw]) => trimPunctuation(raw)).filter(

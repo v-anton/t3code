@@ -270,6 +270,7 @@ import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
 import * as WorkflowForge from "./workflows/WorkflowForge.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
+import * as MemoryExtractionService from "./memory/MemoryExtractionService.ts";
 import * as MemoryService from "./memory/MemoryService.ts";
 import * as PendingSettleScripts from "./orchestration-v2/PendingSettleScripts.ts";
 import * as ThreadSettlementService from "./orchestration-v2/ThreadSettlementService.ts";
@@ -744,6 +745,14 @@ const layerIdleCompactionWorker = Layer.effectDiscard(
   IdleCompactionService.make.pipe(Effect.flatMap((service) => service.start())),
 ).pipe(Layer.provide(ProjectionStoreV2.layer));
 
+const layerMemoryExtractionWorker = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const orchestrator = yield* OrchestratorV2;
+    const service = yield* MemoryExtractionService.MemoryExtractionService;
+    yield* service.start(orchestrator.streamReactorEvents("lifecycle"));
+  }),
+).pipe(Layer.provide(MemoryExtractionService.layer), Layer.provide(ProjectionStoreV2.layer));
+
 const layerBackgroundCompactionWorker = Layer.effectDiscard(
   Effect.gen(function* () {
     const orchestrator = yield* OrchestratorV2;
@@ -809,6 +818,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   HostTimeZone.layer,
   layerThreadSettlementWorker,
   layerIdleCompactionWorker,
+  layerMemoryExtractionWorker,
   StorageCleanup.layer.pipe(
     Layer.provide(
       Layer.mergeAll(

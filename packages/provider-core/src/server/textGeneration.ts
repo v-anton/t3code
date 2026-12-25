@@ -1,6 +1,7 @@
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { TextGenerationError } from "@t3tools/contracts/git";
+import type { MemoryCard } from "@t3tools/contracts/memory";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { PullRequestReviewGuide } from "@t3tools/contracts/pullRequestReviewGuide";
 import type { BranchNamingOptions } from "@t3tools/contracts/settings";
@@ -8,7 +9,11 @@ import type * as Duration from "effect/Duration";
 import type * as Effect from "effect/Effect";
 
 import type { TextGenerationPolicy } from "./textGenerationPolicy.ts";
-import type { ChangeProducer, ThreadTitleForkSource } from "./textGenerationPrompts.ts";
+import type {
+  ChangeProducer,
+  MemoryExtractionOutputSchema,
+  ThreadTitleForkSource,
+} from "./textGenerationPrompts.ts";
 
 export interface CommitMessageGenerationInput {
   cwd: string;
@@ -121,6 +126,30 @@ export interface TranscriptionPostProcessingResult {
   transcription: string;
 }
 
+export type MemoryExtractionExistingItem = Pick<
+  MemoryCard,
+  "id" | "scope" | "kind" | "title" | "summary"
+>;
+
+export interface MemoryExtractionMessage {
+  readonly role: "user" | "assistant";
+  readonly text: string;
+}
+
+export interface MemoryExtractionInput {
+  cwd: string;
+  /** What is already remembered. The model may only replace or retract these. */
+  existingMemories: ReadonlyArray<MemoryExtractionExistingItem>;
+  /** The conversation to learn from, oldest first. */
+  messages: ReadonlyArray<MemoryExtractionMessage>;
+  modelSelection: ModelSelection;
+  projectId?: ProjectId | null | undefined;
+}
+
+/** Unclipped model output: check each `targetId` against `existingMemories` before using it. */
+export type MemoryExtractionResult = typeof MemoryExtractionOutputSchema.Type;
+export type MemoryExtractionOp = MemoryExtractionResult["ops"][number];
+
 export interface ProviderTextGeneration {
   readonly generateTranscriptionPostProcessing: (
     input: TranscriptionPostProcessingInput,
@@ -145,4 +174,8 @@ export interface ProviderTextGeneration {
   readonly generateReviewGuide: (
     input: ReviewGuideGenerationInput,
   ) => Effect.Effect<ReviewGuideGenerationResult, TextGenerationError>;
+
+  readonly extractMemories: (
+    input: MemoryExtractionInput,
+  ) => Effect.Effect<MemoryExtractionResult, TextGenerationError>;
 }

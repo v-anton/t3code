@@ -12,6 +12,7 @@ import type { ProviderTextGeneration } from "./textGeneration.ts";
 import {
   buildBranchNamePrompt,
   buildCommitMessagePrompt,
+  buildMemoryExtractionPrompt,
   buildPrContentPrompt,
   buildReviewGuidePrompt,
   buildThreadTitlePrompt,
@@ -247,6 +248,17 @@ export function fromRunner(
     });
   });
 
+  const extractMemories: ProviderTextGeneration["extractMemories"] = Effect.fn(
+    `${name}.extractMemories`,
+  )(function* (input) {
+    return yield* run({
+      operation: "extractMemories",
+      cwd: input.cwd,
+      modelSelection: input.modelSelection,
+      ...buildMemoryExtractionPrompt(input),
+    });
+  });
+
   return {
     generateCommitMessage,
     generatePrContent,
@@ -254,5 +266,6 @@ export function fromRunner(
     generateThreadTitle,
     generateReviewGuide,
     generateTranscriptionPostProcessing,
+    extractMemories,
   } satisfies ProviderTextGeneration;
 }

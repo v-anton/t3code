@@ -22,7 +22,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import { renderMemoryHints } from "./memoryManifest.ts";
 import { exportMemoryMarkdown, resolveMemoryProject } from "./memoryScope.ts";
 import * as MemoryService from "./MemoryService.ts";
-import { extractSearchTerms } from "./memoryText.ts";
+import { clipText, extractSearchTerms } from "./memoryText.ts";
 
 interface MemoryDeliveryTarget {
   readonly thread: OrchestrationV2AppThread;
@@ -62,15 +62,12 @@ const MAX_HINTS_PER_TURN = 2;
 const MIN_PROMPT_TERMS = 2;
 
 /** Memories are the user's own: never for a guest's thread, nor a child that has its own brief. */
-const isThreadEligibleForMemory = (
+export const isThreadEligibleForMemory = (
   thread: Pick<OrchestrationV2AppThread, "lineage" | "delegatedFrom" | "guestShare">,
 ): boolean =>
   isListedThreadLineage(thread.lineage) &&
   !isDelegatedAppThread(thread) &&
   thread.guestShare == null;
-
-const clip = (text: string, maxLength: number) =>
-  text.trim().slice(0, maxLength).trimEnd().toWellFormed();
 
 /** What one native context was given. */
 interface Delivery {
@@ -153,8 +150,8 @@ const make = Effect.gen(function* () {
       function* (captured: ProviderAdapter.ProviderNativeMemoryCapture) {
         const thread = yield* projections.findThread(threadId);
         if (thread === null || (yield* memorySettings(thread)) === undefined) return;
-        const title = clip(captured.subject, 120);
-        const summary = clip(captured.fact, 240);
+        const title = clipText(captured.subject, 120);
+        const summary = clipText(captured.fact, 240);
         const project = yield* resolveMemoryProject(thread.projectId);
         if (title === "" || summary === "" || project === undefined) return;
         const activeRunId = (yield* projections.getThreadShell(threadId))?.activeRunId ?? null;
@@ -171,7 +168,7 @@ const make = Effect.gen(function* () {
             kind: "fact",
             title,
             summary,
-            body: clip(details.join("\n\n"), 4_000),
+            body: clipText(details.join("\n\n"), 4_000),
             origin: "copilot_hook",
             provenance: { threadId, runId: run?.id ?? null, runOrdinal: run?.ordinal ?? null },
           },
