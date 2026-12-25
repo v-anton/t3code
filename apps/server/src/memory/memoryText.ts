@@ -109,11 +109,34 @@ export function structuralBoost(
   return scopeBoost(row, scopeKey, cwdPath) * recency;
 }
 
-/** The share of `terms` that `text` contains. */
+const simpleStem = (word: string): string => {
+  if (word.length > 4 && word.endsWith("ies")) return `${word.slice(0, -3)}y`;
+  if (word.length > 4 && word.endsWith("ing")) return word.slice(0, -3);
+  if (word.length > 4 && word.endsWith("ed")) return word.slice(0, -2);
+  if (word.length > 4 && word.endsWith("es")) return word.slice(0, -2);
+  if (word.length > 3 && word.endsWith("s") && !word.endsWith("ss")) return word.slice(0, -1);
+  return word;
+};
+
+/** The share of `terms` that `text` contains, allowing common inflections to match FTS5 Porter stems. */
 export function termCoverage(terms: ReadonlyArray<string>, text: string): number {
   if (terms.length === 0) return 0;
   const searched = splitIdentifiers(text).toLowerCase();
-  return terms.filter((term) => searched.includes(term)).length / terms.length;
+  const words = new Set<string>();
+  const stems = new Set<string>();
+  for (const [raw] of searched.matchAll(TOKEN)) {
+    const token = trimPunctuation(raw);
+    if (token.length < 2) continue;
+    words.add(token);
+    stems.add(simpleStem(token));
+  }
+  const matched = terms.filter(
+    (term) =>
+      words.has(term) ||
+      stems.has(simpleStem(term)) ||
+      (term.length >= 6 && searched.includes(term)),
+  ).length;
+  return matched / terms.length;
 }
 
 const SIMILARITY_STOPWORDS = new Set("the and for with that this from use not run".split(" "));

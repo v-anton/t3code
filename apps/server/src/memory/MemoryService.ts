@@ -244,6 +244,7 @@ const relevance = (
   terms: ReadonlyArray<string>,
   substrings: ReadonlyArray<string>,
   boost: number,
+  activeCount: number,
 ) => {
   const symbols = memory.symbols.join(" ");
   let score = 0;
@@ -253,12 +254,18 @@ const relevance = (
       `${memory.title} ${memory.summary} ${cues.join(" ")} ${symbols}`,
     );
     const words = lexical * boost * (0.35 + 0.65 * coverage);
-    // BM25 scores near zero while there are few memories, so covering half the query is enough.
-    if ((words >= 9 && (terms.length < 3 || coverage >= 0.25)) || coverage >= 0.5) score += words;
+    // FTS5 BM25 scales with log(N), so scale the lexical floor with active corpus size.
+    const floor = 11.5 * (Math.log(Math.max(activeCount, 20) + 1) / Math.log(1001));
+    if ((words >= floor && (terms.length < 3 || coverage >= 0.25)) || coverage >= 0.5) {
+      score += words;
+    }
   }
   const names = `${memory.title} ${symbols}`.toLowerCase();
-  const share = substrings.filter((part) => names.includes(part)).length / substrings.length;
-  if (share > 0 && (score > 0 || substrings.length <= 2 || share >= 0.4)) {
+  const share =
+    substrings.length === 0
+      ? 0
+      : substrings.filter((part) => names.includes(part)).length / substrings.length;
+  if (share > 0 && (score > 0 || substrings.length <= 2 || share >= 0.5)) {
     score += 20 * share * boost;
   }
   return score;
@@ -526,10 +533,17 @@ const make = Effect.gen(function* () {
       );
       for (const match of matches) candidates.set(match.memory.id, match);
     }
+    const [countRow] = yield* sql<{ readonly count: number }>`
+      SELECT COUNT(*) AS count FROM memories WHERE status = 'active'
+    `;
+    const activeCount = countRow?.count ?? 0;
     const now = yield* DateTime.now;
     return Array.from(candidates.values(), (candidate): MemorySearchHit => {
       const boost = boostOf(candidate.memory, input.scopeKey, input.cwdPath, now);
-      return { card: candidate.memory, score: relevance(candidate, terms, substrings, boost) };
+      return {
+        card: candidate.memory,
+        score: relevance(candidate, terms, substrings, boost, activeCount),
+      };
     })
       .filter((hit) => hit.score > 0)
       .toSorted((a, b) => b.score - a.score);
