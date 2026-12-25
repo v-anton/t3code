@@ -63,6 +63,17 @@
     "idleCompaction": { "value": "off", "locked": true },
     "keepAwakeWhileAgentsWork": { "value": true, "locked": true },
     "mcpServers": { "value": {}, "locked": true },
+    "memory": {
+      "value": {
+        "enabled": false,
+        "autoExtractEnabled": true,
+        "dailyExtractCap": 50,
+        "markdownExportEnabled": false,
+        "nativeMode": "bridge",
+        "providerNativeModes": {}
+      },
+      "locked": true
+    },
     "newWorktreesStartFromOrigin": { "value": true, "locked": true },
     "offeredSourceControlProviders": { "value": {}, "locked": true },
     "previousWorktreesDirectories": { "value": [], "locked": true },

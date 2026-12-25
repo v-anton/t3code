@@ -272,6 +272,33 @@ describe("projectSettingsOverrides patches", () => {
     expect(hasProjectSettingsOverrides(DEFAULT_SERVER_SETTINGS)).toBe(false);
   });
 
+  it("switches memory per project over the environment's memory settings", () => {
+    const codex = ProviderInstanceId.make("codex");
+    const claude = ProviderInstanceId.make("claudeAgent");
+    const configured = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      memory: {
+        dailyExtractCap: 5,
+        providerNativeModes: { [codex]: "coexist", [claude]: "bridge" },
+      },
+      projectSettingsOverrides: { [projectId]: { memoryEnabled: true } },
+    });
+    const settings = applyServerSettingsPatch(configured, {
+      memory: { providerNativeModes: { [codex]: null } },
+    });
+    const memory = {
+      ...DEFAULT_SERVER_SETTINGS.memory,
+      enabled: false,
+      dailyExtractCap: 5,
+      providerNativeModes: { [claude]: "bridge" },
+    };
+
+    expect(settings.memory).toEqual(memory);
+    expect(resolveProjectSettings(settings, otherProjectId).settings.memory).toEqual(memory);
+    const project = resolveProjectSettings(settings, projectId);
+    expect(project.settings.memory).toEqual({ ...memory, enabled: true });
+    expect(project.sources.memoryEnabled).toBe("project");
+  });
+
   it("derives the legacy per-key maps from the generic record", () => {
     const settings = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
       projectSettingsOverrides: {

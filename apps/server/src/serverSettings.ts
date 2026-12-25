@@ -294,6 +294,8 @@ export function applyProviderInstanceMutation(
   }
   const { [mutation.instanceId]: _preferences, ...providerModelPreferences } =
     settings.providerModelPreferences ?? {};
+  const { [mutation.instanceId]: _nativeMode, ...providerNativeModes } =
+    settings.memory.providerNativeModes;
   const cleared = Object.fromEntries(
     NULLABLE_MODEL_SELECTION_KEYS.flatMap((key) => (names(settings[key]) ? [[key, null]] : [])),
   );
@@ -309,6 +311,7 @@ export function applyProviderInstanceMutation(
     textGenerationModelSelection: names(settings.textGenerationModelSelection)
       ? DEFAULT_SERVER_SETTINGS.textGenerationModelSelection
       : settings.textGenerationModelSelection,
+    memory: { ...settings.memory, providerNativeModes },
   };
 }
 
@@ -860,6 +863,7 @@ const unreadableSettings = (
   sidebarAutoSettleOnMerge: false,
   promptSuggestionsEnabled: false,
   telemetryTier: "off",
+  memory: { ...managed.defaults.memory, enabled: false, autoExtractEnabled: false },
 });
 
 /**

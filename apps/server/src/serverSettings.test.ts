@@ -17,6 +17,7 @@ import type { SettingsSecretValue } from "@t3tools/contracts/settingsSecretValue
 import { UsageLimitSourceId } from "@t3tools/contracts/usageLimitSourceId";
 import { mcpServerStartsEagerly } from "@t3tools/shared/agentTools";
 import { createModelSelection } from "@t3tools/shared/model";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -218,6 +219,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
             defaultModelSelection: createModelSelection(removed, "anthropic/claude-fable-5-2"),
           },
         },
+        memory: { providerNativeModes: { [removed]: "coexist", [kept]: "coexist" } },
       });
 
       const settings = yield* service.updateProviderInstance({
@@ -231,6 +233,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         [kept]: { hiddenModels: ["astra"], modelOrder: [] },
       });
       assert.isUndefined(settings.projectSettingsOverrides[projectId]?.defaultModelSelection);
+      assert.deepEqual(settings.memory.providerNativeModes, { [kept]: "coexist" });
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
@@ -1997,6 +2000,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       assert.isFalse(settings.enablePreviewTunnel);
       assert.isFalse(settings.enableAgentBrowserAccess);
       assert.isFalse(settings.promptSuggestionsEnabled);
+      assert.isFalse(settings.memory.enabled);
+      assert.isFalse(settings.memory.autoExtractEnabled);
       assert.equal(settings.defaultRuntimeMode, "approval-required");
       assert.deepEqual(settings.projectSettingsOverrides, {});
 
@@ -2084,6 +2089,38 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         const stored = JSON.parse(yield* fs.readFileString(config.settingsPath));
         assert.isTrue(stored.enableAgentDeviceAccess);
       }).pipe(Effect.provide(layerServerSettings(policy))),
+    );
+
+    it.effect("a memory lock reaches the projects that turned memory on", () =>
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const projectId = ProjectId.make("project-memory");
+        const projectSettingsOverrides = { [projectId]: { memoryEnabled: true } };
+        yield* fs.writeFileString(
+          config.settingsPath,
+          JSON.stringify({ projectSettingsOverrides }),
+        );
+
+        const settings = yield* service.getSettings;
+        assert.isFalse(resolveProjectSettings(settings, projectId).settings.memory.enabled);
+        const rejected = yield* service
+          .updateSettings({ projectSettingsOverrides })
+          .pipe(Effect.flip);
+        assert.equal(rejected.managedSetting, "memory.enabled");
+
+        yield* service.updateSettings({ defaultAutoPull: true });
+        const stored = JSON.parse(yield* fs.readFileString(config.settingsPath));
+        assert.deepEqual(stored.projectSettingsOverrides, projectSettingsOverrides);
+      }).pipe(
+        Effect.provide(
+          layerServerSettings({
+            ...policy,
+            settings: { "memory.enabled": { value: false, locked: true } },
+          }),
+        ),
+      ),
     );
 
     it.effect(
