@@ -77,6 +77,7 @@ import {
   environmentReferenceNames,
   expandEnvironmentReferences,
 } from "../mcp/mcpEnvironmentReferences.ts";
+import * as MemoryDeliveryService from "../memory/MemoryDeliveryService.ts";
 import { readLoginShellVariables } from "../os-jank.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
@@ -291,6 +292,8 @@ export interface ProviderSessionManagerV2Shape {
   readonly shutdown: Effect.Effect<void>;
   readonly open: (input: {
     readonly threadId: ThreadId;
+    /** The provider thread the session opens for, which its memory index belongs to. */
+    readonly providerThreadId?: ProviderThreadId;
     readonly providerSessionId: ProviderSessionId;
     readonly modelSelection: ModelSelection;
     readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
@@ -569,6 +572,9 @@ export const layerWithOptions = (
       const agentPullRequestEnds = yield* AgentPullRequestEnds.AgentPullRequestEnds;
       /** Unreadable settings must preserve explicit browser-access opt-outs. */
       const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+      const memoryDelivery = yield* Effect.serviceOption(
+        MemoryDeliveryService.MemoryDeliveryService,
+      );
       const projectService = yield* Effect.serviceOption(ProjectService.ProjectService);
       const spawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
       const withEnvironmentReferences = Effect.fn(
@@ -3748,6 +3754,16 @@ export const layerWithOptions = (
                   ? sessionUpdates.persist(event)
                   : Effect.void,
               ),
+              // A `/compact` turn and the provider's own compaction both end in this item.
+              Effect.andThen(
+                Option.isSome(memoryDelivery) &&
+                  event.type === "turn_item.updated" &&
+                  event.turnItem.type === "compaction" &&
+                  event.turnItem.status === "completed" &&
+                  event.turnItem.providerThreadId !== null
+                  ? memoryDelivery.value.invalidateProviderThread(event.turnItem.providerThreadId)
+                  : Effect.void,
+              ),
               Effect.andThen(
                 Effect.gen(function* () {
                   if (
@@ -3966,6 +3982,25 @@ export const layerWithOptions = (
           ),
         );
 
+      const prepareSessionMemory = Effect.fn("ProviderSessionManagerV2.prepareSessionMemory")(
+        function* ({
+          threadId,
+          providerThreadId,
+          modelSelection,
+        }: Parameters<ProviderSessionManagerV2Shape["open"]>[0]) {
+          if (Option.isNone(memoryDelivery) || providerThreadId === undefined) return {};
+          const thread = yield* projectionStore
+            .findThread(threadId)
+            .pipe(Effect.orElseSucceed(() => null));
+          if (thread === null) return {};
+          return yield* memoryDelivery.value.prepareSession({
+            thread,
+            providerThreadId,
+            providerInstanceId: modelSelection.instanceId,
+          });
+        },
+      );
+
       return ProviderSessionManagerV2.of({
         shutdown,
         checkCompatible: Effect.fn("ProviderSessionManagerV2.checkCompatible")(function* (input) {
@@ -4124,10 +4159,12 @@ export const layerWithOptions = (
                   Effect.forkIn(sessionScope),
                 );
               }
+              const memory = yield* prepareSessionMemory(input);
               const runtime = yield* installationGate
                 .execute(
                   input.modelSelection.instanceId,
                   adapter.openSession({
+                    ...memory,
                     threadId: input.threadId,
                     providerSessionId: input.providerSessionId,
                     modelSelection: input.modelSelection,

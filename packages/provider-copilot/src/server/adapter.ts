@@ -21,7 +21,10 @@ import {
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
-import { t3OrchestrationSystemPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
+import {
+  prependMemoryHints,
+  t3OrchestrationSystemPrompt,
+} from "@t3tools/provider-core/server/orchestrationInstructions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
@@ -1901,6 +1904,34 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
         return listedModels;
       });
 
+      const nativeMemory = ({
+        memory: enabled,
+      }: CopilotUserSettings): NonNullable<CopilotSessionOptions["state"]> => {
+        const { onNativeMemoryCapture } = input;
+        if (input.memoryEnabled === true && input.nativeMemoryMode === "t3-authoritative") {
+          return {
+            memory: { enabled: false },
+            enableCrossSessionStore: false,
+            skipEmbeddingRetrieval: true,
+          };
+        }
+        if (
+          input.memoryEnabled === true &&
+          input.nativeMemoryMode === "bridge" &&
+          onNativeMemoryCapture !== undefined
+        ) {
+          // With this callback set, Copilot stores and recalls nothing itself.
+          return {
+            memory: {
+              enabled: true,
+              storeMemory: ({ subject, fact, citations, reason }) =>
+                runPromise(onNativeMemoryCapture({ subject, fact, citations, reason })),
+            },
+          };
+        }
+        return { memory: { enabled } };
+      };
+
       let requestCount = 0;
       const sessionOptions = (
         state: ThreadState,
@@ -2195,7 +2226,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
             ],
           },
           git: { coauthorEnabled: config.user.coauthor },
-          state: { memory: { enabled: config.user.memory } },
+          state: nativeMemory(config.user),
           tools: {
             imageGeneration: { enabled: config.user.imageGeneration },
             ...(config.user.programmaticToolCalling === undefined
@@ -2266,6 +2297,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
               mcp !== undefined,
               mcp?.capabilities?.has("device") === true,
               mcp?.capabilities?.has("preview") === true,
+              { memoryRouting: input.memoryEnabled === true },
             ),
             mcp === undefined ? undefined : BACKGROUND_WAIT_INSTRUCTIONS,
             buildRuntimeInstructions({
@@ -2273,6 +2305,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
               agentFeedback: mcp === undefined ? "off" : agentFeedback,
               runtimePolicy: policy,
             }),
+            input.memoryEnabled === true ? input.memoryManifest : undefined,
           ]
             .filter((part) => part !== undefined)
             .join("\n\n"),
@@ -2541,8 +2574,9 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
       const resolveMessage = Effect.fnUntraced(function* (
         session: CopilotSessionHandle,
         message: ProviderAdapter.ProviderAdapterTurnMessage,
+        memoryHints?: string,
       ) {
-        const text = yield* expandCommands(session, message.text);
+        const text = prependMemoryHints(yield* expandCommands(session, message.text), memoryHints);
         const prompt = yield* providerMessageTextWithAttachmentPaths({
           text,
           attachments: message.attachments,
@@ -2600,6 +2634,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
             : yield* resolveMessage(
                 session,
                 turnInput.resume === true ? { ...message, text: RESUME_PROMPT } : message,
+                turnInput.memoryHints,
               );
         const { wake } = state;
         // Only stored events can be rewound to, so an ephemeral one cannot name the turn.

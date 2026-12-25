@@ -195,6 +195,8 @@ export interface OpenHarnessOptions {
   readonly initialNativeThreadId?: string;
   readonly requireExistingSession?: boolean;
   readonly initialProviderItemIdentityVersion?: 2;
+  readonly memory?: ProviderAdapter.ProviderAdapterMemory &
+    Pick<ProviderAdapter.ProviderAdapterOpenSessionInput, "onNativeMemoryCapture">;
 }
 
 export interface StartTurnOptions {
@@ -217,6 +219,8 @@ export interface StartTurnOptions {
   readonly nativeThreadHasTurns?: boolean;
   readonly restartContinuationOfRunId?: RunId;
   readonly carriedSteerMessageIds?: ReadonlyArray<MessageId>;
+  readonly memory?: ProviderAdapter.ProviderAdapterMemory &
+    Pick<ProviderAdapter.ProviderAdapterTurnInput, "memoryHints">;
 }
 
 export interface TurnHandle {
@@ -402,6 +406,7 @@ export const open = Effect.fn("AdapterHarness.open")(function* (
   });
 
   const session = yield* adapter.openSession({
+    ...options.memory,
     threadId: defaultThreadId,
     providerSessionId,
     modelSelection: defaultModelSelection,
@@ -734,6 +739,7 @@ export const open = Effect.fn("AdapterHarness.open")(function* (
         const turnModel = turnOptions.modelSelection ?? modelSelection;
         const turnPolicy = runtimePolicy({ ...policy, ...turnOptions.runtimePolicy });
         const input: ProviderAdapter.ProviderAdapterTurnInput = {
+          ...turnOptions.memory,
           appThread: thread,
           threadId,
           runId,

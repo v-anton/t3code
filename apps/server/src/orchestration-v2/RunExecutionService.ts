@@ -727,6 +727,8 @@ export interface RunExecutionServiceV2StartRootRunInput {
   readonly providerTurnOrdinal: number;
   readonly nativeThreadHasTurns?: boolean;
   readonly resume?: boolean;
+  readonly memory?: ProviderAdapter.ProviderAdapterMemory &
+    Pick<ProviderAdapter.ProviderAdapterTurnInput, "memoryHints">;
   readonly loadInheritedBackgroundTurnItems?: () => Effect.Effect<
     ReadonlyArray<InheritedBackgroundTurnItemRoute>,
     unknown
@@ -2735,6 +2737,7 @@ export const layer: Layer.Layer<
         if (prepared === null) return;
         const { providerEventFiber, appContext, providerThread, shouldStart } = prepared;
         const turnInput = {
+          ...input.memory,
           appThread: input.appThread,
           threadId: input.run.threadId,
           runId: input.run.id,

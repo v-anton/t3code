@@ -3024,6 +3024,9 @@ export function makeClaudeQueryOptions(input: {
   /** The thread's T3 MCP session holds the `device` capability. */
   readonly deviceToolsAvailable?: boolean;
   readonly homeWidgetsAvailable?: boolean;
+  readonly memoryEnabled?: boolean | undefined;
+  readonly memoryManifest?: string | undefined;
+  readonly nativeMemoryMode?: ProviderAdapter.ProviderAdapterMemory["nativeMemoryMode"] | undefined;
   readonly tools?: ClaudeAgentSdkQueryTools;
   readonly allowedTools?: ReadonlyArray<string>;
   readonly disallowedTools?: ReadonlyArray<string>;
@@ -3134,10 +3137,16 @@ export function makeClaudeQueryOptions(input: {
   const browserInstructions =
     input.mcpServers !== undefined && input.browserToolsAvailable === true;
   const deviceInstructions = input.mcpServers !== undefined && input.deviceToolsAvailable === true;
-  const environment =
-    input.claudeInChrome === true && browserInstructions && input.environment !== undefined
-      ? { ...input.environment, CLAUDE_CODE_ENABLE_CFC: "1" }
-      : input.environment;
+  const environment = input.environment && {
+    // Before the environment, so a user who set it themselves keeps their choice.
+    ...(input.memoryEnabled === true && input.nativeMemoryMode === "t3-authoritative"
+      ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" }
+      : {}),
+    ...input.environment,
+    ...(input.claudeInChrome === true && browserInstructions
+      ? { CLAUDE_CODE_ENABLE_CFC: "1" }
+      : {}),
+  };
   const agentFeedback = input.mcpServers === undefined ? "off" : (input.agentFeedback ?? "off");
   const options: ClaudeAgentSdkQueryOptions = {
     model: compiledSelection.apiModelId,
@@ -3202,6 +3211,7 @@ export function makeClaudeQueryOptions(input: {
             ? ""
             : t3CodeOrchestrationInstructions({
                 widgetRouting: input.homeWidgetsAvailable === true,
+                memoryRouting: input.memoryEnabled === true,
               }) +
               CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
               CLAUDE_SEND_TO_USER_INSTRUCTIONS +
@@ -3209,6 +3219,7 @@ export function makeClaudeQueryOptions(input: {
               (deviceInstructions
                 ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH}\n`
                 : "")),
+        ...(input.memoryEnabled === true && input.memoryManifest ? [input.memoryManifest] : []),
         ...launchAppendSystemPrompt,
       ].join("\n\n"),
     },
@@ -4078,14 +4089,25 @@ const withClaudeAppContext = (
   ) {
     return message;
   }
-  const contextBlocks = appContext.map((entry) => {
-    const updatedAt = entry.updatedAt === undefined ? "" : ` updated_at="${entry.updatedAt}"`;
-    return {
-      type: "text" as const,
-      text: `<external_${entry.key}${updatedAt}>${entry.text}</external_${entry.key}>`,
-    };
-  });
-  const bytes = Buffer.byteLength(encodeClaudeJson(contextBlocks));
+  return prependClaudeText(
+    message,
+    appContext.map((entry) => {
+      const updatedAt = entry.updatedAt === undefined ? "" : ` updated_at="${entry.updatedAt}"`;
+      return `<external_${entry.key}${updatedAt}>${entry.text}</external_${entry.key}>`;
+    }),
+    reservation,
+  );
+};
+
+/** Adds text as blocks of its own, so a `/skill` that starts the last block still runs. */
+const prependClaudeText = (
+  message: SDKUserMessage,
+  texts: ReadonlyArray<string>,
+  reservation: Effect.Success<ReturnType<typeof reserveClaudePdfBudget>>,
+): SDKUserMessage => {
+  const content = message.message.content;
+  const blocks = texts.map((text) => ({ type: "text" as const, text }));
+  const bytes = Buffer.byteLength(encodeClaudeJson(blocks));
   reservation.budget.pending.bytes += bytes;
   reservation.bytes += bytes;
   return {
@@ -4093,7 +4115,7 @@ const withClaudeAppContext = (
     message: {
       ...message.message,
       content: [
-        ...contextBlocks,
+        ...blocks,
         ...(typeof content === "string" ? [{ type: "text" as const, text: content }] : content),
       ],
     },
@@ -16880,6 +16902,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               yield* Effect.serviceOption(FeatureFlags.FeatureFlags),
               (flags) => flags.homeWidgets,
             ),
+            memoryEnabled: turnInput.memoryEnabled,
+            memoryManifest: turnInput.memoryManifest,
+            nativeMemoryMode: turnInput.nativeMemoryMode,
             permissionMode: queryPolicy.permissionMode,
             ...(queryPolicy.allowDangerouslySkipPermissions === undefined
               ? {}
@@ -17411,7 +17436,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                           pdfReservation,
                         );
                         appContextSent = withContext !== message;
-                        return withContext;
+                        return turnInput.memoryHints === undefined
+                          ? withContext
+                          : prependClaudeText(withContext, [turnInput.memoryHints], pdfReservation);
                       }),
                       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
                       Effect.provideService(Path.Path, path),

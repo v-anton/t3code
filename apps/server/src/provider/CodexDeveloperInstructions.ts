@@ -16,6 +16,7 @@ export interface T3CodeToolAvailability {
   readonly device: boolean;
   readonly nativeSubagents?: boolean;
   readonly homeWidgets?: boolean;
+  readonly memory?: boolean;
 }
 
 const normalizeAvailability = (
@@ -37,11 +38,12 @@ export interface CodexRuntimeInfo {
   readonly model: string;
   readonly modelName?: string | undefined;
   readonly reasoningEffort?: string | undefined;
+  readonly memoryManifest?: string | undefined;
 }
 
 /** Keep this outside collaboration mode; model-catalog mode text overrides client developer_instructions. */
 export function buildCodexAdditionalContext(
-  runtime: CodexRuntimeInfo,
+  { memoryManifest, ...runtime }: CodexRuntimeInfo,
   toolsAvailable: boolean | T3CodeToolAvailability = true,
 ): Record<string, V2AdditionalContextEntry> {
   const availability = normalizeAvailability(toolsAvailable);
@@ -52,11 +54,16 @@ export function buildCodexAdditionalContext(
       t3CodeOrchestrationSections(availability.nativeSubagents, {
         themeRouting: true,
         widgetRouting: availability.homeWidgets === true,
+        memoryRouting: availability.memory === true,
       }).map((section, index) => [
         `t3_code_orchestration_${String(index + 1).padStart(2, "0")}`,
         { kind: "application" as const, value: section },
       ]),
     ),
+    // Its own entry, because Codex resends a whole entry when any part of it changes.
+    ...(availability.memory === true && memoryManifest
+      ? { t3_code_memory: { kind: "application" as const, value: memoryManifest } }
+      : {}),
     t3_code_runtime: {
       kind: "application",
       value: buildRuntimeInstructions({ harness: "Codex", ...runtime }),

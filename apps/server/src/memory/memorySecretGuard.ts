@@ -28,7 +28,7 @@ const KNOWN_SECRETS: ReadonlyArray<{ readonly reason: string; readonly pattern: 
   },
   {
     reason: "a PIN",
-    pattern: /\bpin(?:[ _-]?code)?["'\x60*]*\s*(?:\bis\b|[:=])\s*["'\x60]?\d{4,12}(?![\d.])/iu,
+    pattern: /\bpin(?:[ _-]?code)?["'\x60*]*\s*(?:\bis\b|[:=])\s*["'\x60]?\d{4,12}(?!\d|\.\d)/iu,
   },
 ];
 

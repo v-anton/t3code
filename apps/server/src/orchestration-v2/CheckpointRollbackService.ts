@@ -23,6 +23,7 @@ import * as Schema from "effect/Schema";
 
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import type * as ServerConfig from "../config.ts";
+import * as MemoryDeliveryService from "../memory/MemoryDeliveryService.ts";
 import type * as ServerSettings from "../serverSettings.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
@@ -141,6 +142,7 @@ export const layer: Layer.Layer<
     const ids = yield* IdAllocator.IdAllocatorV2;
     const projections = yield* ProjectionStoreV2;
     const sessions = yield* ProviderSessionManagerV2;
+    const memoryDelivery = yield* Effect.serviceOption(MemoryDeliveryService.MemoryDeliveryService);
     const runtimePolicy = yield* RuntimePolicyV2;
     const fileSystem = yield* FileSystem.FileSystem;
     const projects = yield* ProjectStore.ProjectStoreV2;
@@ -451,6 +453,7 @@ export const layer: Layer.Layer<
       const existingSession = context.providerSession;
       const session = yield* sessions.open({
         threadId: input.threadId,
+        providerThreadId: providerThread.id,
         providerSessionId: providerThread.providerSessionId,
         modelSelection,
         runtimePolicy: resolvedRuntimePolicy,
@@ -667,6 +670,10 @@ export const layer: Layer.Layer<
         }),
       );
       if (committed === null) return;
+      // The rewind also rolled back the memories its runs saved, so the index is read again.
+      if (Option.isSome(memoryDelivery)) {
+        yield* memoryDelivery.value.invalidateProviderThread(providerThread.id);
+      }
 
       // After the rewind commits: these wait on the folder's lock, which a turn-end capture can
       // hold until its Git timeout. Still before this effect ends, so the next turn's baseline

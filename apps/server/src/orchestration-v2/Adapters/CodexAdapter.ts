@@ -173,6 +173,7 @@ import {
   codexDecodedAudioBytes,
   isCodexAudio,
 } from "../../provider/CodexAudio.ts";
+import { prependMemoryHints } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { buildCodexAdditionalContext } from "../../provider/CodexDeveloperInstructions.ts";
 import {
   describeMcpElicitation,
@@ -982,6 +983,17 @@ function codexReasoningEffort(
   );
 }
 
+// A turn that sends no text has no message for the hints to go with.
+const withMemoryHints = (
+  input: ReadonlyArray<CodexSchema.V2UserInput>,
+  memoryHints: string | undefined,
+): ReadonlyArray<CodexSchema.V2UserInput> => {
+  const [first, ...rest] = input;
+  return first?.type === "text"
+    ? [{ ...first, text: prependMemoryHints(first.text, memoryHints) }, ...rest]
+    : input;
+};
+
 // Retries and resumes can reuse the original message without a new submission.
 function codexTurnTrigger(
   turn: ProviderAdapter.ProviderAdapterTurnInput,
@@ -1013,6 +1025,8 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
     readonly browserToolsAvailable?: boolean;
     readonly deviceToolsAvailable?: boolean;
     readonly homeWidgetsAvailable?: boolean;
+    readonly memoryEnabled?: boolean | undefined;
+    readonly memoryManifest?: string | undefined;
     readonly subscriptionSharing?: boolean;
     readonly appContext?: ProviderAdapter.ProviderAdapterTurnInput["appContext"];
     /** Set only for a model that offers Cyber Access; custom models never do. */
@@ -1053,12 +1067,14 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
               model: input.modelSelection.model,
               reasoningEffort: effort ?? undefined,
               agentFeedback: input.agentFeedback ?? "off",
+              memoryManifest: input.memoryManifest,
             },
             {
               browser: input.browserToolsAvailable ?? true,
               device: input.deviceToolsAvailable ?? false,
               nativeSubagents: input.subscriptionSharing !== true,
               homeWidgets: input.homeWidgetsAvailable === true,
+              memory: input.memoryEnabled === true,
             },
           )
         : undefined;
@@ -9549,6 +9565,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 yield* Effect.serviceOption(FeatureFlags.FeatureFlags),
                 (flags) => flags.homeWidgets,
               ),
+              memoryEnabled: turnInput.memoryEnabled,
+              memoryManifest: turnInput.memoryManifest,
               subscriptionSharing: adapterOptions.resolveRuntime !== undefined,
               ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
               ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),
@@ -9640,7 +9658,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             const started = yield* client
               .request("turn/start", {
                 ...turnStartParams,
-                input,
+                input: withMemoryHints(input, turnInput.memoryHints),
                 ...(turnTrigger === undefined ? {} : { turnTrigger }),
                 // Retries and continuations resend no prompt, so they carry no steers to confirm.
                 ...(turnInput.message.carriedSteerMessageIds === undefined || input.length === 0

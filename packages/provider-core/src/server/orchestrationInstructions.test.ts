@@ -1,11 +1,13 @@
 import { assert, describe, it } from "@effect/vitest";
 
 import {
+  prependMemoryHints,
   stripT3PromptInstructions,
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
   t3AcpPromptWithInstructions,
+  t3CodeOrchestrationInstructions,
   t3OrchestrationPrompt,
   t3OrchestrationSystemPrompt,
 } from "./orchestrationInstructions.ts";
@@ -128,6 +130,18 @@ describe("T3 device instructions", () => {
     assert.notInclude(t3AcpPromptWithInstructions({ prompt: "Hi.", state }), "tool_call(");
   });
 
+  it("spend at most 270 bytes on memory, and none while it is off", () => {
+    const bytes = (memoryRouting: boolean) =>
+      Buffer.byteLength(t3CodeOrchestrationInstructions({ memoryRouting }));
+    assert.equal(
+      t3CodeOrchestrationInstructions({ memoryRouting: false }),
+      T3_CODE_ORCHESTRATION_INSTRUCTIONS,
+    );
+    assert.notInclude(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "t3_memory");
+    assert.include(t3CodeOrchestrationInstructions({ memoryRouting: true }), "`t3_memory`");
+    assert.isAtMost(bytes(true) - bytes(false), 270);
+  });
+
   it("strips echoed T3 prompt-instruction envelopes without mangling normal prose", () => {
     const wrappedAcp = t3AcpPromptWithInstructions({
       prompt: "PR #123 checks failed.\nPlease fix them.",
@@ -156,6 +170,22 @@ describe("T3 device instructions", () => {
       "PR #123 checks failed.\nPlease fix them.",
     );
     assert.equal(stripT3PromptInstructions(runtimeBlock), "");
+    const hinted = prependMemoryHints(
+      "Install it.\n\nThen test.",
+      "<t3_memory_hint>\n- pnpm\n</t3_memory_hint>\n<t3_memory_hint>\n- vitest\n</t3_memory_hint>",
+    );
+    const wrappedHinted = t3AcpPromptWithInstructions({
+      prompt: hinted,
+      state: {
+        interactionMode: "default",
+        hasT3Mcp: true,
+        hasDeviceTools: false,
+        hasBrowserTools: false,
+      },
+    });
+    for (const echoed of [hinted, `${hinted}\n${runtimeBlock}`, wrappedHinted]) {
+      assert.equal(stripT3PromptInstructions(echoed), "Install it.\n\nThen test.");
+    }
     const fullRuntimeBlock = buildRuntimeInstructions({
       harness: "acpRegistry",
       agentFeedback: "auto",

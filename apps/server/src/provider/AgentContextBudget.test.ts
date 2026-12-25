@@ -318,7 +318,7 @@ const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
 
 const utf8Bytes = (text: string) => Buffer.byteLength(text, "utf8");
 
-const claudeSystemAppend = () => {
+const claudeSystemAppend = (memoryManifest?: string) => {
   const { systemPrompt } = makeClaudeQueryOptions({
     modelSelection: {
       instanceId: ProviderInstanceId.make(CLAUDE_PROVIDER),
@@ -328,19 +328,24 @@ const claudeSystemAppend = () => {
     resume: false,
     cwd: null,
     mcpServers: { "t3-code": { type: "http", url: "http://127.0.0.1/mcp" } },
+    memoryEnabled: memoryManifest !== undefined,
+    memoryManifest,
   });
   return typeof systemPrompt === "object" && "append" in systemPrompt ? systemPrompt.append : "";
 };
 
-const codexAdditionalContext = () =>
+const codexContextEntries = (memoryManifest?: string) =>
   Object.values(
     buildCodexAdditionalContext(
-      { model: "gpt-6.1-sol", modelName: "GPT-6.1 Sol", reasoningEffort: "high" },
-      { browser: true, device: true },
+      {
+        model: "gpt-6.1-sol",
+        modelName: "GPT-6.1 Sol",
+        reasoningEffort: "high",
+        memoryManifest,
+      },
+      { browser: true, device: true, memory: memoryManifest !== undefined },
     ),
-  )
-    .map((entry) => entry.value)
-    .join("");
+  ).map((entry) => entry.value);
 
 it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
   // Claude Code loads these tools up front instead of behind ToolSearch, outside this budget.
@@ -367,7 +372,7 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
       const mcp = yield* McpServer.McpServer;
       const measured = {
         claudeSystemAppendBytes: utf8Bytes(claudeSystemAppend()),
-        codexAdditionalContextBytes: utf8Bytes(codexAdditionalContext()),
+        codexAdditionalContextBytes: utf8Bytes(codexContextEntries().join("")),
         // The model sees these fields. outputSchema and annotations are protocol metadata.
         mcpToolListJsonBytes: utf8Bytes(
           JSON.stringify(
@@ -439,4 +444,18 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
       expect((yield* searchWith(false)).tools).toEqual([]);
     }),
   );
+
+  it("turning memory on adds at most 950 bytes to each agent's fixed context", () => {
+    const largestManifest = "m".repeat(650);
+    const claudeAdded =
+      utf8Bytes(claudeSystemAppend(largestManifest)) - utf8Bytes(claudeSystemAppend());
+    const codexEntries = codexContextEntries(largestManifest);
+    const codexAdded = utf8Bytes(codexEntries.join("")) - utf8Bytes(codexContextEntries().join(""));
+    expect(claudeAdded).toBeGreaterThan(650);
+    expect(claudeAdded).toBeLessThanOrEqual(950);
+    expect(codexAdded).toBeGreaterThan(650);
+    expect(codexAdded).toBeLessThanOrEqual(950);
+    // Codex cuts a longer entry short.
+    for (const entry of codexEntries) expect(utf8Bytes(entry)).toBeLessThanOrEqual(4_000);
+  });
 });

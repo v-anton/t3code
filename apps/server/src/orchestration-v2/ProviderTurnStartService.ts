@@ -58,6 +58,7 @@ import {
 import { withTurnStartLeases, withTurnStartReservation } from "../workspace/workspaceLease.ts";
 import { projectFolders } from "../workspace/WorkspaceFolders.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import * as MemoryDeliveryService from "../memory/MemoryDeliveryService.ts";
 import type * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
@@ -500,6 +501,7 @@ export const layer: Layer.Layer<
     const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
     // Optional so the orchestration core keeps running without the provider registry in tests.
     const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
+    const memoryDelivery = yield* Effect.serviceOption(MemoryDeliveryService.MemoryDeliveryService);
     const providerAuth = yield* ProviderAuthService.ProviderAuthService;
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
@@ -994,8 +996,11 @@ export const layer: Layer.Layer<
           additionalEvents: carriedHandoffs,
         }).pipe(
           Effect.tap((outcome) =>
-            Effect.sync(() => {
+            Effect.suspend(() => {
               committed = outcome === "switched" || outcome === "settled";
+              return committed && Option.isSome(memoryDelivery)
+                ? memoryDelivery.value.invalidateProviderThread(providerThread.id)
+                : Effect.void;
             }),
           ),
           Effect.uninterruptible,
@@ -1708,6 +1713,7 @@ export const layer: Layer.Layer<
             resume: manualResume,
             restartContinuationOfRunId: run.restartContinuationOfRunId,
           }),
+          providerThreadId: providerThread.id,
           providerSessionId,
           modelSelection: run.modelSelection,
           runtimePolicy: resolvedRuntimePolicy,
@@ -3610,6 +3616,22 @@ export const layer: Layer.Layer<
               }),
         ),
       );
+      const resume = manualResume && unsentResumeMessage === undefined;
+      const prepareTurnMemory = Effect.fn("ProviderTurnStartService.prepareTurnMemory")(function* (
+        nativeContextReplaced: boolean,
+      ) {
+        if (Option.isNone(memoryDelivery)) return {};
+        if (nativeContextReplaced) {
+          yield* memoryDelivery.value.invalidateProviderThread(providerThread.id);
+        }
+        return yield* memoryDelivery.value.prepareTurn({
+          thread: projection.thread,
+          providerThreadId: providerThread.id,
+          providerInstanceId: run.providerInstanceId,
+          prompt: providerMessage.text,
+          resume,
+        });
+      });
       // The start, not the resume, found the native session gone (resume was skipped for a loaded
       // thread), and nothing was prompted. Recover as a failed resume does, within this run.
       const recoverLostNativeSession = Effect.fn(
@@ -3709,7 +3731,11 @@ export const layer: Layer.Layer<
             deliveredItemIds: freshContext.deliveredItemIds,
             retryHandoff: yield* prepareRetryHandoff(freshContext),
           };
-          yield* startWithHandoffs({ ...turnInput, providerThread: recoveredThread });
+          yield* startWithHandoffs({
+            ...turnInput,
+            ...(yield* prepareTurnMemory(true)),
+            providerThread: recoveredThread,
+          });
           return recoveredThread;
         },
         Effect.mapError((cause) =>
@@ -3761,7 +3787,10 @@ export const layer: Layer.Layer<
           subagent.providerThreadId === null ? [] : [subagent.providerThreadId],
         ),
         providerTurnOrdinal: nextProviderTurnOrdinal(projection, providerThread.id, attempt.id),
-        resume: manualResume && unsentResumeMessage === undefined,
+        resume,
+        memory: yield* prepareTurnMemory(
+          resumeFellBack || (providerThread.nativeThreadRef?.nativeId != null && !sameNativeThread),
+        ),
         nativeThreadHasTurns:
           acceptedAttempts.some(
             (source) =>

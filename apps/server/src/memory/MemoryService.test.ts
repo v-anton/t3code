@@ -107,6 +107,7 @@ it.effect("stores no secret from a save, an edit or a retraction reason", () =>
       ["Authorization: Bearer ", "8f3k2j4h5g6f7d8s"],
       ["-----BEGIN OPENSSH ", "PRIVATE KEY-----"],
       ["the deploy PIN is ", "482913"],
+      ["the deploy PIN is ", "482913."],
       ["DB_PASSWORD=", "swordfish"],
       ["postgres://app:", "tr0ub4dor@db/prod"],
       ["session ", "Zk7Qw2Xn9Lb4Tv6Rp1Ys8Md3Hf5Jc0Ga"],

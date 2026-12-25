@@ -254,6 +254,7 @@ export const make = (input: {
             pendingBackgroundTaskIds: (turn.providerThread.pendingBackgroundTasks ?? []).map(
               (task) => task.taskId,
             ),
+            memoryManifest: turn.memoryManifest,
             raw: turn,
           });
           yield* turn.onPromptOffer ?? Effect.void;

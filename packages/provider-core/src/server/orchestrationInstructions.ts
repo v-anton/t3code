@@ -12,15 +12,24 @@ const THEME_ROUTING = `- A user who asks by name to restyle T3 Code itself means
 const WIDGET_ROUTING = `- A widget for the user's own phone Home Screen: \`t3_widget_set\`, never widget code. Code only for a widget their project's app ships.
 `;
 
+// Only sessions with universal memory on carry it, because only they can see `t3_memory`.
+const MEMORY_ROUTING = `- When a past convention, decision or pitfall of this repository may matter, check \`t3_memory\` (\`search\`, then \`get\`) before you ask or rediscover it. \`save\` lasting facts you learn, never secrets or task progress.
+`;
+
 export interface T3CodeOrchestrationOptions {
   readonly themeRouting?: boolean;
   readonly widgetRouting?: boolean;
+  readonly memoryRouting?: boolean;
 }
 
 // Codex truncates entries over 4,000 bytes; keep each section self-contained and below that limit.
 export const t3CodeOrchestrationSections = (
   nativeSubagents = true,
-  { themeRouting = false, widgetRouting = false }: T3CodeOrchestrationOptions = {},
+  {
+    themeRouting = false,
+    widgetRouting = false,
+    memoryRouting = false,
+  }: T3CodeOrchestrationOptions = {},
 ): ReadonlyArray<string> => [
   `## T3 Code orchestration
 
@@ -45,7 +54,7 @@ Ordinary coding tasks need no T3 tools.
 - In your reply, mention a thread by its \`link\`, verbatim, never a plain title or bare id.
 - A login, token, PIN, pairing code or sudo password only the user can give: call \`request_secret\`, not a chat ask or a handoff. Not for access you have. If \`sudo -n\` needs a password, reuse this thread's valid sudo file (<24h, same user@host), else \`delivery: "file"\`. \`sudo -S -p '' <cmd> < "$file"\` (other input: file arg). Asked only to schedule: \`schedule_task\` without running its prompt.
 - Adding or changing an MCP server for T3 Code's agents: \`t3_mcp_server_update\`, never settings.json.
-${widgetRouting ? WIDGET_ROUTING : ""}${themeRouting ? THEME_ROUTING : ""}- ${
+${memoryRouting ? MEMORY_ROUTING : ""}${widgetRouting ? WIDGET_ROUTING : ""}${themeRouting ? THEME_ROUTING : ""}- ${
     // Leading with the tool makes a harness that reads its description peek at T3's theme before a project edit.
     themeRouting
       ? `Asked by name to change what T3 Code's own sidebar thread rows show: \`t3_theme_set\` does that too`
@@ -90,6 +99,25 @@ export const T3_CODE_DEVICE_TOOL_INSTRUCTIONS = deviceToolInstructions("");
 export const T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH = deviceToolInstructions(
   ` Load them with ToolSearch \`select:${T3_CODE_DEVICE_TOOLS.map((tool) => `mcp__t3-code__${tool}`).join(",")}\`.`,
 );
+
+/**
+ * Memory guidance for a session's fixed instructions, or undefined with memory off. For providers
+ * whose orchestration text rides on the prompt, where it cannot vary per session.
+ */
+export function t3MemorySessionInstructions(input: {
+  readonly memoryEnabled?: boolean | undefined;
+  readonly memoryManifest?: string | undefined;
+}): string | undefined {
+  if (input.memoryEnabled !== true) return undefined;
+  return [MEMORY_ROUTING.trim(), ...(input.memoryManifest ? [input.memoryManifest] : [])].join(
+    "\n\n",
+  );
+}
+
+/** Puts a turn's memory hints before the user's words, where they cannot change earlier context. */
+export function prependMemoryHints(prompt: string, memoryHints: string | undefined): string {
+  return memoryHints ? `${memoryHints}\n\n${prompt}` : prompt;
+}
 
 const T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS =
   "Deferred T3 tools: only core orchestration tools, `tool_search`, and `tool_call` are declared directly. For any T3 tool not declared directly (including `delegate_task` if omitted, or optional tools like `preview_*`, `device_*`, `html_preview`, `html_render`, `t3_thread_*`, `t3_project_*`, `t3_worktree_*`, pull requests, `schedule_task`, `request_secret`, etc.), call `tool_search` to get its schema and `tool_call({ name, arguments })` to run it.";
@@ -154,6 +182,7 @@ export function t3AcpPromptWithInstructions(input: {
 const T3_PROMPT_START = /^<t3_code(?:_orchestration)?_instructions>/;
 const T3_PROMPT_INSTRUCTIONS_ENVELOPE =
   /^<t3_code(?:_orchestration)?_instructions>[\s\S]*?<\/t3_code(?:_orchestration)?_instructions>\s*<user_request>(?:\r?\n([\s\S]*)\r?\n|([\s\S]*))<\/user_request>(?=\s*$|\s*<runtime_info>)/;
+const T3_MEMORY_HINTS = /^(?:<t3_memory_hint>[\s\S]*?<\/t3_memory_hint>(?:\r?\n){0,2})+/;
 const T3_RUNTIME_START = "<runtime_info>In case you're asked: you are running in T3 Code";
 const FEEDBACK_LINES = Object.values(AGENT_FEEDBACK_INSTRUCTIONS).filter((line) => line !== "");
 
@@ -201,8 +230,7 @@ export function t3RuntimeSuffixStart(text: string): number {
   return text.slice(0, start).replace(/(?:^\s+|\r?\n)$/, "").length;
 }
 
-/** Unwraps T3's prompt envelope and drops its runtime block when a provider echoes or replays a user prompt. */
-export function stripT3PromptInstructions(text: string): string {
+const unwrapT3Prompt = (text: string): string => {
   if (T3_PROMPT_START.test(text)) {
     const match = T3_PROMPT_INSTRUCTIONS_ENVELOPE.exec(text);
     return match?.[1] ?? match?.[2] ?? text;
@@ -210,10 +238,22 @@ export function stripT3PromptInstructions(text: string): string {
   // ACP can append changed runtime instructions to a plain follow-up without a separator.
   const end = t3RuntimeSuffixStart(text);
   return end === -1 ? text : text.slice(0, end);
+};
+
+/**
+ * Recovers the user's words when a provider echoes or replays a prompt: unwraps T3's envelope and
+ * drops its runtime block and memory hints.
+ */
+export function stripT3PromptInstructions(text: string): string {
+  return unwrapT3Prompt(text).replace(T3_MEMORY_HINTS, "");
 }
 
-const orchestrationInstructions = (hasDeviceTools: boolean, hasBrowserTools: boolean) =>
-  T3_CODE_ORCHESTRATION_INSTRUCTIONS +
+const orchestrationInstructions = (
+  hasDeviceTools: boolean,
+  hasBrowserTools: boolean,
+  options?: T3CodeOrchestrationOptions,
+) =>
+  t3CodeOrchestrationInstructions(options) +
   (hasBrowserTools ? `\n${T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()}\n` : "") +
   (hasDeviceTools ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS}\n` : "");
 
@@ -257,6 +297,7 @@ export function t3OrchestrationSystemPrompt(
   hasT3Mcp: boolean,
   hasDeviceTools: boolean,
   hasBrowserTools: boolean,
+  options?: T3CodeOrchestrationOptions,
 ): string | undefined {
-  return hasT3Mcp ? orchestrationInstructions(hasDeviceTools, hasBrowserTools) : undefined;
+  return hasT3Mcp ? orchestrationInstructions(hasDeviceTools, hasBrowserTools, options) : undefined;
 }
