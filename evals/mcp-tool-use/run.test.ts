@@ -12,6 +12,7 @@ import {
   answerToolCall,
   buildBase,
   buildMessages,
+  caseMemory,
   failedEarly,
   executeCodex,
   gradeSample,
@@ -283,12 +284,13 @@ const childCase: McpToolUseCase = {
 };
 
 const decodeDeviceCase = Schema.decodeSync(Schema.fromJsonString(McpToolUseCase));
-const browserCase = (id: string) =>
-  NodeFS.readFileSync(new URL("./cases/browser-routing.ndjson", import.meta.url), "utf8")
+const caseFrom = (file: string, id: string) =>
+  NodeFS.readFileSync(new URL(`./cases/${file}.ndjson`, import.meta.url), "utf8")
     .trim()
     .split("\n")
     .map((line) => decodeDeviceCase(line))
     .find((c) => c.id === id)!;
+const browserCase = (id: string) => caseFrom("browser-routing", id);
 
 it("rebuilds the template from this checkout and sends a child T3's task prompt", () => {
   const base = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });
@@ -324,6 +326,33 @@ it("rebuilds the template from this checkout and sends a child T3's task prompt"
   const prompt = buildMessages(makeSample(childCase, base)).at(-1)?.content.at(-1);
   assert.equal(prompt?.text, taskPrompt({ task: childCase.prompt, role: "implementation" }));
   assert.notEqual(prompt?.text, childCase.prompt);
+});
+
+it("gives a case T3's memory tool, index and hints only when the case turns memory on", () => {
+  const memoryOn = caseFrom("memory", "memory-forget-outdated");
+  const memoryOff = { ...memoryOn, setup: { ...memoryOn.setup, memory: false } };
+  const built = (testCase: McpToolUseCase) => {
+    const base = buildBase(template, {
+      model: "claude-sonnet-5-5",
+      keepUserInstructions: false,
+      memory: caseMemory(testCase),
+    });
+    return {
+      system: base.system.map((block) => String(block.text)).join("\n"),
+      tools: base.t3.map((tool) => tool.name),
+      prompt: buildMessages(makeSample(testCase, base)).at(-1)?.content.at(-1)?.text,
+    };
+  };
+  const on = built(memoryOn);
+  assert.include(on.tools, "mcp__t3-code__t3_memory");
+  assert.include(on.system, "Topics (search t3_memory): staging-api-port, production-api-port");
+  assert.match(
+    String(on.prompt),
+    /^<t3_memory_hint>\n- \[mem_c2847fe05b1d\|[\s\S]*<\/t3_memory_hint>\n\nForget the old/,
+  );
+  const off = built(memoryOff);
+  assert.notInclude(JSON.stringify([off.tools, off.system]), "t3_memory");
+  assert.equal(off.prompt, memoryOn.prompt);
 });
 
 it("answers simple mocked commands itself and gives the simulator the sample's history", () => {

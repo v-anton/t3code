@@ -8,8 +8,8 @@ import {
 
 import { toTopicSlug } from "./memoryText.ts";
 
-const DEFAULT_MANIFEST_MAX_BYTES = 650;
-const DEFAULT_HINTS_MAX_BYTES = 600;
+export const MEMORY_MANIFEST_MAX_BYTES = 650;
+export const MEMORY_HINTS_MAX_BYTES = 600;
 
 const byteLength = (text: string) => Buffer.byteLength(text, "utf8");
 
@@ -32,7 +32,7 @@ export function renderMemoryManifest(input: {
   readonly maxBytes?: number;
 }): { readonly text: string; readonly includedIds: ReadonlyArray<MemoryId> } | undefined {
   if (input.totalActive === 0) return undefined;
-  const maxBytes = input.maxBytes ?? DEFAULT_MANIFEST_MAX_BYTES;
+  const maxBytes = input.maxBytes ?? MEMORY_MANIFEST_MAX_BYTES;
   const scope = inline(input.scopeLabel).replaceAll('"', "'");
   const render = (pinned: ReadonlyArray<string>, topics: ReadonlyArray<string>) =>
     [
@@ -76,7 +76,7 @@ const renderHints = (hints: ReadonlyArray<MemoryHint>) =>
 /** The hints, best first, that fit `maxBytes` once rendered. */
 export function fitMemoryHints(
   hints: ReadonlyArray<MemoryHint>,
-  maxBytes: number = DEFAULT_HINTS_MAX_BYTES,
+  maxBytes: number = MEMORY_HINTS_MAX_BYTES,
 ): ReadonlyArray<MemoryHint> {
   const fitting: Array<MemoryHint> = [];
   for (const hint of hints) {

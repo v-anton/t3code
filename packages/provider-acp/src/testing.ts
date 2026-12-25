@@ -1,5 +1,7 @@
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderReplayEntry } from "@t3tools/contracts/orchestrationV2";
-import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import { type ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -863,7 +865,42 @@ export function makeAcpContractDriver<E = never, R = never>(config: AcpContractD
     defaultModel: config.defaultModel,
     idle: (ctx: { readonly cwd: string; readonly model: string }) => build(ctx),
     basicTurn: (ctx: { readonly cwd: string; readonly model: string }) => build(ctx),
-    multiTurn: (ctx: { readonly cwd: string; readonly model: string }) => build(ctx),
+    /** With memory on, whose index the first prompt carries and the second does not repeat. */
+    multiTurn: Effect.fn("AcpContractDriver.multiTurn")(function* (ctx: {
+      readonly cwd: string;
+      readonly model: string;
+    }) {
+      const threadId = ThreadId.make(`thread-acp-contract-${config.driver}`);
+      yield* (yield* McpProviderSessions.McpProviderSessions).set({
+        environmentId: EnvironmentId.make("env-acp-contract"),
+        threadId,
+        providerSessionId: "mcp-session-acp-contract",
+        providerInstanceId: ProviderInstanceId.make(config.driver),
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: "Bearer acp-contract-token",
+        browserToolsAvailable: false,
+      });
+      const { adapter, controller } = yield* build(ctx);
+      const memory = { memoryEnabled: true, memoryManifest: "MEMORY INDEX" };
+      return {
+        adapter,
+        openOptions: { threadId, memory },
+        firstTurn: { memory: { ...memory, memoryHints: "MEMORY HINT" } },
+        secondTurn: { memory },
+        verify: () =>
+          Effect.sync(() => {
+            const [first = "", second = ""] = controller.prompts().map(promptTextOf);
+            const missing = ["`t3_memory`", "MEMORY INDEX", "MEMORY HINT"].filter(
+              (part) => !first.includes(part),
+            );
+            if (missing.length > 0 || /MEMORY|t3_memory/.test(second)) {
+              throw new Error(
+                `expected memory in the first prompt only; the first lacks [${missing.join(", ")}] and the second is: ${second}`,
+              );
+            }
+          }),
+      };
+    }),
     interruptTurn: Effect.fn("AcpContractDriver.interruptTurn")(function* (ctx: {
       readonly cwd: string;
       readonly model: string;

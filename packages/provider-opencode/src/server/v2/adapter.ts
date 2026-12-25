@@ -78,7 +78,11 @@ import { readableProviderErrorMessage } from "../providerErrorMessage.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
-import { t3OrchestrationSystemPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
+import {
+  prependMemoryHints,
+  t3MemorySessionInstructions,
+  t3OrchestrationSystemPrompt,
+} from "@t3tools/provider-core/server/orchestrationInstructions";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
@@ -362,6 +366,7 @@ interface ThreadState {
     };
   }>;
   instructions: string | undefined;
+  memoryInstructions: string | undefined;
 }
 
 type AskedRequest =
@@ -722,6 +727,7 @@ const usageLimitResetAt = (body: string | undefined) =>
 
 const INTERRUPT_TIMEOUT = 10_000;
 const INSTRUCTIONS_KEY = "t3-code";
+const MEMORY_INSTRUCTIONS_KEY = "t3-code-memory";
 const RECONNECT_ATTEMPTS = 5;
 const RECONNECT_DELAY = "2 seconds";
 const RECONCILE_TIMEOUT = "15 seconds";
@@ -1141,6 +1147,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       mcp: undefined,
       userMcp: [],
       instructions: undefined,
+      memoryInstructions: undefined,
     });
 
     const rootOf = (state: ThreadState): ThreadState => {
@@ -5427,7 +5434,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     ) {
       return trimMessageText(
         yield* providerMessageTextWithAttachmentPaths({
-          text: turnInput.message.text,
+          text: prependMemoryHints(turnInput.message.text, turnInput.memoryHints),
           attachments: turnInput.message.attachments,
           resolveAttachmentPath: host.resolveAttachmentPath,
           resolveExtractedTextPath: host.resolveExtractedTextPath,
@@ -5745,6 +5752,20 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           value: instructions,
         });
         state.instructions = instructions;
+      }
+      // Its own entry, so a model or mode change does not rewrite the index. `wanted` rather than
+      // `mcpAvailable`, which can turn true mid-session once a slow start ends.
+      const memoryInstructions = t3MemorySessionInstructions({
+        memoryEnabled: turnInput.memoryEnabled,
+        memoryManifest: turnInput.memoryManifest,
+        hasT3Mcp: wanted !== undefined,
+      });
+      if (memoryInstructions !== state.memoryInstructions) {
+        const entry = { sessionID: Session.ID.make(sessionId), key: MEMORY_INSTRUCTIONS_KEY };
+        yield* memoryInstructions === undefined
+          ? client.session.instructions.entry.remove(entry)
+          : client.session.instructions.entry.put({ ...entry, value: memoryInstructions });
+        state.memoryInstructions = memoryInstructions;
       }
     });
 

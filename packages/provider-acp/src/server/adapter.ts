@@ -161,11 +161,15 @@ import {
 import * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
 import {
   mayContainT3PromptInstructions,
+  prependMemoryHints,
+  quoteSlashCommands,
   startsWithT3PromptInstructions,
+  stripMemoryHints,
   stripT3PromptInstructions,
   t3RuntimeSuffixStart,
   t3AcpInstructions,
   t3AcpPromptWithInstructions,
+  t3MemorySessionInstructions,
   type T3AcpInstructionState,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
@@ -304,6 +308,11 @@ export interface AcpAdapterRuntimeInput {
   readonly processEnvironment?: NodeJS.ProcessEnv;
   readonly resumeSessionId?: string;
   readonly interruptPromptOnCancel?: boolean;
+  /**
+   * The session's memory guidance and index, the same text for every process it starts. A flavor
+   * that puts it in the native system prompt says so with `sessionCarriesSystemPromptAppend`.
+   */
+  readonly memoryInstructions?: string;
   readonly sessionMeta?: NonNullable<AcpSessionRuntime.AcpSessionRuntimeOptions["sessionMeta"]>;
   readonly clientCapabilities: EffectAcpSchema.InitializeRequest["clientCapabilities"];
   readonly clientInfo: AcpSessionRuntime.AcpSessionRuntimeOptions["clientInfo"];
@@ -860,10 +869,11 @@ export interface AcpAdapterFlavor {
    */
   readonly supportsImagePrompts?: boolean;
   /**
-   * True when this session's native system prompt carries T3's PR-linking instructions, so
-   * turns omit them. Must use the same negotiated check that sent them on session setup.
+   * True when this session's native system prompt carries T3's PR-linking instructions and the
+   * runtime input's `memoryInstructions`, so turns omit both. Must use the same negotiated check
+   * that sent them on session setup.
    */
-  readonly sessionCarriesPullRequestLinking?: (
+  readonly sessionCarriesSystemPromptAppend?: (
     initializeResult: EffectAcpSchema.InitializeResponse,
   ) => boolean;
 }
@@ -1343,8 +1353,10 @@ const instructionDigest = (text: string) =>
   NodeCrypto.createHash("sha256").update(text).digest("base64url");
 
 // Few states exist, so each block is built and hashed once per process instead of on every send.
+// A memory index is its session's own, so states with one are not kept.
 const instructionStateDigests = new Map<string, string>();
 const instructionStateDigest = (state: T3AcpInstructionState) => {
+  if (state.memoryManifest !== undefined) return instructionDigest(t3AcpInstructions(state));
   const key = JSON.stringify(state);
   let digest = instructionStateDigests.get(key);
   if (digest === undefined) {
@@ -2658,10 +2670,10 @@ const unwrapLoadedUserText = (text: string, uncut: UncutUserText | undefined): s
   if (!startsWithT3PromptInstructions(uncut.text)) {
     // The cut can clip a quoted block or split a real one: judge on the uncut text, cut only the block.
     const end = t3RuntimeSuffixStart(uncut.text);
-    return end === -1 ? text : text.slice(0, shownOffset(uncut.parts, end));
+    return stripMemoryHints(end === -1 ? text : text.slice(0, shownOffset(uncut.parts, end)));
   }
   const shown = stripT3PromptInstructions(text);
-  if (shown !== text) return shown;
+  if (!startsWithT3PromptInstructions(shown)) return shown;
   const recovered = stripT3PromptInstructions(uncut.text);
   return recovered === uncut.text ? shown : boundedContentText(recovered);
 };
@@ -2821,6 +2833,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         // process the session starts: the agent, and the terminals it asks for.
         const workspaceEnvironment = ProviderAdapter.runtimePolicyEnvironment(input.runtimePolicy);
         const sessionCwd = input.runtimePolicy.cwd ?? process.cwd();
+        const memoryInstructions = t3MemorySessionInstructions(input);
         const readSessionMcpContext = (threadId: ThreadId | null) =>
           Object.keys(workspaceEnvironment).length === 0
             ? readMcpContext(threadId, sessionCwd, workspaceEnvironment)
@@ -4133,6 +4146,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               ? {}
               : { processEnvironment: mcpContext.processEnvironment }),
             ...(resumeSessionId === undefined ? {} : { resumeSessionId }),
+            ...(memoryInstructions === undefined ? {} : { memoryInstructions }),
             interruptPromptOnCancel: false,
             clientCapabilities: {
               fs: {
@@ -11550,12 +11564,28 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         ) {
           const mcpSession = yield* mcpSessions.read(turnInput.threadId);
           const toolExposure = mcpToolExposureMode(flavor.deferMcpTools);
+          const sessionSetup = yield* Ref.get(activeSessionSetup);
+          const sessionCarriesAppend =
+            sessionSetup !== null &&
+            flavor.sessionCarriesSystemPromptAppend?.(sessionSetup.initializeResult) === true;
+          const promptCarriesMemory =
+            mcpSession !== undefined &&
+            turnInput.memoryEnabled === true &&
+            !(sessionCarriesAppend && memoryInstructions !== undefined);
           const instructionState = {
             interactionMode: turnInput.runtimePolicy.interactionMode,
             hasT3Mcp: mcpSession !== undefined,
             hasDeviceTools: mcpSession?.capabilities?.has("device") === true,
             hasBrowserTools: mcpSession?.capabilities?.has("preview") === true,
             ...(toolExposure === undefined ? {} : { toolExposure }),
+            ...(promptCarriesMemory
+              ? {
+                  hasMemoryTools: true,
+                  ...(turnInput.memoryManifest === undefined
+                    ? {}
+                    : { memoryManifest: quoteSlashCommands(turnInput.memoryManifest) }),
+                }
+              : {}),
           } satisfies T3AcpInstructionState;
           const userText =
             flavor.rewriteUserText === undefined
@@ -11568,13 +11598,19 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                       childProcessSpawner,
                     ),
                   );
+          const isNativeSlashCommand = SLASH_COMMAND_PATTERN.test(userText.trimStart());
           const messageText = yield* providerMessageTextWithAttachmentPaths({
-            text: userText,
+            // A native command must open the prompt. A memory can name one without running it.
+            text: isNativeSlashCommand
+              ? userText
+              : prependMemoryHints(
+                  userText,
+                  turnInput.memoryHints && quoteSlashCommands(turnInput.memoryHints),
+                ),
             attachments: turnInput.message.attachments,
             resolveAttachmentPath: host.resolveAttachmentPath,
             resolveExtractedTextPath: host.resolveExtractedTextPath,
           });
-          const isNativeSlashCommand = SLASH_COMMAND_PATTERN.test(userText.trimStart());
           const attachmentBlocks = yield* promptAttachmentBlocks(
             messageText,
             turnInput.message.attachments,
@@ -11603,7 +11639,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   ? {}
                   : { previousState: instructionState }),
               });
-          const sessionSetup = yield* Ref.get(activeSessionSetup);
           // The live value includes the agent's default; only the spec's category is named as effort.
           const thoughtLevel = (yield* runtime.getConfigOptions).find(
             (option) => option.type === "select" && option.category === "thought_level",
@@ -11615,9 +11650,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             reasoningEffort:
               thoughtLevel?.type === "select" ? thoughtLevel.currentValue : undefined,
             runtimePolicy: turnInput.runtimePolicy,
-            pullRequestLinking:
-              sessionSetup === null ||
-              flavor.sessionCarriesPullRequestLinking?.(sessionSetup.initializeResult) !== true,
+            pullRequestLinking: !sessionCarriesAppend,
           });
           const runtimeInstructionsDigest = runtimeInstructionDigest(runtimeInstructions);
           // The agent keeps its own history, so resend only after compaction or when the text changes.

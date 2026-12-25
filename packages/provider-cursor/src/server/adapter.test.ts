@@ -693,6 +693,7 @@ describe("CursorAdapter", () => {
           readonly model?: string;
           readonly status?: "finished" | "error";
           readonly summaryCompleted?: { readonly failed?: boolean };
+          readonly memoryEnabled?: boolean;
         },
       ) {
         runOrdinal += 1;
@@ -700,6 +701,11 @@ describe("CursorAdapter", () => {
         nextSummaryCompleted = options?.summaryCompleted;
         const turnOptions = {
           runOrdinal,
+          memory: {
+            memoryEnabled: options?.memoryEnabled ?? true,
+            memoryManifest: "MEMORY INDEX",
+            memoryHints: "MEMORY HINT",
+          },
           ...(nativeThreadHasTurns === undefined ? {} : { nativeThreadHasTurns }),
           ...(options?.model
             ? { modelSelection: { instanceId: CURSOR_INSTANCE, model: options.model } }
@@ -712,18 +718,27 @@ describe("CursorAdapter", () => {
         lastProviderTurn = harness.providerTurns().find((t) => t.runAttemptId === turn.attemptId);
         notices = harness.turnItems(turn).filter((item) => item.type === "system_notice").length;
         const sent = sentMessages.at(-1)!;
+        if (!compact) assert.include(sent, "MEMORY HINT\n\nOpen the app.");
         return [
           sent.includes("## T3 Code orchestration"),
           sent.includes("## T3 Code devices"),
           sent.includes("## T3 Code browser"),
           sent.includes("<runtime_info>"),
+          sent.includes("MEMORY INDEX"),
         ] as const;
       });
-      const told = (orch: boolean, dev: boolean, runtime: boolean) =>
-        [orch, dev, dev, runtime] as const;
+      // A conversation that lacks the orchestration text lacks the memory index too.
+      const told = (orch: boolean, dev: boolean, runtime: boolean, memory = orch) =>
+        [orch, dev, dev, runtime, memory] as const;
 
       yield* setDeviceAccess(true);
-      assert.deepEqual(yield* send(), told(false, true, true));
+      assert.deepEqual(
+        yield* send(false, undefined, { memoryEnabled: false }),
+        told(false, true, true),
+      );
+      assert.notInclude(sentMessages.at(-1)!, "t3_memory");
+      assert.deepEqual(yield* send(), told(false, false, false, true), "memory turned on later");
+      assert.include(sentMessages.at(-1)!, "`t3_memory`");
       assert.deepEqual(yield* send(), told(false, false, false));
       yield* send(true);
       assert.deepEqual(yield* send(), told(true, true, true), "compaction drops instructions");
@@ -823,10 +838,12 @@ describe("CursorAdapter", () => {
       );
 
       // A team MCP policy blocks T3's server; an outage retry leaves the block to be found next turn.
+      yield* send(true);
       teamBlocksT3 = true;
       outage = true;
       yield* Effect.flip(send(false, false));
-      assert.deepEqual(yield* send(false, false), told(false, false, true));
+      assert.deepEqual(yield* send(false, false), told(false, false, true, true));
+      assert.notInclude(sentMessages.at(-1)!, "`t3_memory`", "the policy blocks the tool too");
       assert.isUndefined(sentServers.at(-1));
       assert.property(sentServers.at(-2), "t3-code");
       assert.equal(notices, 1);

@@ -37,6 +37,9 @@ export interface ContractFixture {
   readonly prompt?: string;
   /** Optional second prompt override for `multiTurn`. */
   readonly secondPrompt?: string;
+  /** Optional options for each of `multiTurn`'s turns. */
+  readonly firstTurn?: AdapterHarness.StartTurnOptions;
+  readonly secondTurn?: AdapterHarness.StartTurnOptions;
   /** Optional post-turn assertion hook (e.g. verify script completeness or outbound wire calls). */
   readonly verify?: (harness: AdapterHarness.AdapterHarness) => Effect.Effect<void>;
 }
@@ -364,8 +367,11 @@ export function suite<R = never, E = never, LE = never>(
               ...fixture.openOptions,
             });
             const thread = yield* harness.ensureThread();
-            const first = yield* thread.turn(fixture.prompt ?? "First turn");
-            const second = yield* thread.turn(fixture.secondPrompt ?? "Second turn");
+            const first = yield* thread.turn(fixture.prompt ?? "First turn", fixture.firstTurn);
+            const second = yield* thread.turn(
+              fixture.secondPrompt ?? "Second turn",
+              fixture.secondTurn,
+            );
 
             assert.equal(first.terminal.status, "completed");
             assert.equal(second.terminal.status, "completed");

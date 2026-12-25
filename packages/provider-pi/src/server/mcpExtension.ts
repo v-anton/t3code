@@ -848,6 +848,7 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
       "\n\n" +
       piMcpConfig.PULL_REQUEST_LINKING_INSTRUCTIONS +
       (env(piMcpConfig.BROWSER_TOOLS_ENV) === "1" ? "\n\n" + piMcpConfig.BROWSER_INSTRUCTIONS : "");
+    const memory = env(piMcpConfig.MEMORY_INSTRUCTIONS_ENV);
     const sections = event.systemPromptOptions?.sections;
     if (
       sections &&
@@ -856,8 +857,13 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
     ) {
       // A full prompt override bypasses Pi's later section rendering.
       sections.t3_code_orchestration = instructions;
+      if (memory !== undefined) sections.t3_code_memory = memory;
       return undefined;
     }
-    return { systemPrompt: event.systemPrompt + "\n\n" + instructions };
+    return {
+      systemPrompt: [event.systemPrompt, instructions, memory]
+        .filter((part) => part !== undefined)
+        .join("\n\n"),
+    };
   });
 }

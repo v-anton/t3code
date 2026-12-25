@@ -142,6 +142,55 @@ describe("T3 device instructions", () => {
     assert.isAtMost(bytes(true) - bytes(false), 270);
   });
 
+  it("send the memory index until it is delivered, and nothing while memory is off", () => {
+    const memoryManifest = "<t3_memory_index>ports</t3_memory_index>";
+    const prompt = (input: Partial<Parameters<typeof t3OrchestrationPrompt>[0]>) =>
+      t3OrchestrationPrompt({
+        prompt: "Hi.",
+        hasT3Mcp: true,
+        hasDeviceTools: false,
+        hasBrowserTools: false,
+        orchestrationDelivered: true,
+        deviceInstructionsDelivered: false,
+        browserInstructionsDelivered: false,
+        memoryManifest,
+        ...input,
+      });
+    assert.equal(prompt({}), "Hi.");
+    assert.include(prompt({ memoryRouting: true }), "`t3_memory`");
+    assert.include(prompt({ memoryRouting: true }), memoryManifest);
+    assert.equal(prompt({ memoryRouting: true, memoryDelivered: true }), "Hi.");
+    // An agent without T3's tools can still read the index.
+    const withoutTools = prompt({ memoryRouting: true, hasT3Mcp: false });
+    assert.include(withoutTools, memoryManifest);
+    assert.notInclude(withoutTools, "`t3_memory`");
+
+    const system = (memoryRouting: boolean, hasT3Mcp = true) =>
+      t3OrchestrationSystemPrompt(hasT3Mcp, false, false, { memoryRouting, memoryManifest });
+    assert.equal(system(false), t3OrchestrationSystemPrompt(true, false, false));
+    assert.isUndefined(system(false, false));
+    assert.isTrue(system(true)?.endsWith(memoryManifest));
+    assert.equal(system(true, false), memoryManifest);
+
+    const off = {
+      interactionMode: "default",
+      hasT3Mcp: true,
+      hasDeviceTools: false,
+      hasBrowserTools: false,
+    } as const;
+    const on = { ...off, hasMemoryTools: true, memoryManifest };
+    const acp = (state: typeof off | typeof on, previousState?: typeof off | typeof on) =>
+      t3AcpPromptWithInstructions({
+        prompt: "Hi.",
+        state,
+        ...(previousState === undefined ? {} : { previousState }),
+      });
+    assert.equal(acp({ ...off, memoryManifest }), acp(off));
+    assert.include(acp(on, off), memoryManifest);
+    assert.equal(acp(on, { ...on }), "Hi.");
+    assert.include(acp({ ...on, memoryManifest: "NEW INDEX" }, on), "NEW INDEX");
+  });
+
   it("strips echoed T3 prompt-instruction envelopes without mangling normal prose", () => {
     const wrappedAcp = t3AcpPromptWithInstructions({
       prompt: "PR #123 checks failed.\nPlease fix them.",
@@ -183,7 +232,25 @@ describe("T3 device instructions", () => {
         hasBrowserTools: false,
       },
     });
-    for (const echoed of [hinted, `${hinted}\n${runtimeBlock}`, wrappedHinted]) {
+    const hintedWrapped = prependMemoryHints(
+      t3AcpPromptWithInstructions({
+        prompt: "Install it.\n\nThen test.",
+        state: {
+          interactionMode: "default",
+          hasT3Mcp: true,
+          hasDeviceTools: false,
+          hasBrowserTools: false,
+        },
+      }),
+      "<t3_memory_hint>\n- pnpm\n</t3_memory_hint>",
+    );
+    for (const echoed of [
+      hinted,
+      `${hinted}\n${runtimeBlock}`,
+      wrappedHinted,
+      hintedWrapped,
+      `${hintedWrapped}\n${runtimeBlock}`,
+    ]) {
       assert.equal(stripT3PromptInstructions(echoed), "Install it.\n\nThen test.");
     }
     const fullRuntimeBlock = buildRuntimeInstructions({

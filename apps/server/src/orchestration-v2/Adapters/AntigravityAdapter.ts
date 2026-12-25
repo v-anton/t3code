@@ -16,11 +16,6 @@ import * as Scope from "effect/Scope";
 import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
-import {
-  prependMemoryHints,
-  t3MemorySessionInstructions,
-} from "@t3tools/provider-core/server/orchestrationInstructions";
-import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
 import type { AntigravityAuth } from "../../provider/AntigravityAuth.ts";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
@@ -82,7 +77,6 @@ import {
 } from "@t3tools/provider-acp/server/adapter";
 
 import { AntigravityProviderCapabilities } from "../../provider/acp/AntigravityConfig.ts";
-import { quoteSlashCommands } from "../ContextHandoffDelivery.ts";
 
 const ANTIGRAVITY_IDLE_TIMEOUT_MS = 30 * 60_000;
 const ANTIGRAVITY_PROVIDER = ProviderDriverKind.make("antigravity");
@@ -194,10 +188,8 @@ interface AntigravityFlavorServices {
 
 export function makeAntigravityAcpAdapterFlavor(
   options: AntigravityAdapterOptions & AntigravityFlavorServices,
-  memory: ProviderAdapter.ProviderAdapterMemory = {},
 ): AcpAdapterFlavor {
   const { profileDirectory } = options;
-  const memoryInstructions = t3MemorySessionInstructions(memory);
   const antigravityClientFileRoots = (cwd: string | null, extraRoots: ReadonlyArray<string>) => [
     ...(cwd === null ? [] : [cwd]),
     ...extraRoots,
@@ -225,9 +217,9 @@ export function makeAntigravityAcpAdapterFlavor(
             ...(profileMcpLogFile === undefined ? {} : { profileMcpLogFile }),
             clientFileReads: true,
             sessionSystemPromptAppend:
-              memoryInstructions === undefined
+              input.memoryInstructions === undefined
                 ? PULL_REQUEST_LINKING_INSTRUCTIONS
-                : `${PULL_REQUEST_LINKING_INSTRUCTIONS}\n\n${memoryInstructions}`,
+                : `${PULL_REQUEST_LINKING_INSTRUCTIONS}\n\n${input.memoryInstructions}`,
             eagerMcpServers: ["t3-code"],
           }),
         )
@@ -416,11 +408,8 @@ export function makeAntigravityAcpAdapterFlavor(
     mcpOverHttp: true,
     // Antigravity freezes its toolbox per turn, so optional T3 tools run through `tool_call`.
     deferMcpTools: "proxy",
-    sessionCarriesPullRequestLinking: antigravityAppendsSystemPrompt,
+    sessionCarriesSystemPromptAppend: antigravityAppendsSystemPrompt,
     makeRuntime,
-    // agy runs a known command found anywhere in the prompt, and a memory can name one.
-    rewriteUserText: (text, { memoryHints }) =>
-      Effect.succeed(prependMemoryHints(text, memoryHints && quoteSlashCommands(memoryHints))),
     buildAttachmentPrompt: ({ text, attachments, resolveAttachmentPath, promptCapabilities }) =>
       buildAntigravityPrompt({
         input: text,
@@ -578,29 +567,14 @@ export const makeAntigravityAdapter = Effect.fn("makeAntigravityAdapter")(functi
     path: yield* Path.Path,
     host: yield* ProviderHost.ProviderHost,
   };
-  const makeAdapter = (memory?: ProviderAdapter.ProviderAdapterMemory) =>
-    makeAcpAdapter({
-      instanceId: options.instanceId,
-      flavor: makeAntigravityAcpAdapterFlavor({ ...options, ...services }, memory),
-      selfInvocation: options.selfInvocation,
-      ...(options.environment === undefined ? {} : { environment: options.environment }),
-      ...(options.nativeLogging === undefined ? {} : { nativeLogging: options.nativeLogging }),
-      ...(options.continuationRequests === undefined
-        ? {}
-        : { continuationRequests: options.continuationRequests }),
-    });
-  const adapter = yield* makeAdapter();
-  const context = yield* Effect.context<Effect.Services<ReturnType<typeof makeAdapter>>>();
-  return ProviderAdapter.ProviderAdapter.of({
-    ...adapter,
-    // A flavor starts every process of its sessions but is not told which session it is for, so a
-    // session with memory gets its own flavor. Its restarts then repeat the same system prompt.
-    openSession: Effect.fn("AntigravityAdapter.openSession")(function* (input) {
-      const sessionAdapter =
-        input.memoryEnabled === true
-          ? yield* makeAdapter(input).pipe(Effect.provide(context))
-          : adapter;
-      return yield* sessionAdapter.openSession(input);
-    }),
+  return yield* makeAcpAdapter({
+    instanceId: options.instanceId,
+    flavor: makeAntigravityAcpAdapterFlavor({ ...options, ...services }),
+    selfInvocation: options.selfInvocation,
+    ...(options.environment === undefined ? {} : { environment: options.environment }),
+    ...(options.nativeLogging === undefined ? {} : { nativeLogging: options.nativeLogging }),
+    ...(options.continuationRequests === undefined
+      ? {}
+      : { continuationRequests: options.continuationRequests }),
   });
 });

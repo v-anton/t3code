@@ -28,6 +28,7 @@ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import { t3MemorySessionInstructions } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import {
   OPENCODE_2_STILL_STOPPING,
@@ -3775,6 +3776,59 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         assert.equal(names[0], "t3-code-63abb5df2b188bdd");
         assert.equal(yield* t3McpServerName(threadId), server);
       }),
+  );
+
+  it.effect("writes the memory index once, again when it changes, and never while it is off", () =>
+    Effect.gen(function* () {
+      const mcp = yield* McpProviderSessions.McpProviderSessions;
+      yield* Effect.addFinalizer(() => mcp.clear(threadId));
+      yield* setMcpSession(mcp);
+      const target = { server: "t3-code-c26f2f1fb6fbbcc2", "location[directory]": WORK };
+      const addT3 = req("mcp.add", { ...target, config: "<any>" });
+      const entry = { sessionID: SESSION, key: "t3-code-memory" };
+      const index = (memoryManifest: string) =>
+        req("session.instructions.entry.put", {
+          ...entry,
+          value: t3MemorySessionInstructions({ memoryEnabled: true, memoryManifest }),
+        });
+      // The replay refuses a write no frame expects, so turns without an `index` prove there is none.
+      const { thread } = yield* openResumed(
+        [
+          ...addT3,
+          ...listMcp(target.server, "connected"),
+          ...promptSeq("Start"),
+          execOk(),
+          ...addT3,
+          ...index("FIRST INDEX"),
+          ...promptSeq("MEMORY HINT\n\nInstall it"),
+          execOk(),
+          ...addT3,
+          ...promptSeq("Test it"),
+          execOk(),
+          ...addT3,
+          ...index("INDEX AFTER COMPACTION"),
+          ...promptSeq("Go on"),
+          execOk(),
+          ...addT3,
+          ...req("session.instructions.entry.remove", entry),
+          ...promptSeq("Stop"),
+          execOk(),
+          ...req("mcp.remove", target),
+        ],
+        { version: "2.2.6" },
+      );
+      const first = { memoryEnabled: true, memoryManifest: "FIRST INDEX" };
+      const second = { memoryEnabled: true, memoryManifest: "INDEX AFTER COMPACTION" };
+      for (const [text, memory] of [
+        ["Start", { memoryEnabled: false }],
+        ["Install it", { ...first, memoryHints: "MEMORY HINT" }],
+        ["Test it", first],
+        ["Go on", second],
+        ["Stop", { memoryEnabled: false }],
+      ] as const) {
+        assert.equal((yield* thread.turn(text, { memory })).terminal.status, "completed");
+      }
+    }),
   );
 
   it.effect("reconnects T3 MCP that OpenCode left failed before prompting", () =>
