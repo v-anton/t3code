@@ -1183,6 +1183,10 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "memory": {
+      label = resolve(msg`Used ${{ names: "T3 Code memory" }}`);
+      break;
+    }
     case "tool-search": {
       const count = selected.length;
       label = done

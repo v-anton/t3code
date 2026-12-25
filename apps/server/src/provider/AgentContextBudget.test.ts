@@ -37,6 +37,8 @@ import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
+import * as McpToolExposure from "../mcp/McpToolExposure.ts";
+import * as MemoryService from "../memory/MemoryService.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import {
   CLAUDE_PROVIDER,
@@ -211,6 +213,7 @@ const layerIdentityAndStores = Layer.mergeAll(
   ProjectionStoreV2.layer,
   PendingSettleScripts.layer,
   ThreadSearch.layer,
+  MemoryService.layer,
   PreviewManager.layer,
   PreviewBrowser.layer,
   PreviewAutomationBroker.layer,
@@ -369,12 +372,14 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
         mcpToolListJsonBytes: utf8Bytes(
           JSON.stringify(
             mcp.tools
-              // No agent in a thread is offered these, so they cost no agent any context.
+              // No agent in a thread is offered these, so they cost no agent any context. The memory
+              // tool costs none by default; the next test caps what turning it on in Labs adds.
               .filter(({ annotations }) => {
                 const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
                 return (
                   enabledWhen !== McpInvocationContext.hiddenFromThreads &&
-                  enabledWhen !== McpInvocationContext.linkedCallersOnly
+                  enabledWhen !== McpInvocationContext.linkedCallersOnly &&
+                  enabledWhen !== McpInvocationContext.hiddenWhileMemoryOff
                 );
               })
               .map(({ tool }) => ({
@@ -390,6 +395,48 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
         measured,
         "Set agentContextBudget.json to the measured values. Before you cut text to fit, run the evals that cover it (evals/README.md).",
       ).toEqual(budget);
+    }),
+  );
+
+  it.effect("t3_memory stays hidden, deferred, and small enough to turn on", () =>
+    Effect.gen(function* () {
+      const mcp = yield* McpServer.McpServer;
+      const memoryTools = mcp.tools.filter(
+        ({ annotations }) =>
+          Context.getOrUndefined(annotations, McpSchema.EnabledWhen) ===
+          McpInvocationContext.hiddenWhileMemoryOff,
+      );
+      expect(memoryTools.map(({ tool }) => tool.name)).toEqual(["t3_memory"]);
+      const { tool } = memoryTools[0]!;
+      expect(tool._meta?.["anthropic/alwaysLoad"]).toBeUndefined();
+      const advertised = {
+        name: tool.name,
+        description: tool.description ?? "",
+        inputSchema: tool.inputSchema,
+      };
+      expect(utf8Bytes(JSON.stringify(advertised))).toBeLessThanOrEqual(1_400);
+
+      const searchWith = (memoryOn: boolean) =>
+        McpToolExposure.make(
+          () =>
+            mcp.tools
+              .filter(
+                ({ annotations }) =>
+                  memoryOn ||
+                  Context.getOrUndefined(annotations, McpSchema.EnabledWhen) !==
+                    McpInvocationContext.hiddenWhileMemoryOff,
+              )
+              .map((entry) => ({
+                name: entry.tool.name,
+                description: entry.tool.description ?? "",
+                inputSchema: entry.tool.inputSchema,
+              })),
+          () => Effect.void,
+        ).search("session", "memory", { mode: "deferred-proxy" });
+      const found = yield* searchWith(true);
+      expect(found.tools).toEqual([advertised]);
+      expect(utf8Bytes(JSON.stringify(found))).toBeLessThanOrEqual(2_000);
+      expect((yield* searchWith(false)).tools).toEqual([]);
     }),
   );
 });
