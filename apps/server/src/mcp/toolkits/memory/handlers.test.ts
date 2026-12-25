@@ -307,9 +307,9 @@ it.effect("lets a link below full access read memories but not change them", () 
   }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("follows the Labs setting of the calling thread's project", () =>
+it.effect("follows the calling thread's own switch and its project's Labs setting", () =>
   Effect.gen(function* () {
-    const { support, settings, listed, call } = yield* serve;
+    const { support, settings, memories, listed, call } = yield* serve;
     const search = { action: "search", query: "relay port" };
     const offered = Effect.all({
       app: listed("app"),
@@ -328,6 +328,15 @@ it.effect("follows the Labs setting of the calling thread's project", () =>
     });
     expect(yield* offered).toEqual({ app: [], notes: ["t3_memory"], link: ["t3_memory"] });
     expect(yield* call("app", search)).toMatchObject({ message: "Tool 't3_memory' not found" });
+
+    yield* memories.setThreadOptOut(threadOf("notes"), true);
+    expect(yield* offered).toEqual({ app: [], notes: [], link: ["t3_memory"] });
+    expect(yield* call("notes", portFact)).toMatchObject({
+      message: "Tool 't3_memory' not found",
+    });
+    expect(yield* memories.list()).toEqual([]);
+    yield* memories.setThreadOptOut(threadOf("notes"), false);
+    expect(yield* offered).toEqual({ app: [], notes: ["t3_memory"], link: ["t3_memory"] });
 
     // The handler refuses a call that gets past the listing.
     const refused = yield* Effect.gen(function* () {

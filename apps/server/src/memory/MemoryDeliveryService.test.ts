@@ -160,9 +160,11 @@ const lineage = { parentThreadId: parent, relationshipToParent: null, rootThread
 it.effect.each<{
   readonly name: string;
   readonly enabled?: boolean;
+  readonly optedOut?: boolean;
   readonly thread?: Partial<OrchestrationV2AppThread>;
 }>([
   { name: "with the Labs setting off", enabled: false },
+  { name: "a thread the user turned memory off for", optedOut: true },
   {
     name: "a delegated agent",
     thread: { lineage: { ...lineage, relationshipToParent: "subagent" } },
@@ -183,10 +185,11 @@ it.effect.each<{
     },
   },
   { name: "a project Git cannot identify", thread: { projectId: stalled } },
-])("delivers nothing: $name", ({ enabled, thread: overrides }) =>
+])("delivers nothing: $name", ({ enabled, optedOut = false, thread: overrides }) =>
   Effect.gen(function* () {
     const thread = { ...(yield* seed), ...overrides };
     const delivery = yield* MemoryDeliveryService.MemoryDeliveryService;
+    yield* (yield* MemoryService.MemoryService).setThreadOptOut(threadId, optedOut);
     yield* remember("Package manager", "Install dependencies with pnpm, never npm.");
     const target = { thread, providerThreadId, providerInstanceId: claude };
     assert.deepEqual(yield* delivery.prepareSession(target), {});
@@ -221,6 +224,9 @@ it.effect("keeps what a provider's memory tool stores until memory is turned off
       citations: "AGENTS.md:4",
       reason: "The repository has no barrel files.",
     });
+    yield* memories.setThreadOptOut(threadId, true);
+    yield* capture({ subject: "secret plans", fact: "Launch slips to May." });
+    yield* memories.setThreadOptOut(threadId, false);
     yield* settings.updateSettings({ memory: { enabled: false } });
     yield* capture({ subject: "tests", fact: "Tests run with vitest." });
 

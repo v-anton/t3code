@@ -96,7 +96,8 @@ const make = Effect.gen(function* () {
       yield* settings.getSettings,
       thread.projectId,
     ).settings;
-    return memory.enabled ? memory : undefined;
+    // The setting comes first, so a thread costs no lookup while memory is off.
+    return memory.enabled && !(yield* memories.isThreadOptedOut(thread.id)) ? memory : undefined;
   });
 
   const deliveryFor = Effect.fn("MemoryDeliveryService.deliveryFor")(function* ({
@@ -144,7 +145,8 @@ const make = Effect.gen(function* () {
       cause,
     }).pipe(Effect.as({}));
 
-  // The session can outlive the setting, a guest share or a project change, so each capture checks again.
+  // The session can outlive the setting, the thread's own choice, a guest share or a project
+  // change, so each capture checks again.
   const makeNativeCaptureHandler = (threadId: ThreadId) =>
     Effect.fn("MemoryDeliveryService.captureNativeMemory")(
       function* (captured: ProviderAdapter.ProviderNativeMemoryCapture) {

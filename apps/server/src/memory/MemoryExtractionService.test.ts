@@ -216,6 +216,7 @@ const lineage = { parentThreadId: parent, relationshipToParent: null, rootThread
 it.effect.each<{
   readonly name: string;
   readonly calls: number;
+  readonly optedOut?: boolean;
   readonly settings?: DeepPartial<Settings>;
   readonly thread?: Partial<OrchestrationV2AppThread>;
   readonly said?: readonly [string, string];
@@ -237,6 +238,7 @@ it.effect.each<{
     calls: 0,
     settings: { projectSettingsOverrides: { [project]: { memoryEnabled: false } } },
   },
+  { name: "a thread the user turned memory off for", calls: 0, optedOut: true },
   {
     name: "a delegated agent",
     calls: 0,
@@ -270,17 +272,20 @@ it.effect.each<{
     calls: 0,
     said: [`/review ${lesson("billing")}`, "ok"],
   },
-])("calls the model $calls times for $name", ({ calls, settings, thread, said }) =>
-  Effect.gen(function* () {
-    const model = makeModel();
-    yield* Effect.gen(function* () {
-      yield* seedThread(thread);
-      const [user, assistant] = said ?? [lesson("billing")];
-      yield* finishRun(1, user, assistant);
-      yield* extractNow;
-      assert.lengthOf(model.prompts, calls);
-    }).pipe(Effect.provide(layerTest(model, settings)));
-  }),
+])(
+  "calls the model $calls times for $name",
+  ({ calls, optedOut = false, settings, thread, said }) =>
+    Effect.gen(function* () {
+      const model = makeModel();
+      yield* Effect.gen(function* () {
+        yield* seedThread(thread);
+        yield* (yield* MemoryService.MemoryService).setThreadOptOut(threadId, optedOut);
+        const [user, assistant] = said ?? [lesson("billing")];
+        yield* finishRun(1, user, assistant);
+        yield* extractNow;
+        assert.lengthOf(model.prompts, calls);
+      }).pipe(Effect.provide(layerTest(model, settings)));
+    }),
 );
 
 it.effect("reads back-to-back runs once, when the thread goes idle", () => {
@@ -457,22 +462,27 @@ it.effect("reads a run again when the extraction that covered it is rolled back"
   }).pipe(Effect.provide(layerTest(model)));
 });
 
-it.effect("saves nothing when memory is turned off before the model answers", () => {
-  const model = makeModel();
-  return Effect.gen(function* () {
-    const settings = yield* ServerSettings.ServerSettingsService;
-    yield* seedThread();
-    yield* finishRun(1, lesson("billing"));
-    model.reply = settings
-      .updateSettings({ memory: { enabled: false } })
-      .pipe(
-        Effect.orDie,
+it.effect.each(["everywhere", "for the thread"])(
+  "saves nothing when memory is turned off %s before the model answers",
+  (where) => {
+    const model = makeModel();
+    return Effect.gen(function* () {
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const memories = yield* MemoryService.MemoryService;
+      yield* seedThread();
+      yield* finishRun(1, lesson("billing"));
+      const turnOff =
+        where === "everywhere"
+          ? settings.updateSettings({ memory: { enabled: false } }).pipe(Effect.orDie)
+          : memories.setThreadOptOut(threadId, true).pipe(Effect.orDie);
+      model.reply = turnOff.pipe(
         Effect.as([
           { op: "add", scope: "project", ...fact("Billing tests", "Run them with TZ=UTC.") },
         ] satisfies Ops),
       );
-    yield* extractNow;
-    assert.lengthOf(model.prompts, 1);
-    assert.deepEqual(yield* activeTitles, []);
-  }).pipe(Effect.provide(layerTest(model)));
-});
+      yield* extractNow;
+      assert.lengthOf(model.prompts, 1);
+      assert.deepEqual(yield* activeTitles, []);
+    }).pipe(Effect.provide(layerTest(model)));
+  },
+);

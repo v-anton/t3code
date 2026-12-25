@@ -260,6 +260,7 @@
     "./word-diff-coverage": "./src/wordDiffCoverage.ts",
     "./mcp-apps": "./src/mcpApps/host.ts",
     "./state/mcp-apps": "./src/state/mcpApps.ts",
+    "./state/memory": "./src/state/memory.ts",
     "./source-control-clients": "./src/sourceControlClients.ts",
     "./pull-request-stack": "./src/pullRequestStack.ts",
     "./pull-request-agent-tasks": "./src/pullRequestAgentTasks.ts",

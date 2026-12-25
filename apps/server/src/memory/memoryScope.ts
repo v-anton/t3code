@@ -1,5 +1,6 @@
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import { repositoryGroupingKeyOf } from "@t3tools/contracts/environment";
+import type { MemoryScope } from "@t3tools/contracts/memory";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
@@ -28,13 +29,17 @@ export const resolveMemoryProject = Effect.fn("resolveMemoryProject")(function* 
   if (project === undefined) return undefined;
   const identity = yield* identities.resolve(project.workspaceRoot);
   if (identity === null) {
-    return { scopeKey: normalizeProjectPathForComparison(project.workspaceRoot) };
+    return {
+      scopeKey: normalizeProjectPathForComparison(project.workspaceRoot),
+      rootPath: project.workspaceRoot,
+    };
   }
   // Unlike `canonicalKey`, the grouping key survives adding an `upstream` remote.
   const scopeKey = repositoryGroupingKeyOf(identity);
-  const cwdPath = path.relative(identity.rootPath ?? project.workspaceRoot, project.workspaceRoot);
+  const rootPath = identity.rootPath ?? project.workspaceRoot;
+  const cwdPath = path.relative(rootPath, project.workspaceRoot);
   const isSubfolder = cwdPath !== "" && !cwdPath.startsWith("..") && !path.isAbsolute(cwdPath);
-  return { scopeKey, ...(isSubfolder ? { cwdPath } : {}) };
+  return { scopeKey, rootPath, ...(isSubfolder ? { cwdPath } : {}) };
 });
 
 // The hash keeps apart keys that read the same once their punctuation is gone.
@@ -49,18 +54,34 @@ const exportFileName = Effect.fn("exportFileName")(function* (scopeKey: string) 
   return `${name}-${Hex.encode(hash).slice(0, 8)}.md`;
 });
 
+/** The Markdown copy of a project's memories, or of every project's without a `scopeKey`. */
+export const memoryMarkdownPath = Effect.fn("memoryMarkdownPath")(function* (scopeKey?: string) {
+  const { baseDir } = yield* ServerConfig.ServerConfig;
+  const path = yield* Path.Path;
+  const name = scopeKey === undefined ? "all-memories.md" : yield* exportFileName(scopeKey);
+  return path.join(baseDir, "memory", name);
+});
+
 /** Refreshes a project's Markdown copy when the user turned it on. The database stays the source. */
 export const exportMemoryMarkdown = Effect.fn("exportMemoryMarkdown")(
   function* (scopeKey: string) {
     const settings = yield* ServerSettings.ServerSettingsService;
     if (!(yield* settings.getSettings).memory.markdownExportEnabled) return;
     const memories = yield* MemoryService.MemoryService;
-    const config = yield* ServerConfig.ServerConfig;
-    const path = yield* Path.Path;
     yield* memories.exportMarkdown({
       scopeKey,
-      outputPath: path.join(config.baseDir, "memory", yield* exportFileName(scopeKey)),
+      outputPath: yield* memoryMarkdownPath(scopeKey),
     });
+  },
+  Effect.catch((cause) => Effect.logWarning("Could not export memories to Markdown", { cause })),
+);
+
+/** Refreshes every copy that shows a changed memory. A global one is in each project's. */
+export const exportChangedMemory = Effect.fn("exportChangedMemory")(
+  function* (scope: MemoryScope) {
+    const memories = yield* MemoryService.MemoryService;
+    const scopeKeys = scope.type === "global" ? yield* memories.listScopeKeys : [scope.scopeKey];
+    yield* Effect.forEach(scopeKeys, exportMemoryMarkdown, { discard: true });
   },
   Effect.catch((cause) => Effect.logWarning("Could not export memories to Markdown", { cause })),
 );

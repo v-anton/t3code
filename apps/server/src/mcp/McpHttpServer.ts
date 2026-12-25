@@ -50,6 +50,7 @@ import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as MilestoneEvents from "../milestones/MilestoneEvents.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as MemoryService from "../memory/MemoryService.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as PullRequestWatchService from "../pullRequest/PullRequestWatchService.ts";
@@ -345,23 +346,31 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   );
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
   const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
+  const memories = yield* Effect.serviceOption(MemoryService.MemoryService);
   // Untraced: `McpHttpServer.authenticateRequest` owns the span. Every request reads this, so it
   // looks the thread up only when some project differs from the environment.
+  const memorySettingFor = Effect.fnUntraced(function* (
+    settings: ServerSettingsValues,
+    threadId: ThreadId | undefined,
+  ) {
+    if (
+      threadId === undefined ||
+      Option.isNone(projections) ||
+      Object.values(settings.projectSettingsOverrides).every(
+        (overrides) => overrides.memoryEnabled === undefined,
+      )
+    ) {
+      return settings.memory.enabled;
+    }
+    const thread = yield* projections.value.getThreadShell(threadId);
+    return resolveProjectSettings(settings, thread?.projectId ?? null).settings.memory.enabled;
+  });
   const memoryEnabledFor = Effect.fnUntraced(
     function* (settings: ServerSettingsValues, threadId: ThreadId | undefined) {
-      if (
-        threadId === undefined ||
-        Option.isNone(projections) ||
-        Object.values(settings.projectSettingsOverrides).every(
-          (overrides) => overrides.memoryEnabled === undefined,
-        )
-      ) {
-        return settings.memory.enabled;
-      }
-      const thread = yield* projections.value.getThreadShell(threadId);
-      return resolveProjectSettings(settings, thread?.projectId ?? null).settings.memory.enabled;
+      if (Option.isNone(memories) || !(yield* memorySettingFor(settings, threadId))) return false;
+      return threadId === undefined || !(yield* memories.value.isThreadOptedOut(threadId));
     },
-    // The project may have turned memory off.
+    // The project or the thread may have turned memory off.
     Effect.orElseSucceed(() => false),
   );
   const settingsFlags = (threadId: ThreadId | undefined) =>

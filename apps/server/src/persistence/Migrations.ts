@@ -531,6 +531,7 @@ const migrationEntries = [
   ],
   [185, "UniversalMemory", () => import("./Migrations/185_UniversalMemory.ts")],
   [186, "MemoryExtractions", () => import("./Migrations/186_MemoryExtractions.ts")],
+  [187, "MemoryThreadOptOut", () => import("./Migrations/187_MemoryThreadOptOut.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

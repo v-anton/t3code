@@ -94,6 +94,14 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.homeWidgetsApplyEdits]: AuthOrchestrationOperateScope,
   [WS_METHODS.scheduledTasksRunNow]: AuthOrchestrationOperateScope,
   [WS_METHODS.scheduledTasksRotateWebhookToken]: AuthOrchestrationOperateScope,
+  // Every agent here reads what these change.
+  [WS_METHODS.memorySave]: AuthOrchestrationOperateScope,
+  [WS_METHODS.memoryUpdate]: AuthOrchestrationOperateScope,
+  [WS_METHODS.memoryRetract]: AuthOrchestrationOperateScope,
+  [WS_METHODS.memoryMarkReviewed]: AuthOrchestrationOperateScope,
+  [WS_METHODS.memoryImportNative]: AuthOrchestrationOperateScope,
+  [WS_METHODS.memoryExportMarkdown]: AuthOrchestrationOperateScope,
+  [WS_METHODS.memorySetThreadOptOut]: AuthOrchestrationOperateScope,
   [ORCHESTRATION_V2_WS_METHODS.stopWorkflow]: AuthOrchestrationOperateScope,
   // An answer, a resume and a cancel each decide what a run's agents do next.
   [WS_METHODS.workflowsAnswer]: AuthOrchestrationOperateScope,

@@ -105,7 +105,8 @@ const make = Effect.gen(function* () {
       thread.projectId,
     );
     const { enabled, autoExtractEnabled, dailyExtractCap } = settings.memory;
-    return enabled && autoExtractEnabled && dailyExtractCap > 0 ? { thread, settings } : undefined;
+    if (!enabled || !autoExtractEnabled || dailyExtractCap === 0) return undefined;
+    return (yield* memories.isThreadOptedOut(threadId)) ? undefined : { thread, settings };
   });
 
   /** The finished runs no completed extraction covers, or undefined when they say too little. */

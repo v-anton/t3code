@@ -1,4 +1,4 @@
-import { MemoryId, type RunId } from "@t3tools/contracts/baseSchemas";
+import { MemoryId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   MemoryCard,
   MemoryRecord,
@@ -99,11 +99,17 @@ export class MemoryService extends Context.Service<
     /** A `scopeKey` lists that project's memories and the global ones. */
     readonly list: (input?: {
       readonly scopeKey?: string;
+      readonly scopeType?: MemoryScope["type"];
       readonly status?: MemoryStatus;
       readonly kind?: MemoryKind;
+      readonly pinnedOnly?: boolean;
       readonly unreviewedOnly?: boolean;
       readonly limit?: number;
     }) => Effect.Effect<ReadonlyArray<MemoryRecord>, MemoryStorageError>;
+    /** Active memories nobody has reviewed, in the scope `list` covers for the same `scopeKey`. */
+    readonly countUnreviewed: (scopeKey?: string) => Effect.Effect<number, MemoryStorageError>;
+    /** Every project that has, or had, a memory of its own. */
+    readonly listScopeKeys: Effect.Effect<ReadonlyArray<string>, MemoryStorageError>;
     readonly update: (input: {
       readonly id: MemoryId;
       readonly title?: string;
@@ -113,6 +119,8 @@ export class MemoryService extends Context.Service<
       readonly cues?: ReadonlyArray<string>;
       readonly kind?: MemoryKind;
       readonly pinned?: boolean;
+      /** `false` puts the memory back among the unreviewed ones. */
+      readonly reviewed?: boolean;
       readonly actor?: string;
     }) => Effect.Effect<
       MemoryRecord | MemoryRejectedSecret,
@@ -176,6 +184,13 @@ export class MemoryService extends Context.Service<
       },
       MemoryStorageError | MemoryIoError
     >;
+    /** Whether the user turned memory off for this one thread. */
+    readonly isThreadOptedOut: (threadId: ThreadId) => Effect.Effect<boolean, MemoryStorageError>;
+    /** The thread does not have to exist yet, so it can start without memory. */
+    readonly setThreadOptOut: (
+      threadId: ThreadId,
+      disabled: boolean,
+    ) => Effect.Effect<void, MemoryStorageError>;
   }
 >()("t3/memory/MemoryService") {}
 
@@ -448,18 +463,21 @@ const make = Effect.gen(function* () {
         // Hints and the index spend their byte budget on IDs, so a memory gets a short one.
         const id = MemoryId.make(`mem_${uuid.replaceAll("-", "").slice(0, 12)}`);
         const scope = scopeColumns(input.scope);
+        // What the user typed needs no review.
+        const reviewedAt = origin === "user_ui" ? at : null;
         yield* sql`
           INSERT INTO memories (
             id, scope_type, scope_key, path_prefix, kind, pinned, title, summary, body,
             symbols_json, cues_json, origin,
-            source_thread_id, source_run_id, source_run_ordinal, created_at, updated_at
+            source_thread_id, source_run_id, source_run_ordinal, reviewed_at, created_at, updated_at
           ) VALUES (
             ${id}, ${scope.type}, ${scope.key}, ${scope.pathPrefix}, ${input.kind},
             ${Number(input.pinned ?? replaced?.pinned ?? false)},
             ${input.title}, ${input.summary}, ${input.body},
             ${encodeStrings(input.symbols ?? [])}, ${encodeStrings(input.cues ?? [])}, ${origin},
             ${input.provenance?.threadId ?? null}, ${runId},
-            ${input.provenance?.runOrdinal ?? null}, ${at}, ${at}
+            ${input.provenance?.runOrdinal ?? null},
+            ${reviewedAt}, ${at}, ${at}
           )
         `;
         yield* reindexMemory(sql, indexes, id);
@@ -581,7 +599,9 @@ const make = Effect.gen(function* () {
       return yield* selectRecords(sql`
         memories
         WHERE ${inScope(input.scopeKey)} AND ${ofKind(input.kind)}
+          AND ${input.scopeType === undefined ? sql`TRUE` : sql`scope_type = ${input.scopeType}`}
           AND ${input.status === undefined ? sql`TRUE` : sql`status = ${input.status}`}
+          AND ${input.pinnedOnly === true ? sql`pinned = 1` : sql`TRUE`}
           AND ${input.unreviewedOnly === true ? sql`reviewed_at IS NULL` : sql`TRUE`}
         ORDER BY pinned DESC, updated_at DESC, rowid DESC
         LIMIT ${input.limit ?? LIST_LIMIT}
@@ -591,9 +611,33 @@ const make = Effect.gen(function* () {
     storageErrors("list"),
   );
 
+  const countUnreviewed: MemoryService["Service"]["countUnreviewed"] = Effect.fn(
+    "MemoryService.countUnreviewed",
+  )(
+    function* (scopeKey) {
+      const [row] = yield* sql<{ readonly count: number }>`
+        SELECT COUNT(*) AS count FROM memories
+        WHERE status = 'active' AND reviewed_at IS NULL AND ${inScope(scopeKey)}
+      `;
+      return row?.count ?? 0;
+    },
+    NodeSqliteClient.readOnly,
+    storageErrors("count unreviewed"),
+  );
+
+  const listScopeKeys: MemoryService["Service"]["listScopeKeys"] = sql<{ readonly key: string }>`
+    SELECT DISTINCT scope_key AS key FROM memories WHERE scope_type <> 'global'
+  `.pipe(
+    Effect.map((rows) => rows.map((row) => row.key)),
+    NodeSqliteClient.readOnly,
+    storageErrors("list scopes"),
+    Effect.withSpan("MemoryService.listScopeKeys"),
+  );
+
   const update: MemoryService["Service"]["update"] = Effect.fn("MemoryService.update")(function* ({
     id,
     actor = SYSTEM_ACTOR,
+    reviewed,
     ...changes
   }) {
     const write = Effect.gen(function* () {
@@ -602,11 +646,16 @@ const make = Effect.gen(function* () {
       const reason = detectMemorySecret(next);
       if (reason !== null) return { outcome: "rejected_secret", reason } as const;
       const at = yield* nowIso;
+      const reviewedAt =
+        reviewed === undefined ? current.reviewedAt : reviewed ? (current.reviewedAt ?? at) : null;
+      // A review alone does not make the memory newer, as with `markReviewed`.
+      const updatedAt = Object.keys(changes).length === 0 ? current.updatedAt : at;
       yield* sql`
           UPDATE memories
           SET title = ${next.title}, summary = ${next.summary}, body = ${next.body},
             symbols_json = ${encodeStrings(next.symbols)}, cues_json = ${encodeStrings(next.cues)},
-            kind = ${next.kind}, pinned = ${Number(next.pinned)}, updated_at = ${at}
+            kind = ${next.kind}, pinned = ${Number(next.pinned)},
+            reviewed_at = ${reviewedAt}, updated_at = ${updatedAt}
           WHERE id = ${id}
         `;
       yield* reindexMemory(sql, yield* readMemoryIndexes(sql), id);
@@ -614,7 +663,12 @@ const make = Effect.gen(function* () {
       if (next.pinned !== current.pinned) {
         yield* audit([id], { action: next.pinned ? "pinned" : "unpinned", actor, at });
       }
-      if (Object.keys(edits).length > 0) yield* audit([id], { action: "updated", actor, at });
+      if (Object.keys(edits).length > 0 || (current.reviewedAt !== null && reviewedAt === null)) {
+        yield* audit([id], { action: "updated", actor, at });
+      }
+      if (current.reviewedAt === null && reviewedAt !== null) {
+        yield* audit([id], { action: "reviewed", actor, at });
+      }
       return yield* requireRecord(id);
     });
     return yield* sql.withTransaction(write);
@@ -839,11 +893,38 @@ const make = Effect.gen(function* () {
     return counts;
   });
 
+  const isThreadOptedOut: MemoryService["Service"]["isThreadOptedOut"] = Effect.fn(
+    "MemoryService.isThreadOptedOut",
+  )(
+    function* (threadId) {
+      const rows = yield* sql`
+        SELECT 1 FROM memory_thread_opt_out WHERE thread_id = ${threadId} AND disabled = 1
+      `;
+      return rows.length > 0;
+    },
+    NodeSqliteClient.readOnly,
+    storageErrors("read the thread's memory choice"),
+  );
+
+  const setThreadOptOut: MemoryService["Service"]["setThreadOptOut"] = Effect.fn(
+    "MemoryService.setThreadOptOut",
+  )(function* (threadId, disabled) {
+    const at = yield* nowIso;
+    yield* sql`
+      INSERT INTO memory_thread_opt_out (thread_id, disabled, updated_at)
+      VALUES (${threadId}, ${Number(disabled)}, ${at})
+      ON CONFLICT (thread_id) DO UPDATE
+      SET disabled = excluded.disabled, updated_at = excluded.updated_at
+    `;
+  }, storageErrors("save the thread's memory choice"));
+
   return MemoryService.of({
     save,
     search,
     get,
     list,
+    countUnreviewed,
+    listScopeKeys,
     update,
     retract,
     markReviewed,
@@ -853,6 +934,8 @@ const make = Effect.gen(function* () {
     runRetention,
     exportMarkdown,
     importNative,
+    isThreadOptedOut,
+    setThreadOptOut,
   });
 });
 

@@ -1,6 +1,6 @@
 # CLI reference (`t3`)
 
-The `t3` command runs and manages T3 Code servers, background services, remote access, threads, workflows, and diagnostics. Run `t3 --help` or `t3 <command> --help` for full flags.
+The `t3` command runs and manages T3 Code servers, background services, remote access, threads, workflows, memories, and diagnostics. Run `t3 --help` or `t3 <command> --help` for full flags.
 
 See [Install T3 Code](./install.md#command-line) for installation (`curl -fsSL https://t3.codes/install.sh | sh`, `irm https://t3.codes/install.ps1 | iex`, or `npx t3@latest`).
 
@@ -25,13 +25,14 @@ See [Install T3 Code](./install.md#command-line) for installation (`curl -fsSL h
 | `t3 install`          | Install this version as the `t3` command. To install the background service, run `t3 service install`.                                              |
 | `t3 uninstall`        | Remove the launcher, background service, and downloaded versions (keeps `~/.t3/userdata` and `service.env`).                                        |
 
-## Threads, projects, and workflows
+## Threads, projects, workflows, and memories
 
 | Command       | Description                                                                                                                                                                                                                                      |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `t3 thread`   | Script threads on the host (`start`, `send`, `show`, `configure`, `settle`, `unsettle`, `list`; supports `--wait`, `--json`, `--worktree`, `--provider`, `--model`, `--option`). See [Host scripts](./outside-agents.md#host-scripts-t3-thread). |
 | `t3 project`  | Manage projects on the host (e.g. `t3 project add <path> --track <folder>`).                                                                                                                                                                     |
 | `t3 workflow` | Start and steer durable workflows (`start`, `list`, `show`, `resume`, `cancel`, `questions`, `signal`, `withdraw`, `hooks`, `store`). See [Workflows](./workflows.md).                                                                           |
+| `t3 memory`   | Search and manage the memories agents share across providers (`search`, `list`, `get`, `save`, `forget`, `export`, `import`; supports `--json`).                                                                                                 |
 
 ## Environments, auth, themes, and policy
 

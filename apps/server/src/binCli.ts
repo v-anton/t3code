@@ -25,6 +25,7 @@ import type { doctorCommand } from "./cli/doctor.ts";
 import type { environmentCommand } from "./cli/environment.ts";
 import type { feedbackCommand } from "./cli/feedback.ts";
 import type { installCommand } from "./cli/install.ts";
+import type { memoryCommand } from "./cli/memory.ts";
 import type { pairCommand } from "./cli/pair.ts";
 import type { policyCommand } from "./cli/policy.ts";
 import type { projectCommand } from "./cli/project.ts";
@@ -135,6 +136,7 @@ type LoadedCliSubcommand =
   | typeof feedbackCommand
   | typeof usageCommand
   | typeof workflowCommand
+  | typeof memoryCommand
   | typeof upCommand
   | typeof statusCommand
   | typeof serviceCommand
@@ -250,6 +252,11 @@ function makeSubcommandEntries(
       name: "workflow",
       description: "Start, inspect and steer durable workflow runs on the running server.",
       load: () => import("./cli/workflow.ts").then((m) => m.workflowCommand),
+    },
+    {
+      name: "memory",
+      description: "Search and manage the memories agents share.",
+      load: () => import("./cli/memory.ts").then((m) => m.memoryCommand),
     },
     {
       name: "up",

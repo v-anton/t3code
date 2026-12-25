@@ -416,6 +416,24 @@ it.effect("archives idle memories and deletes undone ones for good", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("remembers which threads the user turned memory off for, even before they start", () =>
+  Effect.gen(function* () {
+    const memories = yield* MemoryService.MemoryService;
+    const states = Effect.all([
+      memories.isThreadOptedOut(threadId),
+      memories.isThreadOptedOut(ThreadId.make("other")),
+    ]);
+
+    assert.deepEqual(yield* states, [false, false]);
+    yield* memories.setThreadOptOut(threadId, true);
+    yield* memories.setThreadOptOut(threadId, true);
+    yield* startRuns([1]);
+    assert.deepEqual(yield* states, [true, false]);
+    yield* memories.setThreadOptOut(threadId, false);
+    assert.deepEqual(yield* states, [false, false]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("exports active memories to Markdown, replacing the previous export", () =>
   Effect.gen(function* () {
     const memories = yield* MemoryService.MemoryService;
