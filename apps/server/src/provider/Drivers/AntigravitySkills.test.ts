@@ -44,6 +44,7 @@ it.layer(NodeServices.layer)("discoverAntigravitySkills", (it) => {
           scope: "user",
         },
         { directory: path.join(input.cwd, ".agents", "skills"), scope: "project" },
+        { directory: path.join(input.userHome, ".agents", "skills"), scope: "user" },
       ];
       const expected = [];
       for (const [index, root] of roots.entries()) {
@@ -485,14 +486,14 @@ it.layer(NodeServices.layer)("discoverAntigravitySkills", (it) => {
       const path = yield* Path.Path;
       const input = yield* makeWorkspace();
       const skillPath = yield* writeSkill(
-        path.join(input.userHome, ".agents", "skills", "yagni"),
+        path.join(input.userHome, "tilde-skills", "yagni"),
         "---\nname: yagni\n---\n",
       );
       const globalConfigDir = path.join(input.userHome, ".gemini", "config");
       yield* fileSystem.makeDirectory(globalConfigDir, { recursive: true });
       yield* fileSystem.writeFileString(
         path.join(globalConfigDir, "skills.json"),
-        JSON.stringify({ entries: [{ path: "~/.agents/skills" }] }),
+        JSON.stringify({ entries: [{ path: "~/tilde-skills" }] }),
       );
 
       assert.deepEqual(yield* discoverAntigravitySkills(input), [

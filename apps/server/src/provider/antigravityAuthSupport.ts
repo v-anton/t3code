@@ -22,6 +22,7 @@ import * as AcpErrors from "effect-acp/errors";
 import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import {
+  antigravitySharedSkillsEntry,
   antigravityUserSkillDirectories,
   resolveAntigravityUserHome,
 } from "./Drivers/AntigravitySkills.ts";
@@ -347,6 +348,9 @@ class AntigravitySkillLinkError extends Schema.TaggedError<AntigravitySkillLinkE
 const antigravityUserConfigFiles = [
   ["AGENTS.md"],
   ["GEMINI.md"],
+  ["config", "AGENTS.md"],
+  ["config", "GEMINI.md"],
+  ["config", "rules.json"],
   ["config", "mcp_config.json"],
 ] as const;
 
@@ -361,10 +365,14 @@ const isSymlink = (fs: FileSystem.FileSystem, filePath: string) =>
   );
 
 const ProfileSkillsConfigPath = Schema.Struct({ path: Schema.String });
+const ProfileSkillsConfigEntry = Schema.Struct({
+  path: Schema.String,
+  exclude: Schema.optional(Schema.Array(Schema.String)),
+});
 const ProfileSkillsConfigJson = Schema.fromJsonString(
   Schema.Struct({
     inherits: Schema.optional(Schema.Array(ProfileSkillsConfigPath)),
-    entries: Schema.optional(Schema.Array(ProfileSkillsConfigPath)),
+    entries: Schema.optional(Schema.Array(ProfileSkillsConfigEntry)),
   }),
 );
 const decodeProfileSkillsConfig = Schema.decodeUnknownOption(ProfileSkillsConfigJson);
@@ -398,10 +406,19 @@ const syncAntigravityUserSkillsConfig = Effect.fn("syncAntigravityUserSkillsConf
 
     return yield* Effect.gen(function* () {
       if (yield* isSymlink(fs, path.dirname(profileSkillsJson))) return "profile-owned" as const;
-      const entries: Array<{ readonly path: string }> = [];
+      const entries: Array<typeof ProfileSkillsConfigEntry.Type> = [];
       for (const directory of userSkillDirectories) {
         if (yield* isType(directory, "Directory")) entries.push({ path: directory });
       }
+      const sharedEntry = yield* antigravitySharedSkillsEntry(input.userHome).pipe(
+        Effect.catchTags({
+          AntigravitySkillsProbeError: (error) =>
+            Effect.logWarning("Antigravity threads will not load ~/.agents/skills.", {
+              error,
+            }).pipe(Effect.as(undefined)),
+        }),
+      );
+      if (sharedEntry !== undefined) entries.push(sharedEntry);
       const inherits = (yield* isType(userSkillsJson, "File")) ? [{ path: userSkillsJson }] : [];
       const desired =
         entries.length === 0 && inherits.length === 0
@@ -441,12 +458,18 @@ const syncAntigravityUserSkillsConfig = Effect.fn("syncAntigravityUserSkillsConf
           references.inherits.length === 1 &&
           references.inherits[0]?.path === userSkillsJson;
         const entryPaths = references?.entries?.map((entry) => entry.path);
+        const sharedSkills = path.join(input.userHome, ".agents", "skills");
         // Entries must be our global roots in our order, with no extras or duplicates.
         const hasEntries =
           entryPaths !== undefined &&
           entryPaths.length > 0 &&
           entryPaths.join("\0") ===
-            userSkillDirectories.filter((directory) => entryPaths.includes(directory)).join("\0");
+            [...userSkillDirectories, sharedSkills]
+              .filter((directory) => entryPaths.includes(directory))
+              .join("\0") &&
+          references?.entries?.every(
+            (entry) => entry.exclude === undefined || entry.path === sharedSkills,
+          );
         // Decoding drops unknown keys such as include_only, so only an exact re-encode is ours.
         const isGenerated =
           references !== undefined &&
