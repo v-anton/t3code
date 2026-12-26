@@ -100,8 +100,14 @@ interface HeardRequests {
   readonly userOnly: Map<string, RemoteRequest | undefined>;
   /** The linked environment's own name for `userOnly`, sent back so only a change answers. */
   userOnlyCursor: string;
-  /** Those the parent has no notice of. A held one is left to the blocking wait it ends. */
-  readonly untold: Map<string, { readonly request: RemoteRequest; readonly held: boolean }>;
+  /**
+   * Those the parent has no notice of. A held one is left to the blocking wait it ends, and counts
+   * as returned only once read: that wait can end on another request just before this is held.
+   */
+  readonly untold: Map<
+    string,
+    { readonly request: RemoteRequest; readonly state: "new" | "held" | "read" }
+  >;
 }
 
 /** `orchestrator_capabilities` there. Its toolkit imports this module, so it is described here. */
@@ -162,7 +168,10 @@ export class RemoteDelegation extends Context.Service<
       scope: ThreadScope,
       task: OrchestrationV2Subagent,
     ) => Effect.Effect<OrchestratorMcpThreadRun["status"] | null>;
-    /** What the task's thread there waits on its user for, as its follower last heard. */
+    /**
+     * What the task's thread there waits on its user for, as its follower last heard. A request the
+     * follower has yet to hold or send a notice of is left out, as that notice may still come.
+     */
     readonly pendingRequests: (taskId: NodeId) => Effect.Effect<ReadonlyArray<RemoteRequest>>;
     /** Emits when `pendingRequests` has news for a blocking wait, at once if any wait already. */
     readonly requestChanges: (taskId: NodeId) => Stream.Stream<NodeId>;
@@ -871,7 +880,7 @@ const make = Effect.gen(function* () {
     }
     for (const [key, request] of asked) {
       // A notice read back after a restart is told already, and only lacks what it is about.
-      if (!known.has(key)) heard.untold.set(key, { request, held: false });
+      if (!known.has(key)) heard.untold.set(key, { request, state: "new" });
       known.set(key, request);
     }
   });
@@ -900,12 +909,12 @@ const make = Effect.gen(function* () {
     }
     const blocking = task.completionWake === "settled_only";
     const waiting = blocking && runs.some((run) => run.id === task.runId);
-    for (const [key, { request, held }] of heard.untold) {
+    for (const [key, { request, state }] of heard.untold) {
       if (waiting && blocksAgent(request)) {
-        heard.untold.set(key, { request, held: true });
+        if (state === "new") heard.untold.set(key, { request, state: "held" });
         continue;
       }
-      const returned = held && !blocking;
+      const returned = state === "read" && !blocking;
       if (!returned && thread.archivedAt === null && thread.deletedAt === null) {
         const { need, text } = remoteRequestNotice(taskId, remote, request);
         yield* threads.dispatch({
@@ -1104,7 +1113,7 @@ const make = Effect.gen(function* () {
         },
         {
           question: canonicalJsonDigest(
-            [...heard.questions.values()].flatMap((asked) => asked.requestId ?? []).toSorted(),
+            [...heard.questions.values()].map((asked) => asked.requestId).toSorted(),
           ),
           userOnly: heard.userOnlyCursor,
         },
@@ -1239,11 +1248,13 @@ const make = Effect.gen(function* () {
   const pendingRequests: RemoteDelegation["Service"]["pendingRequests"] = (taskId) =>
     Effect.sync(() => {
       const heard = following.get(taskId)?.heard;
-      return heard === undefined
-        ? []
-        : [...heard.questions.values(), ...heard.userOnly.values()].flatMap(
-            (request) => request ?? [],
-          );
+      if (heard === undefined) return [];
+      return [...heard.questions, ...heard.userOnly].flatMap(([key, request]) => {
+        const state = heard.untold.get(key)?.state;
+        if (request === undefined || state === "new") return [];
+        if (state === "held") heard.untold.set(key, { request, state: "read" });
+        return [request];
+      });
     });
 
   const requestChanges: RemoteDelegation["Service"]["requestChanges"] = (taskId) =>

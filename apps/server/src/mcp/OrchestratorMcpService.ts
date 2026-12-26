@@ -2687,6 +2687,8 @@ const make = Effect.gen(function* () {
     waitTimedOut: boolean,
     acknowledgeTerminal: boolean,
   ): Effect.fn.Return<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure> {
+    // Read before the call to the linked environment: what it asks meanwhile gets its own notice.
+    const pending = yield* remoteDelegation.pendingRequests(task.id);
     const status: OrchestratorMcpDelegateTaskResult["status"] =
       task.result === null
         ? workingTaskStatus(
@@ -2700,9 +2702,7 @@ const make = Effect.gen(function* () {
           ? task.status
           : "completed";
     const terminal = isTerminalTaskStatus(status);
-    const requests = taskAwaits({ ...task, status })
-      ? yield* remoteDelegation.pendingRequests(task.id)
-      : [];
+    const requests = taskAwaits({ ...task, status }) ? pending : [];
     if (
       acknowledgeTerminal &&
       terminal &&

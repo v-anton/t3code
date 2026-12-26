@@ -873,8 +873,10 @@ const makeLaptop = (
   >,
   /** The laptop's links from before a restart, which keep their sessions there. */
   kept?: Context.Context<Layer.Success<ReturnType<typeof layerLinkingEnvironment>>>,
-  /** Runs as each follow attempt here starts, on its follower's fiber. */
-  beforeFollow: Effect.Effect<void, Orchestrator.OrchestratorV2Error> = Effect.void,
+  /** What the followers here read and dispatch through. */
+  wrapThreads: (
+    real: ThreadManagement.ThreadManagementService["Service"],
+  ) => ThreadManagement.ThreadManagementService["Service"] = (real) => real,
 ) =>
   Effect.gen(function* () {
     const linking = kept ?? (yield* layerLinkingEnvironment(laptop).pipe(Layer.build));
@@ -929,14 +931,7 @@ const makeLaptop = (
           Layer.provide(
             Layer.effect(
               ThreadManagement.ThreadManagementService,
-              Effect.gen(function* () {
-                const threads = yield* ThreadManagement.ThreadManagementService;
-                return {
-                  ...threads,
-                  getThreadEventSequence: (threadId: ThreadId) =>
-                    beforeFollow.pipe(Effect.andThen(threads.getThreadEventSequence(threadId))),
-                };
-              }),
+              Effect.map(ThreadManagement.ThreadManagementService, wrapThreads),
             ),
           ),
           Layer.provideMerge(PeerForwarding.layer),
@@ -2050,12 +2045,16 @@ it.effect("a follower that keeps hitting defects fails the task and wakes the pa
       const retries = yield* steppedRetries;
       const attempts = yield* Ref.make(0);
       // The defect carries internal detail that the task's result must not.
-      const beforeFollow = Ref.update(attempts, (count) => count + 1).pipe(
-        Effect.andThen(Effect.die(new Error("A follow attempt hit a bug: defect-detail-4f1c9e"))),
-      );
-      const a = yield* makeLaptop(database, offers, undefined, beforeFollow).pipe(
-        Effect.provideService(RemoteDelegation.FollowRetrySchedule, retries.schedule),
-      );
+      const a = yield* makeLaptop(database, offers, undefined, (threads) => ({
+        ...threads,
+        // The first read of each follow attempt.
+        getThreadEventSequence: () =>
+          Ref.update(attempts, (count) => count + 1).pipe(
+            Effect.andThen(
+              Effect.die(new Error("A follow attempt hit a bug: defect-detail-4f1c9e")),
+            ),
+          ),
+      })).pipe(Effect.provideService(RemoteDelegation.FollowRetrySchedule, retries.schedule));
       yield* linkTo(a.links, b, "full-access");
       yield* seedParent(a);
       yield* Queue.take(retries.failed).pipe(
@@ -2620,6 +2619,71 @@ it.effect("a blocking wait on a linked task returns its requests, and no notice 
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("a linked request heard as a blocking wait ends is told, not lost or told twice", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const deciding = yield* Deferred.make<void>();
+      const decide = yield* Deferred.make<void>();
+      const a = yield* makeLaptop(database, offers, undefined, (threads) => ({
+        ...threads,
+        // Holds the follower between its read of whether a wait is on and what it does about it.
+        getThreadRecords: (threadId, fields, filter) =>
+          threads
+            .getThreadRecords(threadId, fields, filter)
+            .pipe(
+              Effect.tap(() =>
+                filter?.subagentIds !== undefined && filter.runStatuses !== undefined
+                  ? Deferred.succeed(deciding, undefined).pipe(
+                      Effect.andThen(Deferred.await(decide)),
+                    )
+                  : Effect.void,
+              ),
+            ),
+      }));
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+      yield* launchForReal(thread, a);
+      const { taskId } = yield* a.remote.delegate(
+        { ...parentScope, thread: parentScope.thread! },
+        {
+          task: "Run the full suite on the box.",
+          target: {
+            environmentId: box.environmentId,
+            providerInstanceId: instanceId,
+            model: "gpt-5.4",
+          },
+          mode: "wait",
+        },
+      );
+      const threadId = (yield* Ref.get(thread.launched))!;
+      const run = (yield* a.orchestrator.getThreadProjection(threadId)).runs[0]!;
+      const now = yield* DateTime.now;
+      yield* a.sink.write({ events: [approvalEvent(run, "request:npm-publish", now)] });
+      yield* Deferred.await(deciding);
+
+      // The wait ends here, as awaitTask ends it, and its last read has nothing to return yet.
+      yield* a.orchestrator.dispatch({
+        type: "delegated_task.wake-policy",
+        commandId: CommandId.make("command:wait-over"),
+        parentThreadId,
+        taskId,
+        completionWake: "always",
+      });
+      expect(yield* a.remote.pendingRequests(taskId)).toEqual([]);
+
+      yield* Deferred.succeed(decide, undefined);
+      const told = yield* noticesOnce(a, (seen) => seen.length > 0);
+      expect(told.map(({ summary }) => summary)).toEqual(["Delegated task needs your approval"]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("a request held for a wait that a restart cut short is told once its run ends", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -2792,6 +2856,12 @@ it.effect("a linked approval and cards each wake the parent once, across a resta
             expect(wake?.text).toContain("Only the user can answer it, in that task's thread.");
             expect(wake?.text).not.toContain("private-code");
           }
+          // A notice is out just before the follower notes that it is.
+          yield* before.remote.requestChanges(delegated.taskId).pipe(
+            Stream.mapEffect(() => before.remote.pendingRequests(delegated.taskId)),
+            Stream.filter((pending) => pending.length === 3),
+            Stream.runHead,
+          );
           expect(yield* statusOf(before, delegated.taskId)).toMatchObject({
             hasPendingQuestion: false,
             pendingApproval: { requestId: approval.id, kind: "command", runId: run.id },
