@@ -1,6 +1,7 @@
 import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
 import { foldSearchText } from "@t3tools/shared/path";
 import { useAtomValue } from "@effect/atom-react";
+import * as Atom from "effect/reactivity/Atom";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
@@ -123,6 +124,7 @@ import {
   pendingTasksAtom,
   selectNewChatProject,
 } from "../../state/newChat.ts";
+import { needsYou } from "../../state/needsYou.ts";
 import { readNewThreadProject } from "../../state/newThreadProject.ts";
 import {
   showMoreOlderSettled,
@@ -181,6 +183,7 @@ import {
   threadJumpIndex,
   useHardwareKeyboardCommand,
 } from "../keyboard/hardwareKeyboardCommands.ts";
+import { NeedsYouEntryRow } from "../needsYou/NeedsYouEntryRow.tsx";
 import { openPendingTask, PendingTaskRow } from "./PendingTaskRow.tsx";
 import { useScreenSize } from "../thread/embedWidth.ts";
 import {
@@ -220,6 +223,7 @@ const NO_HARDWARE_COMMANDS: ReadonlyArray<HardwareKeyboardCommand> = [];
 type Rows = {
   shelfGap: null;
   chips: { readonly groups: ReadonlyArray<FilterGroup | ChipButton> };
+  needsYou: Parameters<typeof NeedsYouEntryRow>[0];
   group: Parameters<typeof ThreadGroupHeader>[0] & { readonly sidebarPane: boolean };
   thread: ThreadRowData;
   threadGroup: ThreadRowData;
@@ -266,6 +270,8 @@ type Rows = {
 
 const LIST_END_GAP = 16;
 
+const needsYouWaitsAtom = Atom.make((get) => get(needsYou.countAtom) > 0);
+
 const SHELF_PREFERENCE = {
   working: "threadListWorkingShelfExpanded",
   snoozed: "threadListSnoozedShelfExpanded",
@@ -275,6 +281,7 @@ const SHELF_PREFERENCE = {
 const chatRenderers: ListRenderers<Rows> = {
   shelfGap: ({ item }) => <View layout={{ height: item.height }} />,
   chips: ({ item }) => <MenuChips groups={item.data.groups} inset={20} />,
+  needsYou: ({ item }) => <NeedsYouEntryRow {...item.data} />,
   group: ({ item }) => <ThreadGroupHeader {...item.data} />,
   thread: ({ item }) => <ThreadListRow {...item.data} />,
   threadGroup: ({ item }) => <ThreadListRow {...item.data} />,
@@ -365,6 +372,7 @@ function measureChatRows(
   const renderers: ListRenderers<Rows> = {
     ...chatRenderers,
     chips: measured("chips"),
+    needsYou: measured("needsYou"),
     group: measured("group"),
     thread: measured("thread"),
     threadGroup: measured("threadGroup"),
@@ -400,6 +408,7 @@ function threadRowCellType(
 const rowContent: NonNullable<ListDataSourceConfig<Rows>["isContentEqualByType"]> = {
   shelfGap: () => true,
   chips: (left, right) => left.key === right.key,
+  needsYou: (left, right) => left.data.sidebarPane === right.data.sidebarPane,
   group: (left, right) =>
     threadGroupHeadingsEqual(left.data.heading, right.data.heading) &&
     left.data.sharedWakeLabelText === right.data.sharedWakeLabelText &&
@@ -663,6 +672,7 @@ function ChatsContent() {
   const [query, setQuery] = useState("");
   const searchQuery = query.trim();
   const searching = searchQuery !== "";
+  const showsNeedsYou = useAtomValueWhileVisible(needsYouWaitsAtom, focused) && !searching;
   // Results read live rows, so the held list is off screen and catches up meanwhile.
   useThreadListOnScreen(focused && !searching);
   const shells = useAtomValueWhileVisible(
@@ -1513,6 +1523,9 @@ function ChatsContent() {
             },
           ]
         : [];
+    const needsYouRow = showsNeedsYou
+      ? [{ type: "needsYou" as const, key: "needs-you", data: { sidebarPane: inSidebar } }]
+      : [];
     const listRows: ListItem<Rows>[] = [];
     let includesThread = false;
     for (const entry of items) {
@@ -1642,7 +1655,7 @@ function ChatsContent() {
         },
       });
     }
-    const next: ListItem<Rows>[] = [...chips, ...listRows];
+    const next: ListItem<Rows>[] = [...chips, ...needsYouRow, ...listRows];
     if (gap > 0) {
       const firstShelf = next.findIndex((row) => row.type === "shelf");
       if (firstShelf >= 0) {
@@ -1677,6 +1690,7 @@ function ChatsContent() {
     environmentCount,
     rowChipsKey,
     rowChips,
+    showsNeedsYou,
     gap,
     items,
     jumpHintByKey,
@@ -1903,6 +1917,7 @@ function ChatsContent() {
           detail={emptyState.detail}
           loading={emptyState.loading}
           sidebarPane={inSidebar}
+          above={showsNeedsYou ? <NeedsYouEntryRow sidebarPane={inSidebar} /> : null}
           {...(emptyState.showsAddEnvironment
             ? { action: { label: m(msg("Add environment")), onPress: openAddEnvironment } }
             : {})}

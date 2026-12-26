@@ -18,7 +18,7 @@ import { msg, plural, part } from "gt-i18n";
 import { useNavigation, type StackNavigationProp } from "nitro-ui-navigation";
 import type { DetailRoutes } from "../../routes.ts";
 import { Platform } from "nitro-ui-core";
-import { useRef } from "react";
+import { type ReactNode, useRef } from "react";
 import { Text, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
@@ -48,7 +48,7 @@ const SHELF_LABELS = {
 } as const;
 
 // apps/mobile's sidebar pane: an 8 pt list gutter plus 0.75 rem (10.5 pt) of row padding.
-const SIDEBAR_EDGE_INSET = 18.5;
+export const SIDEBAR_EDGE_INSET = 18.5;
 export const SHELF_MIN_HEIGHT = 32;
 
 /** apps/mobile's ThreadListShelfHeader: a label, the shelf's count, and a disclosure chevron. */
@@ -625,6 +625,8 @@ export function HomeEmptyState(props: {
   readonly loading?: boolean;
   readonly action?: { readonly label: string; readonly onPress: () => void };
   readonly sidebarPane?: boolean;
+  /** Stays at the top of the screen. */
+  readonly above?: ReactNode;
 }) {
   const theme = useTheme();
   const insets = useSafeArea("top", "left", "right");
@@ -642,6 +644,11 @@ export function HomeEmptyState(props: {
       }}
       style={{ background: props.sidebarPane === true ? theme.drawer : theme.screen }}
     >
+      <View
+        layout={{ position: "absolute", top: insets.top, left: insets.left, right: insets.right }}
+      >
+        {props.above}
+      </View>
       <View layout={{ alignSelf: "stretch", maxWidth: 430, alignItems: "center", padding: 32 }}>
         <Text
           fontSize={21}

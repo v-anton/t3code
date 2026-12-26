@@ -11,6 +11,7 @@ import {
   canToggleActiveInspector,
   canToggleActiveSidebar,
   goBackInActiveStack,
+  openAppLink,
   openNewChatWithDraft,
   openTabDetail,
   toggleActiveInspector,
@@ -22,6 +23,7 @@ import { environmentThreadShells } from "../../state/threads.ts";
 import { copyText, hideToast, setHardwareKeyboardCommands, showToast } from "../../ui/uikit.ts";
 import {
   commandPaletteOpenAtom,
+  dismissCommandPalette,
   handleCommandPaletteKey,
   openCommandPalette,
   PALETTE_HARDWARE_COMMANDS,
@@ -35,6 +37,7 @@ import {
   threadJumpHints,
   type HardwareKeyboardCommand,
 } from "./hardwareKeyboardCommands.ts";
+import { useNeedsYouChords } from "./useNeedsYouChords.ts";
 
 const NO_THREAD = Atom.make(null);
 
@@ -107,10 +110,17 @@ export function HardwareKeyboardCommandProvider() {
     // oxlint-disable-next-line react/memo-dependencies -- registrationVersion and splitControlsKey invalidate external command/split snapshots.
   }, [activeRoute.name, activeThreadRef, paletteOpen, registrationVersion, splitControlsKey]);
 
+  const needsYouChords = useNeedsYouChords();
+
   const onCommand = useCallback(
     (command: HardwareKeyboardCommand, press?: NeedsYouKeyPress) => {
       if (command === "threadJumpHold" || command === "threadJumpRelease") {
         threadJumpHints.setModifierHeld(command === "threadJumpHold");
+        return;
+      }
+      if (command === "needsYou") {
+        dismissCommandPalette();
+        openAppLink({ kind: "needs-you" });
         return;
       }
       if (handleCommandPaletteKey(command)) return;
@@ -174,10 +184,10 @@ export function HardwareKeyboardCommandProvider() {
   }, [onCommand]);
 
   useEffect(() => {
-    setHardwareKeyboardCommands(enabledCommands, [], (raw, press) => {
+    setHardwareKeyboardCommands(enabledCommands, needsYouChords, (raw, press) => {
       onCommand(raw as HardwareKeyboardCommand, press);
     });
-  }, [enabledCommands, onCommand]);
+  }, [enabledCommands, needsYouChords, onCommand]);
 
   useEffect(() => () => setHardwareKeyboardCommands([], [], undefined), []);
 
