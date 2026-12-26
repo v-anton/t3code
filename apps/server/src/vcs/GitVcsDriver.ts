@@ -4170,13 +4170,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       return new Set([...pathLists.flat(), ...ownCommitPaths].filter((path) => path.length > 0));
     }),
 
-    checkConflicts: CheckpointConflicts.make(
-      execute,
-      gitVersion,
-      fileSystem,
-      path,
-      checkpointIdentity,
-    ),
+    ...CheckpointConflicts.make(execute, gitVersion, fileSystem, path, checkpointIdentity),
 
     deleteCheckpointRefs: Effect.fn("GitVcsDriver.checkpoints.deleteCheckpointRefs")(
       function* (input) {

@@ -3,6 +3,7 @@ import type * as FileSystem from "effect/FileSystem";
 import type * as Path from "effect/Path";
 import type * as PlatformError from "effect/PlatformError";
 
+import { CheckpointRef } from "@t3tools/contracts/baseSchemas";
 import { VcsProcessExitError, type VcsError } from "@t3tools/contracts/vcs";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
@@ -13,11 +14,12 @@ import {
 } from "./GitVcsDriverCore.ts";
 import * as VcsDriver from "./VcsDriver.ts";
 
-const operation = "GitVcsDriver.checkpoints.checkConflicts";
-
 /** Git 2.42 crashes merging with `GIT_ATTR_SOURCE`, and 2.40 ignores it. */
 const MINIMUM_GIT_MINOR = 43;
+export const MINIMUM_GIT_VERSION = `2.${MINIMUM_GIT_MINOR}`;
 const TIMEOUT = "30 seconds";
+/** A branch with more is a vendored tree or a rewrite: listing it says little and costs memory. */
+const MAX_BRANCH_PATHS = 20_000;
 
 /**
  * Newer than any history. Git walks newest commits first, so without a commit-graph an old date
@@ -35,19 +37,71 @@ const OBJECTS_MISSING =
  */
 const REPOSITORY = /^((?:\^?[0-9a-f]{40,64}\n)+)([^]+)\n(sha1|sha256)\n([^]+)\n$/;
 const MERGED_TREE = /^[0-9a-f]{40,64}\0/;
+const LIST_PATHS = [
+  "-c",
+  "diff.relative=false",
+  "diff-tree",
+  "-r",
+  "-z",
+  "--no-renames",
+  "--ignore-submodules=none",
+];
 
-type Unavailable = Extract<VcsDriver.VcsConflictCheck, { readonly _tag: "Unavailable" }>;
+/** `GIT_NO_LAZY_FETCH` is missing from the first releases of Git 2.43. */
+const READ_ENV = { LC_ALL: "C", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "none" };
+
+type Unavailable = VcsDriver.VcsConflictsUnavailable;
 
 const unavailable = (reason: Exclude<Unavailable["reason"], "other">): Unavailable => ({
   _tag: "Unavailable",
   reason,
 });
 
+/** Turns a failure into the answer that nothing is known. */
+const orUnavailable = <A, R>(
+  effect: Effect.Effect<A, Unavailable | VcsError | PlatformError.PlatformError, R>,
+): Effect.Effect<A | Unavailable, never, R> =>
+  effect.pipe(
+    Effect.timeoutOrElse({
+      duration: TIMEOUT,
+      orElse: () => Effect.fail(unavailable("timeout")),
+    }),
+    Effect.catch((error) =>
+      Effect.succeed<Unavailable>(
+        error._tag === "Unavailable"
+          ? error
+          : { _tag: "Unavailable", reason: "other", cause: error },
+      ),
+    ),
+  );
+
 interface CheckpointCommit {
   readonly id: string;
   /** HEAD at capture; undefined before the first commit. */
   readonly head: string | undefined;
 }
+
+const share = (a: ReadonlySet<string>, b: ReadonlySet<string>) => {
+  const [fewer, more] = a.size < b.size ? [a, b] : [b, a];
+  for (const entry of fewer) if (more.has(entry)) return true;
+  return false;
+};
+
+/**
+ * Whether what two branches changed themselves can conflict: in the same path, with a file where
+ * the other needs a folder, or with a file added to a folder the other moved. False needs no merge.
+ */
+export const branchChangesMeet = (
+  { own: a }: VcsDriver.VcsBranchChanges,
+  { own: b }: VcsDriver.VcsBranchChanges,
+) =>
+  a === null ||
+  b === null ||
+  share(a.paths, b.paths) ||
+  share(a.paths, b.folders) ||
+  share(a.folders, b.paths) ||
+  share(a.drained, b.filled) ||
+  share(a.filled, b.drained);
 
 /**
  * Merges two checkpoints in a throwaway repository that borrows the real one's objects. The user's
@@ -60,53 +114,63 @@ export const make = (
   fileSystem: FileSystem.FileSystem,
   path: Path.Path,
   identity: NodeJS.ProcessEnv,
-): VcsDriver.VcsCheckpointOps["checkConflicts"] => {
-  // Untraced: every call runs inside checkConflicts' span.
-  const git = Effect.fnUntraced(function* (
-    cwd: string,
-    args: ReadonlyArray<string>,
-    env: NodeJS.ProcessEnv,
-    expected = /^/,
-    maxExitCode = 0,
-  ) {
-    const result = yield* execute({
-      operation,
-      cwd,
-      args,
-      env,
-      allowNonZeroExit: true,
-      maxOutputBytes: VcsDriver.CHECKPOINT_DIFF_MAX_OUTPUT_BYTES,
-      outputMode: "error",
+): Pick<
+  VcsDriver.VcsCheckpointOps,
+  "checkConflicts" | "readBranchChanges" | "checkBranchConflicts"
+> => {
+  // Untraced: every call runs inside its operation's span.
+  const gitFor = (operation: string) =>
+    Effect.fnUntraced(function* (
+      cwd: string,
+      args: ReadonlyArray<string>,
+      env: NodeJS.ProcessEnv,
+      expected = /^/,
+      maxExitCode = 0,
+    ) {
+      const result = yield* execute({
+        operation,
+        cwd,
+        args,
+        env,
+        allowNonZeroExit: true,
+        maxOutputBytes: VcsDriver.CHECKPOINT_DIFF_MAX_OUTPUT_BYTES,
+        outputMode: "error",
+      });
+      // Before the exit code: Git 2.43 reports a merge even when it could not read the base's tree.
+      if (OBJECTS_MISSING.test(result.stderr)) {
+        return yield* Effect.fail(unavailable("objects-missing"));
+      }
+      if (result.exitCode <= maxExitCode && expected.test(result.stdout)) return result;
+      if (result.stderr.includes("refusing to merge unrelated histories")) {
+        return yield* Effect.fail(unavailable("no-common-ancestor"));
+      }
+      return yield* new VcsProcessExitError({
+        operation,
+        command: `git ${args[0]}`,
+        cwd,
+        exitCode: result.exitCode,
+        detail: result.stderr.trim() || `git ${args[0]} returned no result.`,
+      });
     });
-    // Before the exit code: Git 2.43 reports a merge even when it could not read the base's tree.
-    if (OBJECTS_MISSING.test(result.stderr)) {
-      return yield* Effect.fail(unavailable("objects-missing"));
+
+  const requireGit = Effect.fnUntraced(function* (cwd: string) {
+    if (!gitVersionAtLeast(yield* gitVersion(cwd), MINIMUM_GIT_MINOR)) {
+      return yield* Effect.fail(unavailable("git-too-old"));
     }
-    if (result.exitCode <= maxExitCode && expected.test(result.stdout)) return result;
-    if (result.stderr.includes("refusing to merge unrelated histories")) {
-      return yield* Effect.fail(unavailable("no-common-ancestor"));
-    }
-    return yield* new VcsProcessExitError({
-      operation,
-      command: `git ${args[0]}`,
-      cwd,
-      exitCode: result.exitCode,
-      detail: result.stderr.trim() || `git ${args[0]} returned no result.`,
-    });
   });
 
-  return Effect.fn(operation)(
+  const checkConflicts: VcsDriver.VcsCheckpointOps["checkConflicts"] = Effect.fn(
+    "GitVcsDriver.checkpoints.checkConflicts",
+  )(
     function* (input) {
-      if (!gitVersionAtLeast(yield* gitVersion(input.cwd), MINIMUM_GIT_MINOR)) {
-        return yield* Effect.fail(unavailable("git-too-old"));
-      }
+      const git = gitFor("GitVcsDriver.checkpoints.checkConflicts");
+      yield* requireGit(input.cwd);
 
       const { a, b } = input;
       const forkPointRefs =
         a.forkPointRef === undefined || b.forkPointRef === undefined
           ? []
           : [a.forkPointRef, b.forkPointRef];
-      const readEnv = { LC_ALL: "C", GIT_NO_LAZY_FETCH: "1" };
       const revisions = [a.checkpointRef, b.checkpointRef, ...forkPointRefs];
       const repository = yield* git(
         input.cwd,
@@ -118,7 +182,7 @@ export const make = (
           "--show-object-format",
           "--git-common-dir",
         ],
-        readEnv,
+        READ_ENV,
         REPOSITORY,
       );
       const [, commits = "", topLevel = "", objectFormat = "", commonDir = ""] =
@@ -139,7 +203,7 @@ export const make = (
         path.join(sharedObjects, "info", "alternates"),
       );
       const objectDirectories = borrowsObjects
-        ? (yield* git(input.cwd, ["count-objects", "-v"], readEnv)).stdout
+        ? (yield* git(input.cwd, ["count-objects", "-v"], READ_ENV)).stdout
         : "";
 
       const scratch = yield* Effect.acquireRelease(
@@ -230,16 +294,92 @@ export const make = (
       return { _tag: "Conflicts", paths: [...new Set(paths)].toSorted() } as const;
     },
     Effect.scoped,
-    Effect.timeoutOrElse({
-      duration: TIMEOUT,
-      orElse: () => Effect.fail(unavailable("timeout")),
-    }),
-    Effect.catch((error: Unavailable | VcsError | PlatformError.PlatformError) =>
-      Effect.succeed<VcsDriver.VcsConflictCheck>(
-        error._tag === "Unavailable"
-          ? error
-          : { _tag: "Unavailable", reason: "other", cause: error },
-      ),
-    ),
+    orUnavailable,
   );
+
+  const readBranchChanges: VcsDriver.VcsCheckpointOps["readBranchChanges"] = Effect.fn(
+    "GitVcsDriver.checkpoints.readBranchChanges",
+  )(function* ({ cwd, checkpointRef }) {
+    const git = gitFor("GitVcsDriver.checkpoints.readBranchChanges");
+    yield* requireGit(cwd);
+    // The remotes' default branches: a local one can hold work nobody else has.
+    const refs = yield* git(
+      cwd,
+      [
+        "for-each-ref",
+        "--format=%(refname) %(objectname) %(parent)",
+        checkpointRef,
+        "refs/remotes/*/HEAD",
+      ],
+      READ_ENV,
+    );
+    const rows = refs.stdout.split("\n").map((line) => line.split(" "));
+    const [, commit, head] = rows.find(([ref]) => ref === checkpointRef) ?? [];
+    if (commit === undefined) return yield* Effect.fail(unavailable("objects-missing"));
+    if (!head) return yield* Effect.fail(unavailable("no-commits"));
+    const changes = (own: VcsDriver.VcsBranchChanges["own"]): VcsDriver.VcsBranchChanges => ({
+      _tag: "BranchChanges",
+      commit: CheckpointRef.make(commit),
+      own,
+    });
+    const defaultBranches = rows.flatMap(([ref, tip]) =>
+      ref?.startsWith("refs/remotes/") && tip ? [tip] : [],
+    );
+    if (defaultBranches.length === 0) return changes(null);
+    // Exits 1 when they share no history.
+    const mergeBase = yield* git(cwd, ["merge-base", head, ...defaultBranches], READ_ENV, /^/, 1);
+    const base = mergeBase.stdout.trim();
+    if (base === "") return changes(null);
+    const listed = yield* git(cwd, [...LIST_PATHS, "--name-status", base, commit], READ_ENV).pipe(
+      Effect.map((result) => result.stdout.split("\0")),
+      Effect.catchTags({ VcsProcessOutputLimitError: () => Effect.succeed(null) }),
+    );
+    if (listed === null || listed.length > 2 * MAX_BRANCH_PATHS) return changes(null);
+
+    const paths = new Set<string>();
+    const folders = new Set<string>();
+    const drained = new Set<string>();
+    const filled = new Set<string>();
+    for (let index = 0; index + 1 < listed.length; index += 2) {
+      const status = listed[index];
+      const changed = listed[index + 1] ?? "";
+      paths.add(changed);
+      let end = changed.lastIndexOf("/");
+      if (status === "D" && end > 0) drained.add(changed.slice(0, end));
+      for (; end > 0; end = changed.lastIndexOf("/", end - 1)) {
+        folders.add(changed.slice(0, end));
+        if (status === "A") filled.add(changed.slice(0, end));
+      }
+    }
+    return changes({ base, paths, folders, drained, filled });
+  }, orUnavailable);
+
+  const checkBranchConflicts: VcsDriver.VcsCheckpointOps["checkBranchConflicts"] = Effect.fn(
+    "GitVcsDriver.checkpoints.checkBranchConflicts",
+  )(function* ({ cwd, a, b, forkPointRef }) {
+    const side = (branch: VcsDriver.VcsBranchChanges): VcsDriver.VcsConflictSide => ({
+      checkpointRef: branch.commit,
+      ...(forkPointRef === undefined ? {} : { forkPointRef }),
+    });
+    const check = yield* checkConflicts({ cwd, a: side(a), b: side(b) });
+    const [ownA, ownB] = [a.own, b.own];
+    if (check._tag !== "Conflicts" || ownA === null || ownB === null || ownA.base === ownB.base) {
+      return check;
+    }
+    const byBoth = (path: string) => ownA.paths.has(path) && ownB.paths.has(path);
+    if (check.paths.every(byBoth)) return check;
+    const between = yield* gitFor("GitVcsDriver.checkpoints.checkBranchConflicts")(
+      cwd,
+      [...LIST_PATHS, "--name-only", ownA.base, ownB.base],
+      READ_ENV,
+    );
+    const changedByDefaultBranch = new Set(between.stdout.split("\0"));
+    // Left out only with proof: a conflict nobody is told about is worse than one too many.
+    const paths = check.paths.filter((path) => byBoth(path) || !changedByDefaultBranch.has(path));
+    return paths.length === 0
+      ? ({ _tag: "Clean" } as const)
+      : ({ _tag: "Conflicts", paths } as const);
+  }, orUnavailable);
+
+  return { checkConflicts, readBranchChanges, checkBranchConflicts };
 };
