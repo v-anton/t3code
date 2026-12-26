@@ -199,6 +199,8 @@ export interface VcsBranchChanges {
   readonly _tag: "BranchChanges";
   /** The checkpoint's commit. Its ref can name another one later. */
   readonly commit: CheckpointRef;
+  /** The commit the branch was on. */
+  readonly head: string;
   /** Null when Git cannot tell: any path may then be the branch's own. */
   readonly own: {
     /** The newest commit of the remote's default branch that this branch contains. */
@@ -322,6 +324,17 @@ export interface VcsCheckpointOps {
   readonly readBranchChanges: (
     input: Pick<VcsRestoreCheckpointInput, "cwd" | "checkpointRef">,
   ) => Effect.Effect<VcsBranchChanges | VcsConflictsUnavailable>;
+  /** The newest commit that two branches share, by the commits they are on. */
+  readonly readSharedCommit: (input: {
+    readonly cwd: string;
+    readonly heads: readonly [string, string];
+  }) => Effect.Effect<string | VcsConflictsUnavailable>;
+  /** `readBranchChanges` from a commit that the caller chose. */
+  readonly readChangesSince: (input: {
+    readonly cwd: string;
+    readonly base: string;
+    readonly commit: string;
+  }) => Effect.Effect<Pick<VcsBranchChanges, "own"> | VcsConflictsUnavailable>;
   /** Between two commits, as far as Git can tell from the files. */
   readonly readRenames: (input: {
     readonly cwd: string;

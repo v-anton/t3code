@@ -31,6 +31,7 @@ const conflicts = (...paths: ReadonlyArray<string>) => ({ _tag: "Conflicts", pat
 const anyChange = (commit: CheckpointRef): VcsDriver.VcsBranchChanges => ({
   _tag: "BranchChanges",
   commit,
+  head: `head of ${commit}`,
   own: null,
 });
 const oneChange = (
@@ -40,6 +41,7 @@ const oneChange = (
 ): VcsDriver.VcsBranchChanges => ({
   _tag: "BranchChanges",
   commit,
+  head: base,
   own: {
     base,
     paths: new Map([[file, "M"]]),
@@ -51,7 +53,14 @@ const oneChange = (
 
 const makeRadar = Effect.fnUntraced(function* (
   options: Partial<
-    Pick<VcsDriver.VcsCheckpointOps, "readBranchChanges" | "readRenames" | "readCaptureFolders">
+    Pick<
+      VcsDriver.VcsCheckpointOps,
+      | "readBranchChanges"
+      | "readSharedCommit"
+      | "readChangesSince"
+      | "readRenames"
+      | "readCaptureFolders"
+    >
   > = {},
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -74,8 +83,12 @@ const makeRadar = Effect.fnUntraced(function* (
     readonly cancelled: Deferred.Deferred<void>;
   }>();
 
-  const answers: Pick<VcsDriver.VcsCheckpointOps, "readBranchChanges" | "checkBranchConflicts"> = {
+  const answers: Pick<
+    VcsDriver.VcsCheckpointOps,
+    "readBranchChanges" | "readSharedCommit" | "checkBranchConflicts"
+  > = {
     readBranchChanges: ({ checkpointRef }) => Effect.succeed(anyChange(checkpointRef)),
+    readSharedCommit: () => Effect.succeed({ _tag: "Unavailable", reason: "no-common-ancestor" }),
     checkBranchConflicts: Effect.fnUntraced(function* ({ a, b, forkPointRef }) {
       const answer = yield* Deferred.make<VcsDriver.VcsConflictCheck>();
       const cancelled = yield* Deferred.make<void>();
@@ -366,6 +379,44 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layer))("WorktreeConflictRea
       yield* pass;
       yield* reactor.drain;
       assert.deepEqual(asked.toSorted(), ["base-1 base-2", "base-1 base-3", "base-2 base-3"]);
+    }),
+  );
+
+  it.effect("without a default branch, merges only worktrees that changed the same files", () =>
+    Effect.gen(function* () {
+      const files: Record<string, string> = { a1: "same.txt", b1: "same.txt" };
+      const asked = new Set<string>();
+      const { reactor, checks, capture, pass, start } = yield* makeRadar({
+        readSharedCommit: ({ heads }) =>
+          Effect.sync(() => {
+            asked.add(heads.join(" + "));
+            return "shared";
+          }),
+        readChangesSince: ({ base, commit }) =>
+          Effect.sync(() => {
+            asked.add(`${base}..${commit}`);
+            return oneChange(CheckpointRef.make(commit), base, files[commit] ?? "other.txt");
+          }),
+      });
+      yield* capture("a", "a1");
+      yield* capture("b", "b1");
+      yield* capture("c", "c1");
+      yield* start;
+      const { commits, answer } = yield* Queue.take(checks);
+      yield* Deferred.succeed(answer, conflicts("same.txt"));
+      yield* reactor.drain;
+      assert.deepEqual([commits, yield* Queue.size(checks)], [["a1", "b1"], 0]);
+
+      asked.clear();
+      yield* capture("c", "c2");
+      yield* pass;
+      yield* reactor.drain;
+      assert.strictEqual(yield* Queue.size(checks), 0);
+      assert.deepEqual([...asked].toSorted(), [
+        "head of a1 + head of c2",
+        "head of b1 + head of c2",
+        "shared..c2",
+      ]);
     }),
   );
 

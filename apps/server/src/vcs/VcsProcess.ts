@@ -113,6 +113,8 @@ const gitMetricOperations = new Set([
   "GitVcsDriver.checkpoints.hasHeadCommit",
   "GitVcsDriver.checkpoints.listAuthoredPaths",
   "GitVcsDriver.checkpoints.readBranchChanges",
+  "GitVcsDriver.checkpoints.readChangesSince",
+  "GitVcsDriver.checkpoints.readSharedCommit",
   "GitVcsDriver.checkpoints.resolveCheckpointCommit",
   "GitVcsDriver.checkpoints.resolveGitCommonDir",
   "GitVcsDriver.checkpoints.resolveHeadCommit",

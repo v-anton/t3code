@@ -21,6 +21,7 @@ import * as FiberMap from "effect/FiberMap";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Predicate from "effect/Predicate";
 import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
@@ -307,6 +308,10 @@ const make = Effect.gen(function* () {
   const pairs = new Map<string, Pair>();
   // By the two commits of the default branch they lie between.
   const renames = new Map<string, VcsDriver.VcsRenames>();
+  // Without a default branch, by the two commits the branches are on.
+  const sharedCommits = new Map<string, string>();
+  // Then also by such a shared commit and a snapshot's.
+  const changesSince = new Map<string, Pick<Changes, "own">>();
   // Where a fork's starting snapshot was taken, by fork and repository; null is not known.
   const captureFolders = new Map<string, string | null>();
   let worktrees: ReadonlyMap<string, Worktree> = new Map();
@@ -505,19 +510,40 @@ const make = Effect.gen(function* () {
     ),
   );
 
+  /** What Git found is kept by the commits it depends on; what it could not read is not. */
+  const remember = Effect.fnUntraced(function* <A extends string | object>(
+    known: Map<string, A>,
+    commits: ReadonlyArray<string>,
+    read: Effect.Effect<A | VcsDriver.VcsConflictsUnavailable>,
+  ) {
+    const key = commits.join(" ");
+    const before = known.get(key);
+    if (before !== undefined) return before;
+    const found = yield* read;
+    if (Predicate.isTagged(found, "Unavailable")) return undefined;
+    known.set(key, found);
+    return found;
+  });
+
   const needMerge = Effect.fnUntraced(function* ({ worktree, changes: a }: Readable, b: Changes) {
-    if (branchChangesMeet(a, b)) return true;
-    const [from = "", to = ""] = [a.own?.base, b.own?.base].toSorted();
-    if (from === to) return false;
-    const key = `${from} ${to}`;
-    let between = renames.get(key);
-    if (between === undefined) {
-      const read = yield* worktree.git.readRenames({ cwd: worktree.root, from, to });
-      if ("_tag" in read) return true;
-      between = read;
-      renames.set(key, read);
+    const { git, root: cwd } = worktree;
+    if (a.own === null || b.own === null) {
+      const heads = a.head < b.head ? ([a.head, b.head] as const) : ([b.head, a.head] as const);
+      const base =
+        a.head === b.head
+          ? a.head
+          : yield* remember(sharedCommits, heads, git.readSharedCommit({ cwd, heads }));
+      if (base === undefined) return true;
+      const [sinceA, sinceB] = yield* Effect.forEach([a, b], ({ commit }) =>
+        remember(changesSince, [base, commit], git.readChangesSince({ cwd, base, commit })),
+      );
+      return sinceA === undefined || sinceB === undefined || branchChangesMeet(sinceA, sinceB);
     }
-    return branchChangesMeet(a, b, between);
+    if (branchChangesMeet(a, b)) return true;
+    const [from = "", to = ""] = [a.own.base, b.own.base].toSorted();
+    if (from === to) return false;
+    const between = yield* remember(renames, [from, to], git.readRenames({ cwd, from, to }));
+    return between === undefined || branchChangesMeet(a, b, between);
   });
 
   const compare = Effect.fnUntraced(function* (
@@ -660,13 +686,18 @@ const make = Effect.gen(function* () {
     const folders = new Set(live.map(({ cwd }) => cwd));
     for (const cwd of checkouts.keys()) if (!folders.has(cwd)) checkouts.delete(cwd);
     for (const folder of branches.keys()) if (!worktrees.has(folder)) branches.delete(folder);
-    const bases = new Set(
-      [...branches.values()].map(({ changes }) =>
-        changes._tag === "BranchChanges" ? changes.own?.base : undefined,
+    const commits = new Set<string | undefined>(
+      [...branches.values()].flatMap(({ changes }) =>
+        changes._tag === "BranchChanges" ? [changes.commit, changes.head, changes.own?.base] : [],
       ),
     );
-    for (const key of renames.keys()) {
-      if (!key.split(" ").every((base) => bases.has(base))) renames.delete(key);
+    for (const known of [renames, sharedCommits]) {
+      for (const key of known.keys()) {
+        if (!key.split(" ").every((commit) => commits.has(commit))) known.delete(key);
+      }
+    }
+    for (const key of changesSince.keys()) {
+      if (!commits.has(key.split(" ")[1])) changesSince.delete(key);
     }
     const forks = new Set<string>(forkOrigins.map(({ scopeId }) => scopeId));
     for (const key of captureFolders.keys()) {

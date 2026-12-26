@@ -142,8 +142,8 @@ const pathsMeet = (a: BranchPaths, b: BranchPaths) =>
  * once `renames` holds what the default branch renamed between their bases.
  */
 export const branchChangesMeet = (
-  { own: a }: VcsDriver.VcsBranchChanges,
-  { own: b }: VcsDriver.VcsBranchChanges,
+  { own: a }: Pick<VcsDriver.VcsBranchChanges, "own">,
+  { own: b }: Pick<VcsDriver.VcsBranchChanges, "own">,
   renames: VcsDriver.VcsRenames = new Map(),
 ) =>
   a === null ||
@@ -165,7 +165,12 @@ export const make = (
   identity: NodeJS.ProcessEnv,
 ): Pick<
   VcsDriver.VcsCheckpointOps,
-  "checkConflicts" | "readBranchChanges" | "readRenames" | "checkBranchConflicts"
+  | "checkConflicts"
+  | "readBranchChanges"
+  | "readSharedCommit"
+  | "readChangesSince"
+  | "readRenames"
+  | "checkBranchConflicts"
 > => {
   // Untraced: every call runs inside its operation's span.
   const gitFor = (operation: string) =>
@@ -360,6 +365,37 @@ export const make = (
     orUnavailable,
   );
 
+  const readOwn = Effect.fnUntraced(function* (
+    git: ReturnType<typeof gitFor>,
+    { cwd, base, commit }: { readonly cwd: string; readonly base: string; readonly commit: string },
+  ) {
+    const listed = yield* git(cwd, [...LIST_CHANGES, "--no-renames", base, commit], READ_ENV).pipe(
+      Effect.map((result) => result.stdout.split("\0")),
+      Effect.catchTags({ VcsProcessOutputLimitError: () => Effect.succeed(null) }),
+    );
+    if (listed === null || listed.length > 2 * MAX_BRANCH_PATHS) return null;
+    const paths: Array<readonly [string, string]> = [];
+    for (let index = 0; index + 1 < listed.length; index += 2) {
+      paths.push([listed[index + 1]!, listed[index]!]);
+    }
+    return describeBranch(base, paths);
+  });
+
+  const readSharedCommit: VcsDriver.VcsCheckpointOps["readSharedCommit"] = Effect.fn(
+    "GitVcsDriver.checkpoints.readSharedCommit",
+  )(function* ({ cwd, heads }) {
+    const git = gitFor("GitVcsDriver.checkpoints.readSharedCommit");
+    // Exits 1 when they share no history.
+    const shared = yield* git(cwd, ["merge-base", ...heads], READ_ENV, /^/, 1);
+    return shared.stdout.trim() || (yield* Effect.fail(unavailable("no-common-ancestor")));
+  }, orUnavailable);
+
+  const readChangesSince: VcsDriver.VcsCheckpointOps["readChangesSince"] = Effect.fn(
+    "GitVcsDriver.checkpoints.readChangesSince",
+  )(function* (input) {
+    return { own: yield* readOwn(gitFor("GitVcsDriver.checkpoints.readChangesSince"), input) };
+  }, orUnavailable);
+
   const readBranchChanges: VcsDriver.VcsCheckpointOps["readBranchChanges"] = Effect.fn(
     "GitVcsDriver.checkpoints.readBranchChanges",
   )(function* ({ cwd, checkpointRef }) {
@@ -383,6 +419,7 @@ export const make = (
     const changes = (own: VcsDriver.VcsBranchChanges["own"]): VcsDriver.VcsBranchChanges => ({
       _tag: "BranchChanges",
       commit: CheckpointRef.make(commit),
+      head,
       own,
     });
     const defaultBranches = rows.flatMap(([ref, tip]) =>
@@ -393,16 +430,7 @@ export const make = (
     const mergeBase = yield* git(cwd, ["merge-base", head, ...defaultBranches], READ_ENV, /^/, 1);
     const base = mergeBase.stdout.trim();
     if (base === "") return changes(null);
-    const listed = yield* git(cwd, [...LIST_CHANGES, "--no-renames", base, commit], READ_ENV).pipe(
-      Effect.map((result) => result.stdout.split("\0")),
-      Effect.catchTags({ VcsProcessOutputLimitError: () => Effect.succeed(null) }),
-    );
-    if (listed === null || listed.length > 2 * MAX_BRANCH_PATHS) return changes(null);
-    const paths: Array<readonly [string, string]> = [];
-    for (let index = 0; index + 1 < listed.length; index += 2) {
-      paths.push([listed[index + 1]!, listed[index]!]);
-    }
-    return changes(describeBranch(base, paths));
+    return changes(yield* readOwn(git, { cwd, base, commit }));
   }, orUnavailable);
 
   const readChangesBetween = Effect.fnUntraced(function* (
@@ -476,5 +504,12 @@ export const make = (
       : ({ _tag: "Conflicts", paths } as const);
   }, orUnavailable);
 
-  return { checkConflicts, readBranchChanges, readRenames, checkBranchConflicts };
+  return {
+    checkConflicts,
+    readBranchChanges,
+    readSharedCommit,
+    readChangesSince,
+    readRenames,
+    checkBranchConflicts,
+  };
 };

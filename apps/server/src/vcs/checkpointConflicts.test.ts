@@ -303,6 +303,16 @@ it.layer(layerTest)("checkConflicts", (it) => {
           });
           assert(!("_tag" in renames));
           assert.isTrue(branchChangesMeet(one, other, renames));
+
+          // As without a default branch.
+          const base = yield* checkpoints.readSharedCommit({ cwd, heads: [one.head, other.head] });
+          assert(typeof base === "string");
+          const [sinceOne, sinceOther] = [
+            yield* checkpoints.readChangesSince({ cwd, base, commit: one.commit }),
+            yield* checkpoints.readChangesSince({ cwd, base, commit: other.commit }),
+          ];
+          assert(!("_tag" in sinceOne) && !("_tag" in sinceOther));
+          assert.isTrue(branchChangesMeet(sinceOne, sinceOther));
         }
       }),
   );
