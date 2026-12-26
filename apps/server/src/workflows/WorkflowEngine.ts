@@ -1,6 +1,7 @@
 // The workflow service on Effect's workflow engine. Loaded only when workflows are enabled: the
 // engine's modules are not worth their load time on a server that registers none.
 import * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
 import * as ClusterWorkflowEngine from "effect/cluster/ClusterWorkflowEngine";
 import * as EntityAddress from "effect/cluster/EntityAddress";
 import * as EntityId from "effect/cluster/EntityId";
@@ -70,7 +71,14 @@ import {
   subjectSet,
   threadReference,
 } from "./runReferences.ts";
-import { forStep, KeyValues, layerKeyValues, EngineLink, layerEngineLink } from "./stepServices.ts";
+import {
+  forStep,
+  KeyValues,
+  layerKeyValues,
+  EngineLink,
+  layerEngineLink,
+  outside,
+} from "./stepServices.ts";
 import { WorkflowAgents } from "./WorkflowAgents.ts";
 import { answerProblem, settleTurn, TurnEnd, TurnWatch } from "./workflowAgent.ts";
 import {
@@ -84,8 +92,6 @@ import {
   pullRequestReferenceOf,
   standingOf,
   plain,
-  plainForge,
-  unavailable,
   WorkflowForge,
 } from "./WorkflowForge.ts";
 import {
@@ -151,9 +157,8 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   const sql = yield* SqlClient.SqlClient;
   const keyValues = yield* KeyValues;
   const link = yield* EngineLink;
-  const forge = plainForge(
-    Option.getOrElse(yield* Effect.serviceOption(WorkflowForge), () => unavailable),
-  );
+  const reached = yield* outside;
+  const forge = Context.get(reached, WorkflowForge);
   const messages = yield* Effect.serviceOption(MessageStorage.MessageStorage);
   const sharding = yield* Effect.serviceOption(Sharding.Sharding);
   const settings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
@@ -1029,7 +1034,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
             }),
           ),
         ),
-        Effect.provideContext(forStep(store, keyValues, link, forge, row.run_id, END_STEP)),
+        Effect.provideContext(forStep(store, keyValues, link, reached, row.run_id, END_STEP)),
         // The sweep that runs it reads the engine's BigInts; the cleanup's own code must not.
         Effect.provideService(SqlClient.SafeIntegers, false),
         Effect.matchCauseEffect({

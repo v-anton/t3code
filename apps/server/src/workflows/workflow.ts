@@ -25,18 +25,13 @@ import {
   type InFlight,
   type InStep,
   KeyValues,
+  outside,
   Runs,
 } from "./stepServices.ts";
 import { type AnyTrigger, checkTriggers, type Trigger } from "./triggers.ts";
 import { type EventTrigger, isEventWatch, WorkflowEvent } from "./workflowEvent.ts";
 import type { WorkflowAgents } from "./WorkflowAgents.ts";
-import {
-  type SubjectInput,
-  subjectReference,
-  plainForge,
-  unavailable,
-  WorkflowForge,
-} from "./WorkflowForge.ts";
+import { type SubjectInput, subjectReference, WorkflowForge } from "./WorkflowForge.ts";
 import { subjectSet } from "./runReferences.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 import { withoutRoutineSpans } from "@t3tools/shared/observability";
@@ -1162,10 +1157,7 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
       const store = yield* WorkflowStore.WorkflowStore;
       const keyValues = yield* KeyValues;
       const link = yield* EngineLink;
-      // The body runs on the engine's fiber, which reads BigInts; its forge calls must not.
-      const forge = plainForge(
-        Option.getOrElse(yield* Effect.serviceOption(WorkflowForge), () => unavailable),
-      );
+      const reached = yield* outside;
       yield* Activity.make({
         name: "run/begin",
         execute: store.runStarted({
@@ -1235,7 +1227,7 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
                 }),
               ),
         ),
-        Effect.provideService(WorkflowForge, forge),
+        Effect.provideService(WorkflowForge, Context.get(reached, WorkflowForge)),
         Effect.provideService(
           RunContext,
           RunContext.of({
@@ -1243,7 +1235,7 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
             workflow: definition.name,
             store,
             names: new Set(),
-            forStep: (name) => forStep(store, keyValues, link, forge, runId, name),
+            forStep: (name) => forStep(store, keyValues, link, reached, runId, name),
             inFlight: link.inFlight,
             watchTurn: Effect.fn("RunContext.watchTurn")(function* (wait: string) {
               if (link.current !== undefined) yield* link.current.watchTurn(runId, wait);

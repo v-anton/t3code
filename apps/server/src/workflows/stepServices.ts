@@ -14,8 +14,15 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { checkOptions } from "./options.ts";
 import { type StepReferences, stepReferences } from "./runReferences.ts";
 import type { WorkflowDefinition } from "./workflow.ts";
-import { type SubjectInput, subjectReference, WorkflowForge } from "./WorkflowForge.ts";
+import {
+  plainForge,
+  type SubjectInput,
+  subjectReference,
+  unavailable as forgeUnavailable,
+  WorkflowForge,
+} from "./WorkflowForge.ts";
 import type { WorkflowError, WorkflowInputError } from "./Workflows.ts";
+import { unavailable as threadsUnavailable, WorkflowThreads } from "./WorkflowThreads.ts";
 import {
   prefixUpperBound,
   type ReferenceInput,
@@ -137,7 +144,35 @@ export class Runs extends Context.Service<
   }
 >()("t3/workflows/stepServices/Runs") {}
 
-export type InStep = KeyValues | Signals | Runs | WorkflowForge | StepReferences;
+/** How the calls of the running step are known, so that its code run again makes the same ones. */
+export class StepCalls extends Context.Service<
+  StepCalls,
+  {
+    /** The key of the step's next call of this kind: the run, the step, the kind and a number. */
+    readonly next: (kind: string) => string;
+    /** Keeps that the run is behind this message or thread. For before either is there. */
+    readonly behind: (id: string) => Effect.Effect<void>;
+  }
+>()("t3/workflows/stepServices/StepCalls") {}
+
+/** What steps reach outside the engine, which an engine without it says when it is called. */
+export type Outside = WorkflowForge | WorkflowThreads;
+export const outside = Effect.gen(function* () {
+  const forge = yield* Effect.serviceOption(WorkflowForge);
+  const threads = yield* Effect.serviceOption(WorkflowThreads);
+  return Context.make(
+    WorkflowForge,
+    // The engine and the bodies call it too, from fibers that read BigInts.
+    plainForge(Option.getOrElse(forge, () => forgeUnavailable)),
+  ).pipe(
+    Context.add(
+      WorkflowThreads,
+      Option.getOrElse(threads, () => threadsUnavailable),
+    ),
+  );
+});
+
+export type InStep = KeyValues | Signals | Runs | StepReferences | StepCalls | Outside;
 
 /**
  * What a step needs of the engine, which exists only once the engine does, while the workflows
@@ -228,22 +263,27 @@ const engineOf = (link: EngineLink["Service"]) =>
     : Effect.succeed(link.current);
 
 /**
- * The services for the step `name` of `runId`. Each signal it sends is the two, where it goes,
- * and how many it sent there before, so a retry that sends the same again is not new. What it
- * touches through the forge is kept against it.
+ * The services for the step `name` of `runId`. Each signal it sends and each change it makes to a
+ * thread is the two, where it goes, and how many went there before, so a retry that makes the same
+ * again is not new. What it touches is kept against it.
  */
 export const forStep = (
   store: WorkflowStore["Service"],
   keyValues: KeyValues["Service"],
   link: EngineLink["Service"],
-  forge: WorkflowForge["Service"],
+  reached: Context.Context<Outside>,
   runId: string,
   name: string,
 ): Context.Context<InStep> => {
-  const owner = `${runId}/${name}`;
-  const sent = new Map<string, number>();
+  const made = new Map<string, number>();
+  const next = (kind: string) => {
+    const before = made.get(kind) ?? 0;
+    made.set(kind, before + 1);
+    return `${runId}/${name}/${kind}/${before}`;
+  };
   return Context.make(KeyValues, keyValues).pipe(
-    Context.add(WorkflowForge, forge),
+    Context.merge(reached),
+    Context.add(StepCalls, { next, behind: (id) => store.messageSending(runId, id) }),
     Context.merge(stepReferences(store, runId, name)),
     Context.add(
       Signals,
@@ -257,10 +297,9 @@ export const forStep = (
           )
             .map(encodeURIComponent)
             .join("/");
-          const before = sent.get(to) ?? 0;
-          sent.set(to, before + 1);
+          const id = next(`signal/${to}`);
           return yield* send(address, value, {
-            id: options?.id ?? `${owner}/signal/${to}/${before}`,
+            id: options?.id ?? id,
             ...(options?.ttl === undefined ? {} : { ttl: options.ttl }),
             cause: yield* store.causedBy(runId),
           });

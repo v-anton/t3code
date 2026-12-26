@@ -128,6 +128,19 @@ interface InputRow {
 const SENDERS = 32;
 
 /**
+ * The workflows behind the thread of the turn `runId`, kept as `messageCaused` keeps a message's.
+ * Only a turn that nobody's message asked for goes back to whoever made its thread.
+ */
+const causeOfThread = Effect.fnUntraced(function* (sql: SqlClient.SqlClient, runId: string) {
+  const [made] = yield* sql<{ readonly cause_json: string }>`
+    SELECT made.cause_json FROM orchestration_v2_projection_runs AS r
+    JOIN workflow_messages AS made ON made.message_id = r.thread_id
+    WHERE r.run_id = ${runId}
+  `;
+  return causeOf(made?.cause_json);
+});
+
+/**
  * The workflows behind the turn `runId` as of `at`, or null for a turn that goes back to a person,
  * a schedule or a client outside T3 Code. The turn's latest input decides, so a person who writes
  * in a thread a workflow started makes the turn theirs.
@@ -175,7 +188,7 @@ export const causeOfTurn = Effect.fn("workflowCause.causeOfTurn")(function* (
         ))
       ORDER BY r.ordinal DESC, m.created_at DESC, m.rowid DESC LIMIT 1
     `;
-    if (input === undefined) return null;
+    if (input === undefined) return yield* causeOfThread(sql, turn);
     if (input.sent !== null) return causeOf(input.sent);
     if (input.sender === null) return null;
     const sender = yield* turnOf(sql, input.sender, input.created_at);

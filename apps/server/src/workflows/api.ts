@@ -10,8 +10,10 @@ export * as Schema from "effect/Schema";
 export { daily, every, Tick, webhook, WebhookRequest } from "./triggers.ts";
 export { Event, on } from "./workflowEvent.ts";
 export { issues, pullRequests } from "./forgeApi.ts";
+export { checkpoints, threads } from "./threadsApi.ts";
 export { cancel, runs, signal, signalAll, start, store, withdraw } from "./stepServices.ts";
 export { Issue, IssueDetail, PullRequest, PullRequestStanding } from "./WorkflowForge.ts";
+export { CheckpointDiff, ThreadSent } from "./WorkflowThreads.ts";
 export {
   invoke,
   skip,

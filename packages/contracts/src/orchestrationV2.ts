@@ -3773,7 +3773,7 @@ export const OrchestrationV2Command = Schema.Union([
     type: Schema.Literal("thread.unsnooze"),
     commandId: CommandId,
     threadId: ThreadId,
-    reason: Schema.Literal("user"),
+    reason: Schema.Literals(["user", "workflow"]),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.auto-settle.set"),
