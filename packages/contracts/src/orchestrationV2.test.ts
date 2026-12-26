@@ -645,7 +645,8 @@ describe("latestProviderTurnForAttempt", () => {
 describe("repositoryRewindCheckpoint", () => {
   const run = RunId.make("run");
   // Runs 2 and 6 changed the repository; a rewind to run 3 already discarded what run 5 recorded.
-  // Run 11's snapshot failed, run 12 left the repository alone, run 13 changed it.
+  // Run 11's snapshot failed, run 12 left the repository alone, run 13 changed it. Runs 15 and 16
+  // only switched its branch, run 18 changed it and run 19 switched it again.
   const checkpoints = [
     { ordinalWithinScope: 1, runId: null, status: "ready" },
     { ordinalWithinScope: 2, runId: run, status: "ready" },
@@ -659,6 +660,11 @@ describe("repositoryRewindCheckpoint", () => {
     { ordinalWithinScope: 11, runId: run, status: "error" },
     { ordinalWithinScope: 12, runId: null, status: "ready" },
     { ordinalWithinScope: 13, runId: run, status: "ready" },
+    { ordinalWithinScope: 15, runId: null, status: "ready" },
+    { ordinalWithinScope: 16, runId: null, status: "ready" },
+    { ordinalWithinScope: 17, runId: null, status: "ready" },
+    { ordinalWithinScope: 18, runId: run, status: "ready" },
+    { ordinalWithinScope: 19, runId: null, status: "ready" },
   ] as const;
 
   it.each([
@@ -672,7 +678,8 @@ describe("repositoryRewindCheckpoint", () => {
       restores: 12,
       why: "the baseline before the next change, its own snapshot failed",
     },
-    { target: 14, restores: null, why: "nothing: no later run changed the repository" },
+    { target: 14, restores: 17, why: "the baseline before the next change, past branch switches" },
+    { target: 19, restores: null, why: "nothing: no later run changed the repository" },
   ])("a rewind to run $target restores $why", ({ target, restores }) => {
     expect(repositoryRewindCheckpoint(checkpoints, target)?.ordinalWithinScope ?? null).toBe(
       restores,

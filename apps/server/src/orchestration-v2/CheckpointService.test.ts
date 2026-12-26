@@ -405,6 +405,7 @@ it.effect(
               capturedAt: scope.createdAt,
               baselineCapturedAt: scope.createdAt,
               baselineRecorded: false,
+              recorded: false,
             }),
           );
 
@@ -509,6 +510,7 @@ it.effect("copies the baseline of a repository whose uncommitted work a turn lef
           capturedAt: repository.createdAt,
           baselineCapturedAt: repository.createdAt,
           baselineRecorded: true,
+          recorded: true,
           excludePaths: ["nested"],
         });
 

@@ -253,6 +253,9 @@ export interface CheckpointServiceV2Shape {
     readonly capturedAt: DateTime.Utc;
     readonly baselineCapturedAt: DateTime.Utc;
     readonly baselineRecorded: boolean;
+    /** Its last record must not stay behind when a pull or merge lists no file: the result is then
+     * only the baseline of the next run. */
+    readonly recorded: boolean;
     readonly excludePaths?: ReadonlyArray<string>;
   }) => Effect.Effect<
     Option.Option<{
@@ -1328,11 +1331,17 @@ export const layer: Layer.Layer<
       }
       yield* noteRepositoryState(id, settled);
       // A pull or a commit of what was already there moves the snapshot and lists no file.
-      return !summaryFailed &&
+      const listsNothing =
+        !summaryFailed &&
         checkpoint.files.length === 0 &&
-        (baseline === null || baseline.status === "ready")
-        ? Option.none()
-        : Option.some({ baseline, checkpoint });
+        (baseline === null || baseline.status === "ready");
+      if (!listsNothing) return Option.some({ baseline, checkpoint });
+      return input.recorded
+        ? Option.some({
+            baseline: null,
+            checkpoint: { ...checkpoint, runId: null, parentCheckpointId: null },
+          })
+        : Option.none();
     });
 
     const discardRepositorySnapshots: CheckpointServiceV2Shape["discardRepositorySnapshots"] =
