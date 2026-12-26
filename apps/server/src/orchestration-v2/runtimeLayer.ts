@@ -36,6 +36,7 @@ import * as ThreadViewers from "./ThreadViewers.ts";
 import * as EventStore from "./EventStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
+import * as MergeBackChanges from "./MergeBackChanges.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
@@ -148,6 +149,10 @@ const layerContextHandoffServiceProvided = ContextHandoffService.layer.pipe(
   Layer.provide(IdAllocator.layer),
 );
 
+const layerMergeBackChangesProvided = MergeBackChanges.layer.pipe(
+  Layer.provide(Layer.merge(IdAllocator.layer, ProjectionStore.layer)),
+);
+
 // The server provides this same layer to PullRequestWatchReactor; memoized, they share one map.
 const layerProviderSessionManagerProvided = ProviderSessionManager.layer.pipe(
   Layer.provide(
@@ -190,6 +195,7 @@ const layerProviderTurnStartServiceProvided = ProviderTurnStartService.layer.pip
       DelegateLaunches.layer,
       BackgroundCompactionService.layer,
       layerContextHandoffServiceProvided,
+      layerMergeBackChangesProvided,
       layerEventSink,
       IdAllocator.layer,
       ProjectStore.layer,
@@ -245,6 +251,7 @@ const layerOrchestratorProvided = Orchestrator.layer.pipe(
       layerEventSink,
       layerCommandReceiptStoreProvided,
       layerContextHandoffServiceProvided,
+      layerMergeBackChangesProvided,
       IdAllocator.layer,
       ProjectStore.layer,
       TaskFolderStore.layer,

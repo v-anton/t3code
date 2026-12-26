@@ -50,3 +50,14 @@ export function isGitImport(
     (file.previousPath === undefined || !authoredPaths.has(file.previousPath))
   );
 }
+
+/** The leading files whose JSON fits, and the bytes it takes. */
+export function fitFileList(files: ReadonlyArray<TurnDiffFileSummary>, maxBytes: number) {
+  let bytes = 0;
+  for (const [index, file] of files.entries()) {
+    const fileBytes = Buffer.byteLength(JSON.stringify(file)) + 1;
+    if (bytes + fileBytes > maxBytes) return { files: files.slice(0, index), bytes };
+    bytes += fileBytes;
+  }
+  return { files, bytes };
+}

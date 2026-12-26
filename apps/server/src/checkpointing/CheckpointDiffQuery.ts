@@ -38,7 +38,12 @@ import {
 } from "./Errors.ts";
 import * as CheckpointStore from "./CheckpointStore.ts";
 import { collapseBinaryFormatPatches } from "../vcs/binaryFormatDiff.ts";
-import { isGitImport, parseTurnDiffFilesFromNumstat, type TurnDiffFileSummary } from "./Diffs.ts";
+import {
+  fitFileList,
+  isGitImport,
+  parseTurnDiffFilesFromNumstat,
+  type TurnDiffFileSummary,
+} from "./Diffs.ts";
 
 // Windows limits a command line to 32,767 characters. Leave room for the rest of git's arguments.
 const MAX_PATHSPEC_CHARS = 24_000;
@@ -194,17 +199,6 @@ function pathMatcher(paths: ReadonlyArray<string>) {
     wanted.length === 0 || matches(file.path) || matches(file.previousPath);
 }
 
-/** The leading files whose JSON fits, and the bytes it takes. */
-function fitFileList(files: ReadonlyArray<TurnDiffFileSummary>, maxBytes: number) {
-  let bytes = 0;
-  for (const [index, file] of files.entries()) {
-    const fileBytes = Buffer.byteLength(JSON.stringify(file)) + 1;
-    if (bytes + fileBytes > maxBytes) return { files: files.slice(0, index), bytes };
-    bytes += fileBytes;
-  }
-  return { files, bytes };
-}
-
 function buildTurnDiffResult(
   input: {
     readonly threadId: ThreadId;
@@ -280,17 +274,6 @@ export const make = Effect.gen(function* () {
           );
     const retainedFiles = files.filter((file) => !isGitImport(file, authoredPaths));
     return retainedFiles.length === files.length ? null : retainedFiles;
-  });
-
-  // Unlike `retainedFilePaths`, fails when Git cannot tell the thread's changes from a pull's.
-  const authoredFiles = Effect.fn("CheckpointDiffQuery.authoredFiles")(function* (
-    comparison: Comparison,
-  ) {
-    const authoredPaths = yield* checkpointStore.listAuthoredPaths(comparison);
-    const numstat = yield* checkpointStore.diffCheckpoints({ ...comparison, format: "numstat" });
-    return parseTurnDiffFilesFromNumstat(numstat).filter(
-      (file) => !isGitImport(file, authoredPaths),
-    );
   });
 
   // The patch of `files`, or of every change. Cut off, it runs past `maxBytes` by up to a character.
@@ -775,7 +758,10 @@ export const make = Effect.gen(function* () {
     const threadFolder = {
       relativePath: "",
       comparison,
-      changed: comparison === undefined ? [] : yield* authoredFiles(comparison),
+      changed:
+        comparison === undefined
+          ? []
+          : yield* CheckpointStore.readAuthoredFiles(checkpointStore, comparison),
       unreadTurns: comparison === undefined ? coveredTurns : [],
     };
     const tracked =
@@ -797,7 +783,7 @@ export const make = Effect.gen(function* () {
                 unreadTurns: repository.uncoveredTurns,
               };
               if (repository.comparison === undefined) return Effect.succeed(section);
-              return authoredFiles(repository.comparison).pipe(
+              return CheckpointStore.readAuthoredFiles(checkpointStore, repository.comparison).pipe(
                 Effect.map((changed) => ({ ...section, changed })),
                 Effect.catch((cause) =>
                   Effect.logWarning("checkpoint repository diff unavailable", {

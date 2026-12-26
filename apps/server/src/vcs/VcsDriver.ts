@@ -102,6 +102,8 @@ export interface VcsDiffCheckpointsInput {
   readonly excludePaths?: ReadonlyArray<string>;
   /** The refs' range as their capture returned it; the refs are then not read. */
   readonly range?: VcsCheckpointRange;
+  /** Compares from `fromCheckpointRef` itself, not from where a turn began after a branch switch. */
+  readonly startsAtFrom?: boolean;
 }
 
 export interface VcsListAuthoredPathsInput {
@@ -110,6 +112,8 @@ export interface VcsListAuthoredPathsInput {
   readonly toCheckpointRef: CheckpointRef;
   /** The refs' range as their capture returned it; the refs are then not read. */
   readonly range?: VcsCheckpointRange;
+  /** Compares from `fromCheckpointRef` itself, not from where a turn began after a branch switch. */
+  readonly startsAtFrom?: boolean;
 }
 
 export interface VcsDeleteCheckpointRefsInput {
@@ -193,7 +197,7 @@ export interface VcsCheckpointOps {
    * nothing, when the source is absent or the folder holds populated submodules (their own refs).
    */
   readonly copyCheckpointRef: (
-    input: Omit<VcsListAuthoredPathsInput, "range"> & {
+    input: Omit<VcsListAuthoredPathsInput, "range" | "startsAtFrom"> & {
       /** The caller knows the commit holds no submodules, so the folder's own do not matter. */
       readonly ignoreSubmodules?: boolean;
     },
@@ -216,7 +220,7 @@ export interface VcsCheckpointOps {
    * without a capture.
    */
   readonly copyCheckpointRefIfUnchanged: (
-    input: Omit<VcsListAuthoredPathsInput, "range"> & {
+    input: Omit<VcsListAuthoredPathsInput, "range" | "startsAtFrom"> & {
       /** Folders below `cwd` left out, as in a capture. */
       readonly excludePaths?: ReadonlyArray<string>;
     },

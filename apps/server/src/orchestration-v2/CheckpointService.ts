@@ -316,6 +316,25 @@ export const forkPointCheckpointRef = Effect.fn("forkPointCheckpointRef")(
   (scopeId: CheckpointScopeId) => scopeRef(scopeId, `ordinal/${FORK_POINT_REF_NAME}`),
 );
 
+/** A merge-back's two ends, named by the target so its patch outlives the fork. */
+export const MERGE_BACK_REF_NAME = /^merge-back-[0-9a-f]+-(?:from|to)$/;
+
+export const mergeBackCheckpointRefs = Effect.fn("mergeBackCheckpointRefs")(function* (
+  scopeId: CheckpointScopeId,
+  /** What makes this merge-back's refs its own; a retry passes the same. */
+  identity: string,
+) {
+  const crypto = yield* Digest.Digest;
+  const digest = yield* crypto
+    .digest(Digest.sha256, new TextEncoder().encode(identity))
+    .pipe(Effect.orDie);
+  const name = `ordinal/merge-back-${Hex.encode(digest).slice(0, 16)}`;
+  return {
+    fromRef: yield* scopeRef(scopeId, `${name}-from`),
+    toRef: yield* scopeRef(scopeId, `${name}-to`),
+  };
+});
+
 function checkpointIdForScopeOrdinal(
   idAllocator: IdAllocator.IdAllocatorV2["Service"],
   input: {

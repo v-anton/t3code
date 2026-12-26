@@ -1353,8 +1353,9 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
 
   // A checkpoint taken after a branch switch has a second parent: the checkpoint before it with
   // the switch applied, which is where that turn started. Other ranges start at `from` itself.
-  const resolveTurnStart = (input: VcsDriver.VcsListAuthoredPathsInput) =>
-    execute({
+  const resolveTurnStart = (input: VcsDriver.VcsListAuthoredPathsInput) => {
+    if (input.startsAtFrom === true) return Effect.succeed<string>(input.fromCheckpointRef);
+    return execute({
       operation: "GitVcsDriver.checkpoints.resolveTurnStart",
       cwd: input.cwd,
       args: [
@@ -1376,6 +1377,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           : input.fromCheckpointRef;
       }),
     );
+  };
 
   // Nested checkouts have their own checkpoints; unexcluded, the outer one records them as gitlinks.
   const excludedPathspecs = (excludePaths: ReadonlyArray<string> | undefined) =>
