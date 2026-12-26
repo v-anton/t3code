@@ -2,7 +2,6 @@ import type * as DateTime from "effect/DateTime";
 import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
 import { msg } from "gt-react";
-import { supportsCapabilityProfiles } from "@t3tools/client-runtime/capability-profile-choices";
 import { delegatedChildIsWorking } from "@t3tools/client-runtime/state/models";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import type {
@@ -609,10 +608,8 @@ export function readEnvironmentSupportsAutoSettleOptOut(environmentId: Environme
   );
 }
 
-export function readEnvironmentSupportsCapabilityProfiles(environmentId: EnvironmentId): boolean {
-  return supportsCapabilityProfiles(
-    appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId),
-  );
+export function readEnvironmentServerConfig(environmentId: EnvironmentId) {
+  return appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId);
 }
 
 const environmentSupportsReviewFileGroupsAtomFamily = Atom.family((environmentId: EnvironmentId) =>
