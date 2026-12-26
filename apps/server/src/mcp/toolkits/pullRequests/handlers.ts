@@ -600,7 +600,6 @@ const make = Effect.gen(function* () {
     });
   });
 
-  /** Where `pull_request_create` opens from, and whether its push may run hooks without asking. */
   const pullRequestSource = Effect.gen(function* () {
     const thread = yield* requireThread(PullRequestForgeError, undefined, false).pipe(
       Effect.mapError(projectUnreadable),

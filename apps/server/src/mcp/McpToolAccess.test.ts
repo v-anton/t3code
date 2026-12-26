@@ -18,11 +18,12 @@ import type { CapabilityProfile } from "@t3tools/contracts/capabilityProfile";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import {
+  type CapabilityCeiling,
   type CapabilityLimit,
   capabilityCeilingWithin,
   type ClassifiedTool,
   decideCapability,
-  limitsPaths,
+  pathLimit,
   t3ToolsOffBy,
   mergeCapabilityProfiles,
   type ToolEffect,
@@ -404,7 +405,6 @@ const call = (
     Effect.provideService(McpSchema.McpServerClient, mcpClient),
   );
 
-/** What a dry run of the same call says: the code of the refusal, or that T3 lets it through. */
 const dryRun = (
   tool: string,
   scope: McpInvocationContext.McpInvocationScope,
@@ -454,6 +454,11 @@ const atCeilingClient: McpInvocationContext.McpInvocationScope = {
   },
 };
 const previewOnly = { ...fullAccess, capabilities: new Set(["preview"] as const) };
+const keptTo = (worktreePath: string | null): McpInvocationContext.McpInvocationScope => {
+  const ceiling: CapabilityCeiling = [{ source: "thread", profile: { paths: "workspace" } }];
+  const workspace = { threadId: fullAccessThreadId, projectId, worktreePath };
+  return { ...fullAccess, profiled: { ceiling, ceilingOf: () => ceiling, workspace } };
+};
 
 it.layer(probeServer())("local tool access", (it) => {
   it.effect.each([
@@ -510,6 +515,13 @@ it.layer(probeServer())("local tool access", (it) => {
       "runtime_mode_escalation_denied",
     ],
     ["writes_threads", supervised, { threadId: "thread:missing" }, "ran"],
+    ["writes_threads", keptTo(null), { threadId: supervisedThreadId }, "ran"],
+    [
+      "writes_threads",
+      keptTo("/another/worktree"),
+      { threadId: supervisedThreadId },
+      "capability_denied",
+    ],
 
     ["starts_threads", supervised, {}, "approval-required/default"],
     [
@@ -800,7 +812,7 @@ it("a thread counts as inside a profile only when it can do nothing the profile 
   const reachOf = (ceiling: ReadonlyArray<CapabilityLimit>) =>
     new Set([
       ...calls.flatMap((call, index) => (decideCapability(ceiling, call).allowed ? [index] : [])),
-      ...(limitsPaths(ceiling) === undefined ? ["any path"] : []),
+      ...(pathLimit(ceiling) === undefined ? ["any path"] : []),
       ...(t3ToolsOffBy(ceiling) === undefined ? ["T3 server"] : []),
     ]);
   const limits = profiles.flatMap((profile) =>

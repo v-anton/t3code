@@ -59,7 +59,6 @@ type Service = WorkflowAgents["Service"];
 export const make = Effect.gen(function* () {
   const peers = yield* PeerMcpClient.PeerMcpClient;
   const links = yield* PeerLinks.PeerLinks;
-  // The organization's profile holds every agent a run here starts, so it goes along.
   const organization = (yield* ServerSettings.ServerSettingsService).managedPolicy?.limits
     ?.capabilityProfile;
   const ceiling: CapabilityCeiling =

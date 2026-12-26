@@ -91,9 +91,9 @@ A limit can also name tools or groups of tools, and it can keep T3 Code's tools 
 
 - `preset` is `off`, `reviewer`, `implementer` or `deployer`. With `off`, the other keys have no effect. Without a preset, `allow` lists the only tools the agent gets.
 - `allow` and `deny` take tool names, or these groups: `attachments`, `browser`, `devices`, `environment`, `feedback`, `html`, `issues`, `messages`, `orchestration`, `pull-requests`, `theme`, `widgets` and `worktrees`. `deny` wins over `allow`.
-- `"paths": "workspace"` stops T3 Code's HTML tools from opening files outside the thread's worktree or project folder, and stops file uploads in the browser. It does not limit the files an agent reads in other ways.
+- `"paths": "workspace"` keeps T3 Code's tools to the thread's worktree or project folder. Its HTML tools open no file outside it, and the browser uploads no files. The agent can start threads there or in a new worktree of the project. It can steer those and the other threads in its folder, but nothing in another project or on a linked machine. The rule does not limit the files an agent reads in other ways.
 
-The menus show such a limit as **Custom**. If T3 Code cannot read a limit in `settings.json`, it refuses that provider's agents every T3 tool until you fix it.
+The menus show such a limit as **Custom**. If T3 Code cannot read a limit in `settings.json`, for example because a key is misspelt, it refuses that provider's agents every T3 tool until you fix it.
 
 To find out what a limit allows, ask the agent to check a call with `t3_tool_check`. It says what T3 Code would decide and which limit decides it, without making the call.
 

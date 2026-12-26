@@ -224,11 +224,9 @@ export type HtmlRenderPrepareError =
 
 export type HtmlRenderSource = { readonly html: string } | { readonly path: string };
 
-/** Which of this machine's files a page may be made from. */
 export interface HtmlRenderFiles {
   /** Whether the caller may have local image files read for it. */
   readonly localImages: boolean;
-  /** The folder the page and its images must really be in, whatever links name them. Unset is any. */
   readonly within?: string | undefined;
 }
 
@@ -255,7 +253,6 @@ export class HtmlRender extends Context.Service<
       localImages: boolean,
       within?: string,
     ) => Effect.Effect<string, HtmlRenderPrepareError>;
-    /** Whether the page and its images may be read, and the page file's real path. Renders nothing. */
     readonly inspect: (
       input: HtmlRenderSource & HtmlRenderFiles,
     ) => Effect.Effect<
@@ -469,10 +466,7 @@ const afterDoctype = (text: string, from: number) => {
   return -1;
 };
 
-/**
- * The real path of the first of `candidates` that is a file really inside `folder`, links followed.
- * One with a second hard link is not: that could be a file outside, under a name inside.
- */
+/** A file with a second hard link is refused: it could be one outside `folder`, under a name inside. */
 const realPathWithin = Effect.fn("HtmlRender.realPathWithin")(function* (
   candidates: ReadonlyArray<string>,
   folder: string,
@@ -512,7 +506,6 @@ const readOpenFile = (path: string, file: OpenMediaFile, maxBytes: number) =>
     catch: (cause) => new HtmlRenderFileError({ path, cause }),
   });
 
-/** The local images a page names, each with the file to read for it, when the caller may read them. */
 const allowedLocalImages = Effect.fn("HtmlRender.allowedLocalImages")(function* (
   html: string,
   { localImages, within }: HtmlRenderFiles,
@@ -752,7 +745,6 @@ const make = Effect.gen(function* () {
     ),
   );
 
-  /** The real path of the page file a call may open. */
   const pageFile = Effect.fn("HtmlRender.pageFile")(function* (
     filePath: string,
     within: string | undefined,

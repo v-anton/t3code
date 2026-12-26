@@ -134,7 +134,6 @@ export interface ThreadLaunchInput {
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
   readonly toolOverrides?: ThreadToolOverrides;
-  /** Added to whatever limits the agent that launches it. */
   readonly capabilityProfiles?: CapabilityProfiles;
   /** The group a new thread starts in. */
   readonly group?: ThreadGroup;

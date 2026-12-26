@@ -227,7 +227,6 @@ function ProviderHeader(props: {
 
 function OptionMenu(props: {
   readonly label: string;
-  /** Shown above the open menu's choices. */
   readonly help?: string;
   readonly value: string | undefined;
   readonly choices: ReadonlyArray<{
@@ -304,7 +303,6 @@ function SwitchRow(props: {
   );
 }
 
-/** The limit on a thread's T3 tools. It applies at once, unlike the draft's own settings. */
 type ThreadT3ToolsSetting = {
   readonly options: ReadonlyArray<CapabilityProfileOption>;
   readonly disabled: boolean;
@@ -1391,7 +1389,6 @@ export function ExistingThreadSettingsRouteScreen({
       errorDisplayMessage(squashAtomCommandFailure(result), m) ?? gt`Try again.`,
     );
   };
-  // A thread the server does not have yet cannot take the command.
   const t3ToolsOptions =
     selectedThreadCreation === null
       ? threadCapabilityProfileOptions(

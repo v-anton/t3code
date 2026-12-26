@@ -13,10 +13,12 @@ import * as Schema from "effect/Schema";
 import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpRouter from "effect/http/HttpRouter";
+import * as McpServer from "effect/ai/McpServer";
 
 import * as ToolServices from "../../testkit/ToolServices.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
@@ -52,10 +54,6 @@ const sampleOf = (schema: JsonSchema, full: boolean, name: string, root: JsonSch
   }
 };
 
-/**
- * Calls a tool's own schema describes: with only what it requires, with everything, and with each
- * value of an enumerated argument such as `action`, on the calling thread and on another.
- */
 const samplesOf = (schema: JsonSchema, callerThreadId: ThreadId): ReadonlyArray<Arguments> => {
   const properties = Object.entries((schema.properties ?? {}) as Record<string, JsonSchema>);
   const minimal = sampleOf(schema, false, "", schema) as Arguments;
@@ -66,8 +64,7 @@ const samplesOf = (schema: JsonSchema, callerThreadId: ThreadId): ReadonlyArray<
     ...properties.flatMap(([name, { enum: values }]) =>
       Array.isArray(values)
         ? values.flatMap((value) => [minimal, full].map((base) => ({ ...base, [name]: value })))
-        : // Arguments that rule each other out, such as `url` and `target`, decode only alone.
-          [{ ...minimal, [name]: full[name] }],
+        : [{ ...minimal, [name]: full[name] }],
     ),
   ];
   return [
@@ -80,7 +77,6 @@ const samplesOf = (schema: JsonSchema, callerThreadId: ThreadId): ReadonlyArray<
 
 const instanceId = ProviderInstanceId.make("codex");
 
-/** `some` tools let some calls through. Agreement alone would also hold if nothing were refused. */
 const PROFILES = {
   reviewer: {
     profiles: [{ preset: "reviewer" }],
@@ -96,15 +92,15 @@ const PROFILES = {
   },
   "deployer kept to its workspace": {
     profiles: [{ preset: "deployer", paths: "workspace" }],
-    all: ["pull_request_create", "create_issue"],
-    some: ["preview_act"],
+    all: ["create_issue"],
+    some: ["preview_act", "pull_request_create"],
     none: ["schedule_task", "t3_project_create", "t3_environment_preferences_update"],
   },
   "a tool and a toolkit": {
-    profiles: [{ allow: ["t3_queue", "issues"], deny: ["set_issue_state"] }],
+    profiles: [{ allow: ["t3_queue", "issues", "schedule_task"], deny: ["set_issue_state"] }],
     all: ["t3_queue", "create_issue", "t3_submit_output"],
     some: [],
-    none: ["set_issue_state", "t3_thread_read", "pull_request_read"],
+    none: ["set_issue_state", "t3_thread_read", "pull_request_read", "schedule_task"],
   },
 } as const satisfies Record<
   string,
@@ -116,10 +112,6 @@ const PROFILES = {
   }
 >;
 
-/**
- * Tools a reviewer may call although they do not tell clients they are read-only. The hint only
- * advises a client whether to ask, so the declaration decides. The other way round has no entries.
- */
 const ALLOWED_TO_REVIEWER_BUT_NOT_READ_ONLY = {
   preview_snapshot: "save=true writes a PNG to T3's own folder; the page is only read",
   task_status: "marks the caller's own task result as delivered",
@@ -128,6 +120,14 @@ const ALLOWED_TO_REVIEWER_BUT_NOT_READ_ONLY = {
   t3_thread_handoff: "asks the user to move the calling thread, which keeps its profile",
   t3_attachment_prepare_upload: "holds a file for the caller's own next message",
   t3_attachment_discard: "drops a file the caller prepared",
+};
+
+const SERVED_BUT_NOT_LISTED_TO_A_THREAD = {
+  t3_thread_force_stop: "for outside clients",
+  t3_workflow: "for outside clients",
+  t3_thread_import: "for linked environments",
+  tool_search: "for a session with a deferred list, which each check below also opens",
+  tool_call: "as tool_search",
 };
 
 const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
@@ -146,13 +146,32 @@ interface Reply {
   readonly error?: { readonly code: number; readonly message: string };
 }
 
-// Calls the profile lets through end at this, before their handlers: the matrix is about the gate.
 const layerUnreachableThreads = Layer.effect(
   ThreadManagement.ThreadManagementService,
   Effect.map(ThreadManagement.ThreadManagementService, (real) =>
     ThreadManagement.ThreadManagementService.of({
       ...real,
       getThreadShell: () => Effect.die("handlers are out of reach here"),
+    }),
+  ),
+);
+
+const layerLiveThreads = Layer.effect(
+  ThreadManagement.ThreadManagementService,
+  Effect.map(ThreadManagement.ThreadManagementService, (real) =>
+    ThreadManagement.ThreadManagementService.of({
+      ...real,
+      getThreadShell: (threadId) => Effect.succeed(McpToolAccessTestkit.liveThreadShell(threadId)),
+    }),
+  ),
+);
+
+const layerEveryProjectOnForge = Layer.effect(
+  PullRequestService.PullRequestService,
+  Effect.map(PullRequestService.PullRequestService, (real) =>
+    PullRequestService.PullRequestService.of({
+      ...real,
+      servesProject: () => Effect.succeed(true),
     }),
   ),
 );
@@ -182,7 +201,11 @@ const openSession = Effect.fnUntraced(function* (
 ) {
   const registry = Context.get(services, McpSessionRegistry.McpSessionRegistry);
   const httpClient = yield* HttpClient.HttpClient;
-  const { config } = yield* registry.issue({ threadId, providerInstanceId });
+  const { config } = yield* registry.issue({
+    threadId,
+    providerInstanceId,
+    capabilities: new Set(["preview", "device", "background-wait"]),
+  });
   const headers: Record<string, string> = {
     accept: "application/json, text/event-stream",
     authorization: config.t3.authorizationHeader,
@@ -228,22 +251,36 @@ const textOf = ({ result, error }: Reply) =>
 const INVALID_PARAMS = -32602;
 const refusedByProfile = (reply: Reply) => textOf(reply).includes("T3 tool profile");
 
-/** Every T3 tool on a real `/mcp`, with handlers out of reach. Returns the services behind it. */
 const serveTools = Effect.fnUntraced(function* (
   settingsUnreadable: Effect.Effect<boolean, ServerSettingsError> = Effect.succeed(false),
+  layerThreads: typeof layerUnreachableThreads = layerUnreachableThreads,
 ) {
   const services = yield* Layer.build(
     McpSessionRegistry.layer.pipe(Layer.provideMerge(ToolServices.layerToolServices)),
   );
   const settings = Context.get(services, ServerSettings.ServerSettingsService);
+  yield* settings.updateSettings({
+    workflowsEnabled: true,
+    threadGroupsEnabled: true,
+    agentFeedback: { mode: "on-request" },
+  });
+  let served: McpServer.McpServer["Service"]["tools"] = [];
   yield* Layer.build(
     HttpRouter.serve(
       McpHttpServer.layerMcpTransport(
-        Layer.mergeAll(McpHttpServer.layerTools, McpHttpServer.layerToolSearch),
+        Layer.mergeAll(
+          McpHttpServer.layerTools,
+          McpHttpServer.layerToolSearch,
+          Layer.effectDiscard(
+            Effect.map(McpServer.McpServer, ({ tools }) => {
+              served = tools;
+            }),
+          ),
+        ),
       ),
       { disableListenLog: true, disableLogger: true },
     ).pipe(
-      Layer.provide(layerUnreachableThreads),
+      Layer.provide(Layer.merge(layerThreads, layerEveryProjectOnForge)),
       Layer.provide(
         Layer.succeedContext(
           Context.add(services, ServerSettings.ServerSettingsService, {
@@ -254,12 +291,12 @@ const serveTools = Effect.fnUntraced(function* (
       ),
     ),
   );
-  return services;
+  return { services, served };
 });
 
 it.live("a profile decides the same in lists, search, calls, tool_call and dry runs", () =>
   Effect.gen(function* () {
-    const services = yield* serveTools();
+    const { services, served } = yield* serveTools();
     const sessionUnder = Effect.fnUntraced(function* (
       label: string,
       profiles: ReadonlyArray<CapabilityProfile>,
@@ -272,7 +309,9 @@ it.live("a profile decides the same in lists, search, calls, tool_call and dry r
     });
 
     const { listed: everyTool } = yield* sessionUnder("no profile", []);
-    expect(everyTool.size).toBeGreaterThan(80);
+    expect(served.map(({ tool }) => tool.name).filter((name) => !everyTool.has(name))).toEqual(
+      Object.keys(SERVED_BUT_NOT_LISTED_TO_A_THREAD),
+    );
     const disagreements: Array<string> = [];
     const reviewerDiffersFromHint: Array<string> = [];
     for (const [label, { profiles, ...expected }] of Object.entries(PROFILES)) {
@@ -283,6 +322,10 @@ it.live("a profile decides the same in lists, search, calls, tool_call and dry r
         const found = textOf(yield* proxying.call("tool_search", { query: name }));
         if (found.includes(`"name":"${name}"`) !== offered)
           note(`listed ${offered}, search differs`);
+        const malformed = yield* proxying.call("tool_call", { name, arguments: { "": true } });
+        if (!offered && textOf(malformed).includes("Expected inputSchema")) {
+          note("not listed, but tool_call shows its schema");
+        }
 
         const refusals = yield* Effect.forEach(
           samplesOf(inputSchema, threadId),
@@ -330,7 +373,7 @@ it.live("a change of profile holds from the next call of a session that is alrea
     const unreadable = yield* Ref.make<Effect.Effect<boolean, ServerSettingsError>>(
       Effect.succeed(false),
     );
-    const services = yield* serveTools(Effect.flatten(Ref.get(unreadable)));
+    const { services } = yield* serveTools(Effect.flatten(Ref.get(unreadable)));
     const threads = Context.get(services, ThreadManagement.ThreadManagementService);
     const threadId = ThreadId.make("thread:changing-profile");
     yield* seedThread(threadId, []).pipe(Effect.provide(services));
@@ -367,21 +410,23 @@ it.live("a change of profile holds from the next call of a session that is alrea
 );
 
 it.live(
-  "a session is under the profile of the provider that runs it, and needs a known thread",
+  "a session is under its own provider's profile, and one T3 cannot make out refuses every tool",
   () =>
     Effect.gen(function* () {
-      const services = yield* serveTools();
+      const { services } = yield* serveTools();
       const threadId = ThreadId.make("thread:switched-provider");
       yield* seedThread(threadId, []).pipe(Effect.provide(services));
       const providerInstanceId = ProviderInstanceId.make("claude_reviews");
-      yield* Context.get(services, ServerSettings.ServerSettingsService).updateSettings({
-        providerInstances: {
-          [providerInstanceId]: {
-            driver: ProviderDriverKind.make("claudeAgent"),
-            capabilityProfile: { preset: "reviewer" },
+      const limitProvider = (capabilityProfile: CapabilityProfile) =>
+        Context.get(services, ServerSettings.ServerSettingsService).updateSettings({
+          providerInstances: {
+            [providerInstanceId]: {
+              driver: ProviderDriverKind.make("claudeAgent"),
+              capabilityProfile,
+            },
           },
-        },
-      });
+        });
+      yield* limitProvider({ preset: "reviewer" });
       const reads = ["t3_project_list", {}] as const;
       const delegates = ["delegate_task", { task: "Look" }] as const;
 
@@ -390,8 +435,63 @@ it.live(
       const before = yield* openSession(services, threadId, { providerInstanceId });
       expect(refusedByProfile(yield* before.call(...reads))).toBe(false);
       expect(refusedByProfile(yield* before.call(...delegates))).toBe(true);
+      yield* limitProvider({ deny: ["renamed_tool"] });
+      expect(refusedByProfile(yield* before.call(...reads))).toBe(true);
 
       const unknown = yield* openSession(services, ThreadId.make("thread:unknown"));
       expect(refusedByProfile(yield* unknown.call(...reads))).toBe(true);
     }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.live("a dry run sees what a call's arguments would have refused", () =>
+  Effect.gen(function* () {
+    const { services } = yield* serveTools(undefined, layerLiveThreads);
+    const threadId = ThreadId.make("thread:dry-run");
+    yield* seedThread(threadId, []).pipe(Effect.provide(services));
+    const limitCodex = (capabilityProfile: CapabilityProfile) =>
+      Context.get(services, ServerSettings.ServerSettingsService).updateSettings({
+        providerInstances: {
+          [instanceId]: { driver: ProviderDriverKind.make("codex"), capabilityProfile },
+        },
+      });
+    const { call } = yield* openSession(services, threadId);
+    const dryRun = (tool: string, args: Arguments) =>
+      Effect.map(
+        call("t3_tool_check", { tool, arguments: args }),
+        ({ result }) => result?.structuredContent,
+      );
+    const unknownNames = { capabilityProfile: { deny: ["no_such_tool"] } };
+    const unknownKey = { capabilityProfile: { presets: "reviewer" } };
+    const there = { task: "Look", target: { environmentId: "environment:box" } };
+    const launch = { title: "Look" };
+
+    yield* limitCodex({ preset: "implementer", paths: "workspace" });
+    expect(yield* dryRun("t3_thread_launch", launch)).toMatchObject({ verdict: "allowed" });
+    for (const [tool, args, decidedBy] of [
+      ["t3_thread_launch", { ...launch, projectId: "project:another" }, "workspace_paths"],
+      ["t3_thread_launch", { ...launch, scratch: true }, "workspace_paths"],
+      ["delegate_task", there, "workspace_paths"],
+      [
+        "t3_thread_configure",
+        { modelSelection: { instanceId: "codex_open", model: "gpt-5" } },
+        "tool_profile",
+      ],
+      ["t3_thread_launch", { ...launch, ...unknownNames }, "arguments"],
+      ["delegate_task", { task: "Look", ...unknownNames }, "arguments"],
+      ["create_threads", { threads: [unknownNames] }, "arguments"],
+      ["create_threads", { threads: [unknownKey] }, "arguments"],
+    ] as const) {
+      const verdict = yield* dryRun(tool, args);
+      expect(verdict, encodeJson([tool, args])).toMatchObject({ verdict: "denied", decidedBy });
+      if (decidedBy === "workspace_paths") {
+        expect(refusedByProfile(yield* call(tool, args)), encodeJson([tool, args])).toBe(true);
+      }
+    }
+
+    yield* limitCodex({ preset: "implementer" });
+    expect(yield* dryRun("delegate_task", there)).toMatchObject({
+      verdict: "unknown",
+      decidedBy: "linked_environment",
+    });
+  }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
 );

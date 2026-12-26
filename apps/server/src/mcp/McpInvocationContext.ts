@@ -167,7 +167,6 @@ export const withRuntimeModeCeiling = (
   };
 };
 
-/** The caller's profile, with the ceilings of the threads it names read from the same settings. */
 export interface ScopedProfile extends ProfiledCaller {
   readonly ceilingOf: (thread: Parameters<typeof capabilityCeilingOf>[0]) => CapabilityCeiling;
 }
@@ -187,7 +186,6 @@ export interface McpInvocationScope {
   readonly agentFeedback?: AgentFeedbackMode;
   /** The broadest runtime mode an administrator lets a thread run in here. Unset is full access. */
   readonly runtimeModeCeiling?: RuntimeMode | undefined;
-  /** What limits this caller's T3 tools; `/mcp` reads it per request. Unset is no limit. */
   readonly profiled?: ScopedProfile | undefined;
   /** True while Labs → Workflows is on here; `/mcp` reads it per request. Unset is off. */
   readonly workflows?: boolean;

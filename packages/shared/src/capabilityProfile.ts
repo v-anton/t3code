@@ -22,7 +22,6 @@ export type ToolEffect =
 export interface ClassifiedTool {
   readonly name: string;
   readonly toolkit: CapabilityToolkit;
-  /** Every effect the tool can have, or the one a call has once its arguments are known. */
   readonly effects: ReadonlyArray<ToolEffect>;
 }
 
@@ -68,7 +67,6 @@ export const PRESET_EFFECTS: Readonly<Record<CapabilityPreset, ReadonlySet<ToolE
 
 const TOOLKITS: ReadonlySet<string> = new Set(CapabilityToolkit.literals);
 
-/** Names in a profile that are no T3 tool or toolkit. */
 export const unknownCapabilityNames = (profile: CapabilityProfile): ReadonlyArray<string> =>
   [...(profile.allow ?? []), ...(profile.deny ?? [])].filter(
     (name) => !TOOLKITS.has(name) && !T3_MCP_TOOL_NAMES.has(name),
@@ -131,7 +129,6 @@ const WAY_OUT: Readonly<Record<CapabilitySource, string>> = {
   unreadable: "they can check that T3 Code's settings.json is valid, then try again",
 };
 
-/** `reviewer`, or what the profile consists of when it has no preset. */
 export const capabilityProfileName = (profile: CapabilityProfile): string =>
   profile.preset ?? "custom";
 
@@ -165,7 +162,6 @@ export const decideCapability = (
   if (outermost === undefined || NEVER_DENIED.has(tool.name)) return { allowed: true };
   const refusals = tool.effects.map((effect) => firstRefusal(ceiling, tool, effect));
   if (refusals.includes(undefined)) return { allowed: true };
-  // A tool with no effects, which nothing served should be, is refused rather than let through.
   const first = refusals[0] ?? { limit: outermost, refusal: "not-allowed" };
   return {
     allowed: false,
@@ -174,8 +170,7 @@ export const decideCapability = (
   };
 };
 
-/** Whether the profile keeps T3 tools to files in the thread's workspace. */
-export const limitsPaths = (ceiling: CapabilityCeiling) =>
+export const pathLimit = (ceiling: CapabilityCeiling) =>
   ceiling.find(({ profile }) => profile.paths === "workspace");
 
 const allowsEverything = (profile: CapabilityProfile) =>
@@ -197,7 +192,6 @@ export const capabilityProfileWithin = (
   return [...PRESET_EFFECTS[inner.preset]].every((effect) => outerEffects?.has(effect) === true);
 };
 
-/** Whether a thread under `target` can use no T3 tool that `caller` cannot. */
 export const capabilityCeilingWithin = (
   target: CapabilityCeiling,
   caller: CapabilityCeiling,
@@ -205,13 +199,11 @@ export const capabilityCeilingWithin = (
   caller.every((outer) =>
     target.some(
       (inner) =>
-        // Only an organization's profile can allow `environment` tools.
         (inner.source !== "organization" || outer.source === "organization") &&
         capabilityProfileWithin(inner.profile, outer.profile),
     ),
   );
 
-/** Both sets of profiles, without the ones another already implies. */
 export const mergeCapabilityProfiles = (
   current: ReadonlyArray<CapabilityProfile>,
   added: ReadonlyArray<CapabilityProfile>,

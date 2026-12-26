@@ -104,7 +104,6 @@ const layerOfflineHttpClient = Layer.succeed(
   ),
 );
 
-/** A tool that shells out, such as to a forge's CLI, would act as whoever runs the tests. */
 const layerNoProcesses = Layer.succeed(
   ChildProcessSpawner.ChildProcessSpawner,
   ChildProcessSpawner.make(() =>
@@ -311,7 +310,6 @@ const layerPeersAndHandoff = Layer.mergeAll(
   ThreadIssueService.layer,
 ).pipe(Layer.provideMerge(layerPeerForwarding));
 
-/** What T3's own tools need to register, with no network, process or provider and an empty database. */
 export const layerToolServices = PullRequestSyncReactor.layer.pipe(
   Layer.provideMerge(layerPeersAndHandoff),
 );

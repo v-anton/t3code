@@ -18,6 +18,7 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
+import type { CapabilityProfile } from "@t3tools/contracts/capabilityProfile";
 import type { RepositoryIdentity } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
@@ -1587,6 +1588,39 @@ it.effect("fails the task when the box revokes the link, and cancel interrupts i
       );
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "a limited caller cannot send a task away from its workspace, or stop a widened one",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, a } = yield* setupDelegation();
+        const under = (profile: CapabilityProfile) => {
+          const ceiling = [{ source: "thread", profile }] as const;
+          return { ...parentScope, profiled: { ceiling, ceilingOf: () => ceiling } };
+        };
+        const kept = yield* a.call(
+          "delegate_task",
+          { task: "Look around there.", target: { environmentId: box.environmentId } },
+          under({ preset: "implementer", paths: "workspace" }),
+        );
+        expect(kept.content).toMatchObject([
+          { text: expect.stringContaining("cannot start or change work in another environment") },
+        ]);
+        expect(yield* Ref.get(thread.launched)).toBeNull();
+
+        // The thread there is under no profile, as after its user lifted the one it started with.
+        const { taskId } = yield* delegateToBox(a);
+        const cancel = yield* a.call("task_cancel", { taskId }, under({ preset: "implementer" }));
+        expect(cancel.content).toMatchObject([
+          { text: expect.stringContaining("T3 tool profile does not allow") },
+        ]);
+        expect(yield* Ref.get(thread.stops)).toEqual([]);
+        const status = yield* a.call("task_status", { taskId });
+        expect(status.structuredContent).toMatchObject({ status: "running" });
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("a task's result is its own run's whole last reply, not a later run's", () =>

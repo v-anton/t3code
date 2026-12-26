@@ -3261,7 +3261,6 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           assert.equal(rejected.code, "runtime_mode_escalation_denied");
           assert.equal((yield* orchestrator.getThreadProjection(raisedId)).runs.length, 0);
 
-          // As for modes: the retry still asks for the profile the user has lifted since.
           const profiled = {
             ...withPrompt.threads[0]!,
             capabilityProfile: { preset: "reviewer" as const },

@@ -170,8 +170,7 @@ const make = Effect.gen(function* () {
               ? { movedSubagentBranches: input.subagentBranches.map(({ branch }) => branch) }
               : {}),
             ...(input.linkOrigin === undefined ? {} : { linkOrigin: input.linkOrigin }),
-            // The move carries the profiles the thread was under. This write goes past the
-            // orchestrator, which stamps every other thread a call creates.
+            // This write goes past the orchestrator, which stamps every other thread a call creates.
             ...(caller === undefined ? {} : { capabilityProfiles: inheritedProfiles(caller) }),
             lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
             forkedFrom: null,

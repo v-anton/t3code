@@ -98,7 +98,6 @@ const implementer = {
     CapabilityLimit.capabilityCeilingOf(thread, { providerInstances: {} }, undefined),
 } as const satisfies McpInvocationContext.ScopedProfile;
 
-/** Runs the tool for `scope` while the user's `widening` lands between its check and its write. */
 const renameRacingTheUser = (
   scope: McpInvocationContext.McpInvocationScope,
   threadId: ThreadId,

@@ -171,7 +171,6 @@ export function useThreadPicks(ref: ThreadRef | null) {
     selection,
     /** The model saved on the thread, whatever the composer has picked since. */
     stored: shell?.modelSelection ?? null,
-    /** Null until the server has the thread, which is when it can take a limit. */
     capabilityProfiles: shell === null ? null : (shell.capabilityProfiles ?? NO_PROFILES),
     current,
     runtimeMode:
@@ -249,7 +248,6 @@ type OptionsState = {
   readonly selection: ModelSelection | null;
   readonly runtimeMode: RuntimeMode;
   readonly runtimeModes: ReadonlyArray<{ readonly mode: RuntimeMode; readonly label: string }>;
-  /** Null where the thread cannot take a limit on its T3 tools. */
   readonly t3Tools: {
     readonly options: ReadonlyArray<CapabilityProfileOption>;
     readonly disabled: boolean;
@@ -721,7 +719,6 @@ function EmptyView(props: { readonly message: string }) {
   );
 }
 
-/** Saves the limit at once, unlike the picks that wait in the composer for the next message. */
 async function saveT3Tools(ref: ThreadRef, id: string): Promise<void> {
   const capabilityProfiles = capabilityProfilesForChoice(id);
   if (capabilityProfiles === undefined) return;

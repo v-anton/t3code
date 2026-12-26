@@ -5053,6 +5053,7 @@ it.layer(layerSharedApplicationDataPlaneTest)("workflow agent steps", (it) => {
         const agents = yield* WorkflowAgents;
         const store = yield* WorkflowStore.WorkflowStore;
         const runId = `workflow-resend-${kind}`;
+        const capabilityProfile = { preset: "reviewer" } as const;
         const projectId = ProjectId.make(`workflow-resend-${kind}`);
         const continuedThreadId = ThreadId.make(`workflow-resend-${kind}`);
         yield* projects.create({
@@ -5087,6 +5088,7 @@ it.layer(layerSharedApplicationDataPlaneTest)("workflow agent steps", (it) => {
           project: kind === "new" ? projectId : undefined,
           environment: undefined,
           thread: kind !== "new" ? continuedThreadId : undefined,
+          ...(kind === "new" ? { launch: { capabilityProfile } } : {}),
         };
         yield* store.runStarted({
           runId,
@@ -5113,12 +5115,14 @@ it.layer(layerSharedApplicationDataPlaneTest)("workflow agent steps", (it) => {
 
         yield* recovery.recover;
 
+        const { thread, runs } = yield* orchestrator.getThreadProjection(threadId);
         assert.deepEqual(
-          (yield* orchestrator.getThreadProjection(threadId)).runs.map((run) => [
-            run.id,
-            run.status,
-          ]),
+          runs.map((run) => [run.id, run.status]),
           [[turn.turnId, outcome]],
+        );
+        assert.deepEqual(
+          thread.capabilityProfiles,
+          kind === "new" ? [capabilityProfile] : undefined,
         );
         const resends = yield* outbox.listByCommandId(
           CommandId.make(`command:restart-resend:${turn.turnId}`),

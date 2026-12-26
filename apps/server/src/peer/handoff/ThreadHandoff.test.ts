@@ -1074,7 +1074,7 @@ it.live("a worktree thread is held to its own task folder's repositories", () =>
   ).pipe(Effect.provide(layerTestHost)),
 );
 
-it.live("a thread moved over a limited link stays fenced until its user there adopts it", () =>
+it.live("a thread moved over a limited link keeps its limits until its user there lifts them", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const path = yield* Path.Path;
@@ -1084,6 +1084,12 @@ it.live("a thread moved over a limited link stays fenced until its user there ad
       const a = yield* makeLaptop(laptopRepo, turns);
       yield* linkTo(a.links, b, "auto");
       yield* seedThread(a, laptopRepo);
+      yield* a.orchestrator.dispatch({
+        type: "thread.capability-profiles.set",
+        commandId: CommandId.make("command:limit-t3-tools"),
+        threadId,
+        capabilityProfiles: [{ preset: "reviewer" }],
+      });
       yield* git(laptopRepo, ["checkout", "--quiet", "-b", "fix/login"]);
 
       const moved = yield* a.handoff.start({ threadId, environmentId: box.environmentId });
@@ -1094,9 +1100,10 @@ it.live("a thread moved over a limited link stays fenced until its user there ad
       // The box cannot tell that a person accepted the move, so the link's fence holds.
       const arrived = yield* origin;
       // The thread ran in full access on the laptop; here it gets the most its link allows.
-      expect((yield* b.orchestrator.getThreadProjection(moved.threadId)).thread.runtimeMode).toBe(
-        "auto",
-      );
+      expect((yield* b.orchestrator.getThreadProjection(moved.threadId)).thread).toMatchObject({
+        runtimeMode: "auto",
+        capabilityProfiles: [{ preset: "reviewer" }],
+      });
       expect(arrived?.access).toBe("auto");
       expect(arrived !== undefined && linkOriginIsFenced(arrived)).toBe(true);
 

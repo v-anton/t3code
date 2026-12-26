@@ -1,5 +1,5 @@
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
-import { limitsPaths } from "@t3tools/shared/capabilityProfile";
+import { pathLimit } from "@t3tools/shared/capabilityProfile";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
@@ -39,10 +39,9 @@ interface PageInput {
   readonly path?: string | undefined;
 }
 
-/** The folder a caller's profile keeps T3 tools' files to, or undefined when it does not. */
 const allowedFolder = Effect.fn("HtmlToolkit.allowedFolder")(function* () {
   const { profiled } = yield* McpInvocationContext.McpInvocationContext;
-  if (profiled === undefined || limitsPaths(profiled.ceiling) === undefined) return undefined;
+  if (profiled === undefined || pathLimit(profiled.ceiling) === undefined) return undefined;
   const { workspace } = profiled;
   if (workspace !== undefined && workspace.worktreePath !== null) return workspace.worktreePath;
   const projects = yield* ProjectStore.ProjectStoreV2;

@@ -27,7 +27,6 @@ const CASES: ReadonlyArray<
   [[{ preset: "reviewer", allow: ["browser"] }], "custom"],
   [[{ preset: "reviewer", paths: "workspace" }], "custom"],
   [[{ preset: "reviewer" }, { preset: "implementer" }], "custom"],
-  // What a limit this client cannot read decodes to.
   [[{ allow: [] }], "custom"],
   [[{}], "custom"],
 ];

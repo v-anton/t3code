@@ -493,7 +493,6 @@ const control = [
         return `${second.value.head} after: ${first.reason}${where}`;
       }),
   ),
-  /** Its steps take profiles as a workflow file would write them, with no type check. */
   workflow(
     "profiled",
     {

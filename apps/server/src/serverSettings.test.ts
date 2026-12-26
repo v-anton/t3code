@@ -479,7 +479,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
-  // Reading either as no profile would hand the provider's agents every T3 tool.
   it.effect("a T3 tool profile it cannot read stays a limit", () =>
     Effect.gen(function* () {
       const instanceId = ProviderInstanceId.make("codex");
@@ -502,10 +501,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         hidden: false,
         profile: { preset: "reviewer" },
       });
-      assert.deepStrictEqual(yield* profileFrom(withProfile(`{ "preset": "reviwer" }`)), {
-        hidden: false,
-        profile: { allow: [] },
-      });
+      for (const misspelt of [`{ "preset": "reviwer" }`, `{ "presets": "reviewer" }`]) {
+        assert.deepStrictEqual(yield* profileFrom(withProfile(misspelt)), {
+          hidden: false,
+          profile: { allow: [] },
+        });
+      }
       const broken = withProfile(`{ "preset": "reviewer" }`).slice(0, -1);
       assert.isTrue((yield* profileFrom(broken)).hidden);
       assert.isFalse((yield* profileFrom("{")).hidden);

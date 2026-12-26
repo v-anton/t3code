@@ -321,10 +321,6 @@ export class GitManager extends Context.Service<
       GitCreatePullRequestResult,
       GitManagerServiceError | GitPushHooksUnapprovedError | GitPullRequestNotOpenedError
     >;
-    /**
-     * The hooks `createPullRequest` would run to push first, going by what the checkout knows of
-     * its upstream; null when it would push nothing or run none.
-     */
     readonly pullRequestPushHooks: (input: {
       readonly cwd: string;
       readonly headBranch?: string | undefined;

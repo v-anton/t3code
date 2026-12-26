@@ -534,7 +534,6 @@ describe("HtmlRender", () => {
         const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-html-within-" });
         const at = (...names: ReadonlyArray<string>) => path.join(directory, ...names);
         const png = (name: string) => new Uint8Array([...PNG_BYTES, ...Buffer.from(name)]);
-        // "work-old" only starts like the workspace's name.
         for (const folder of ["work", "work-old", "outside"]) {
           yield* fileSystem.makeDirectory(at(folder));
           yield* fileSystem.writeFileString(
@@ -614,7 +613,6 @@ describe("HtmlRender", () => {
       FileSystem.FileSystem,
       Effect.map(FileSystem.FileSystem, (real) => ({
         ...real,
-        // The folder check ends by reading what the real path is, and opens it after that.
         stat: (file: string) =>
           Effect.tap(real.stat(file), () => swaps.get(NodePath.basename(file)) ?? Effect.void),
       })),

@@ -251,6 +251,7 @@ import {
   CapabilityLimit,
   type CapabilityLimitValue,
   targetCapabilityRefusal,
+  targetOutsideWorkspace,
   underCapabilityLimit,
 } from "./CapabilityLimit.ts";
 import {
@@ -433,7 +434,6 @@ export class OrchestratorThreadAboveModeLimitError extends Schema.TaggedError<Or
   }
 }
 
-/** A T3 tool profile does not cover what the command would do: its sender's, or its thread's. */
 export class OrchestratorCapabilityRefusedError extends Schema.TaggedError<OrchestratorCapabilityRefusedError>()(
   "OrchestratorCapabilityRefusedError",
   { commandId: CommandId, threadId: ThreadId, reason: Schema.String },
@@ -7441,7 +7441,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
   });
 
-  /** Read under the lock like the mode limit: the user can lift a thread's profile meanwhile. */
   const refuseOutsideCapabilityLimit = Effect.fn(
     "orchestrationV2.dispatch.refuseOutsideCapabilityLimit",
   )(function* (
@@ -7481,7 +7480,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
   });
 
-  /** The planned events under the caller's profile: what they create carries it, what they change stays in it. */
   const plannedUnderCapabilityLimit = Effect.fn(
     "orchestrationV2.dispatch.plannedUnderCapabilityLimit",
   )(function* (
@@ -7509,6 +7507,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const thread =
           created?.type === "thread.created" ? created.payload : yield* findThread(event.threadId);
         if (thread === null) continue;
+        const outside = created === undefined ? targetOutsideWorkspace(caller, thread) : undefined;
+        if (outside !== undefined) {
+          return yield* refuseCapability(caller, command, event.threadId, outside);
+        }
         yield* refuseOutsideCapabilityLimit(command, event.threadId, {
           capabilityProfiles: thread.capabilityProfiles,
           providerInstanceId: event.payload.providerInstanceId,
@@ -20110,6 +20112,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (shell !== null) {
         yield* refuseAboveDispatchModeLimit(command, threadId, shell);
         yield* refuseOutsideCapabilityLimit(command, threadId, shell);
+      }
+      if ((yield* CapabilityLimit) !== undefined) {
+        for (const cascadeId of cascadeIds) {
+          const cascaded = yield* findThread(cascadeId);
+          if (cascaded === null) continue;
+          yield* refuseOutsideCapabilityLimit(command, cascadeId, cascaded);
+        }
       }
     }
 

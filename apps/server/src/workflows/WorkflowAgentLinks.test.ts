@@ -1,7 +1,9 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { EnvironmentId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
+import type { ManagedPolicySummaryLimits } from "@t3tools/contracts/managedPolicy";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type { CapabilityCeiling } from "@t3tools/shared/capabilityProfile";
 import { assert, it } from "@effect/vitest";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -27,20 +29,17 @@ interface Call {
   readonly tool: string;
   readonly arguments: Record<string, unknown>;
   readonly runtimeMode: string;
+  readonly ceiling: CapabilityCeiling | undefined;
 }
 
 const TIMESTAMP = "2026-07-01T00:00:00.000Z";
 
-const peerLinksLayer = (disabledByOrg?: string) => {
+const peerLinksLayer = (limits?: ManagedPolicySummaryLimits) => {
   const settings = ServerSettings.layerTest(
     undefined,
-    disabledByOrg === undefined
+    limits === undefined
       ? undefined
-      : {
-          organization: TrimmedNonEmptyString.make(disabledByOrg),
-          lockedSettings: [],
-          limits: { linkedEnvironments: false },
-        },
+      : { organization: TrimmedNonEmptyString.make("Example Corp"), lockedSettings: [], limits },
   );
   const node = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
   const config = ServerConfig.layerTest(process.cwd(), { prefix: "t3-workflow-agent-links-" });
@@ -73,7 +72,10 @@ const decodeAnswer = <S extends Schema.Decoder<unknown>>(schema: S, value: unkno
   Schema.decodeUnknownEffect(schema)(value).pipe(Effect.orDie);
 
 /** The other environment, played by the test: each tool answers from a list, in order. */
-const peer = (answers: Record<string, ReadonlyArray<unknown>>, disabledByOrg?: string) => {
+const peer = (
+  answers: Record<string, ReadonlyArray<unknown>>,
+  limits?: ManagedPolicySummaryLimits,
+) => {
   const calls: Array<Call> = [];
   const left = new Map(Object.entries(answers).map(([tool, list]) => [tool, [...list]]));
   const layer = Layer.merge(
@@ -87,13 +89,14 @@ const peer = (answers: Record<string, ReadonlyArray<unknown>>, disabledByOrg?: s
               tool: input.tool,
               arguments: input.arguments,
               runtimeMode: input.limits.runtimeMode,
+              ceiling: input.limits.ceiling,
             });
             const answer = left.get(input.tool)?.shift();
             return isFailure(answer) ? Effect.fail(answer) : decodeAnswer(input.success, answer);
           }),
       }),
     ),
-    peerLinksLayer(disabledByOrg),
+    peerLinksLayer(limits),
   );
   return { calls, layer };
 };
@@ -212,13 +215,17 @@ const assistant = (
 
 it.effect("starts a thread there by the project's folder, with the step's key as the request", () =>
   Effect.gen(function* () {
-    const there = peer({
-      t3_project_list: [
-        { projects: [project("p-other", "/work/other")], nextCursor: 1 },
-        { projects: [project("p-app", "/work/app")], nextCursor: null },
-      ],
-      t3_thread_launch: [launched],
-    });
+    const organization = { deny: ["browser"] };
+    const there = peer(
+      {
+        t3_project_list: [
+          { projects: [project("p-other", "/work/other")], nextCursor: 1 },
+          { projects: [project("p-app", "/work/app")], nextCursor: null },
+        ],
+        t3_thread_launch: [launched],
+      },
+      { capabilityProfile: organization },
+    );
     const options = {
       workspace: { type: "worktree", baseRef: "origin/main", startFromOrigin: true },
       runtimeMode: "auto-accept-edits",
@@ -262,6 +269,7 @@ it.effect("starts a thread there by the project's folder, with the step's key as
     });
     // The link's own access is the ceiling, not a mode narrower than it.
     assert.equal(launch?.runtimeMode, "full-access");
+    assert.deepStrictEqual(launch?.ceiling, [{ source: "organization", profile: organization }]);
   }),
 );
 
@@ -302,7 +310,7 @@ it.effect("registers a folder that is not a project there yet", () =>
 
 it.effect("does not start anything while a policy turns links off", () =>
   Effect.gen(function* () {
-    const there = peer({}, "Example Corp");
+    const there = peer({}, { linkedEnvironments: false });
     const error = yield* Effect.provide(
       Effect.flatMap(WorkflowAgentLinks.make, (links) =>
         links.start(input, "env-b", "workflow:k", EnvironmentId.make("env-a")),

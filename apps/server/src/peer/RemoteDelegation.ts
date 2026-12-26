@@ -1198,7 +1198,10 @@ const make = Effect.gen(function* () {
         });
       }
       const { reason } = input;
-      const there = followScope(scope.thread, remote);
+      const there = {
+        ...followScope(scope.thread, remote),
+        ...(scope.profiled === undefined ? {} : { profiled: scope.profiled }),
+      };
       // A later cancel stops what started there since; a retry of this one, nothing new.
       const key = `cancel:${encodeURIComponent(scope.requestNamespace)}:${
         input.clientRequestId ?? (yield* random.uuidV4())
@@ -1230,7 +1233,11 @@ const make = Effect.gen(function* () {
       // here; its follower keeps trying to stop it there, across restarts.
       const unstopped = yield* stopTaskThere(there, remote, key, reason).pipe(
         Effect.as(undefined),
-        Effect.catch((error) => Effect.succeed(error.message)),
+        // The follower stops a task there without the caller's profile, so under one this must land now.
+        Effect.catchIf(
+          () => scope.profiled === undefined,
+          (error) => Effect.succeed(error.message),
+        ),
       );
       const cancelled = reason === undefined ? "Cancelled." : `Cancelled: ${reason}`;
       yield* complete(

@@ -91,7 +91,6 @@ export const answered = Effect.fn("McpClientInput.answered")(function* (key: str
   return { state, answer: "declined" as const };
 });
 
-/** Whether the calling client can show a person a form, which is how T3 Code asks for approval. */
 export const canAsk = Effect.map(Effect.serviceOption(McpSchema.McpRequestContext), (context) => {
   const elicitation = Option.getOrUndefined(context)?.clientCapabilities.elicitation;
   // A client that names no mode takes forms; one naming only URLs does not.
