@@ -15,7 +15,7 @@ import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { PrimaryConnectionTarget } from "../connection/model.ts";
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
@@ -439,6 +439,100 @@ describe("v2 thread shell lists", () => {
         ?.pendingSubagentRequest,
     ).toBe("user_input");
     registry.dispose();
+  });
+
+  it("judges each request of a subagent on its own", () => {
+    const { registry, threads, snapshotAtom } = makeHarness();
+    const root = {
+      ...v2ThreadShell,
+      status: "running" as const,
+      activityRunStatus: "running" as const,
+    };
+    const ask = (id: string, kind: "user_input" | "command", userOnly = false) => ({
+      id: RuntimeRequestId.make(id),
+      kind,
+      createdAt: v2Now,
+      ...(userOnly ? { userOnly: true } : {}),
+    });
+    const child: OrchestrationV2ThreadShell = {
+      ...root,
+      id: ThreadId.make("child"),
+      lineage: {
+        ...root.lineage,
+        parentThreadId: root.id,
+        relationshipToParent: "subagent" as const,
+      },
+      pendingRuntimeRequest: ask("question", "user_input"),
+    };
+    const parent = threads.threadShellAtom({ environmentId, threadId: root.id });
+    const requestOf = (changes: Partial<OrchestrationV2ThreadShell>) => {
+      registry.set(snapshotAtom(environmentId), {
+        ...v2ShellSnapshot,
+        threads: [root, { ...child, ...changes }],
+      });
+      return registry.get(parent)?.pendingSubagentRequest;
+    };
+    // The live coordinator may answer the question, and only the question.
+    expect(requestOf({})).toBeNull();
+    expect(requestOf({ morePendingRequests: [ask("command", "command")] })).toBe("approval");
+    expect(requestOf({ morePendingRequests: [ask("link", "user_input", true)] })).toBe(
+      "user_input",
+    );
+    // The question ends with the run that asked it. The card does not.
+    const ended = { status: "completed" as const, activityRunStatus: null };
+    expect(requestOf(ended)).toBeNull();
+    expect(requestOf({ ...ended, morePendingRequests: [ask("link", "user_input", true)] })).toBe(
+      "user_input",
+    );
+    registry.dispose();
+  });
+
+  it("leaves a task's question to its linked coordinator for as long as a wake can take", () => {
+    vi.useFakeTimers({ now: DateTime.toEpochMillis(v2Now) });
+    const { registry, threads, snapshotAtom, connectionPhaseAtom } = makeHarness([
+      environmentId,
+      remoteEnvironmentId,
+    ]);
+    const parent = {
+      ...v2ThreadShell,
+      status: "completed" as const,
+      latestRunRequestedAt: DateTime.makeUnsafe("2026-06-19T23:00:00.000Z"),
+    };
+    registry.set(snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: [parent] });
+    registry.set(snapshotAtom(remoteEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [
+        {
+          ...v2ThreadShell,
+          id: ThreadId.make("remote-task"),
+          status: "running" as const,
+          activityRunStatus: "running" as const,
+          delegatedFrom: { environmentId, threadId: parent.id, title: parent.title },
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make("question"),
+            kind: "user_input" as const,
+            createdAt: v2Now,
+          },
+        },
+      ],
+    });
+    const parentAtom = threads.threadShellAtom({ environmentId, threadId: parent.id });
+    const dispose = registry.mount(parentAtom);
+    const request = () => registry.get(parentAtom)?.pendingSubagentRequest;
+    try {
+      expect(request()).toBeNull();
+      // Nobody here can say that a coordinator out of reach will answer.
+      registry.set(connectionPhaseAtom(environmentId), "offline");
+      expect(request()).toBe("user_input");
+      registry.set(connectionPhaseAtom(environmentId), "connected");
+      expect(request()).toBeNull();
+      vi.advanceTimersByTime(2 * 60_000);
+      expect(request()).toBe("user_input");
+    } finally {
+      dispose();
+      registry.dispose();
+      vi.useRealTimers();
+    }
   });
 
   it("rolls a side chat's questions and approvals up to its parent row", () => {

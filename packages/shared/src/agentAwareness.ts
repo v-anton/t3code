@@ -2,6 +2,7 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   isListedThreadLineage,
   isProviderNativeSubagentThread,
+  type OrchestrationV2PendingRuntimeRequestSummary,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 import type { Project } from "@t3tools/contracts/project";
@@ -44,10 +45,9 @@ export const turnItemCanChangeUserWait = (item: { readonly type: string }) =>
  * that waits for an approval.
  */
 export function requestOutlivesRun(
-  thread: Pick<OrchestrationV2ThreadShell, "pendingRuntimeRequest" | "runningSubagentCount">,
+  request: OrchestrationV2PendingRuntimeRequestSummary,
+  thread: Pick<OrchestrationV2ThreadShell, "runningSubagentCount">,
 ): boolean {
-  const request = thread.pendingRuntimeRequest;
-  if (request === null) return false;
   return (
     request.userOnly === true ||
     (request.kind !== "user_input" && (thread.runningSubagentCount ?? 0) > 0)
@@ -80,7 +80,7 @@ export function subagentUserWait(
     request.kind !== "auth_refresh" &&
     (request.kind !== "user_input" || request.userOnly === true) &&
     // The activity run stays set when a follow-up is queued behind a blocked run.
-    (thread.activityRunStatus != null || requestOutlivesRun(thread))
+    (thread.activityRunStatus != null || requestOutlivesRun(request, thread))
   ) {
     return { id: request.id, waitsForInput: request.kind === "user_input" };
   }

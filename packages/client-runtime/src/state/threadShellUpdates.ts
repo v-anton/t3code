@@ -40,6 +40,7 @@ export const settle: ThreadShellUpdate = (thread, now, accepted) =>
     : {
         ...thread,
         pendingRuntimeRequest: null,
+        morePendingRequests: undefined,
         settledOverride: "settled",
         settledAt: thread.settledOverride === "settled" ? (thread.settledAt ?? now) : now,
         unsettledAt: thread.activeOrderKey == null ? thread.unsettledAt : null,

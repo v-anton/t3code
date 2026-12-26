@@ -3,6 +3,7 @@ import type { M } from "gt-i18n";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
+  type OrchestrationV2PendingRuntimeRequestSummary,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ThreadFamily,
   type OrchestrationV2ThreadShell,
@@ -18,7 +19,9 @@ import * as Atom from "effect/reactivity/Atom";
 import { sameData, sameDataIgnoring } from "./sameData.ts";
 import { getShellArrayReplacementIndex } from "./shellReducer.ts";
 
+import { deadlineStore, toServerClock } from "../clock.ts";
 import type { EnvironmentThreadShell, PendingSubagentRequest } from "./models.ts";
+import { effectiveSnoozed } from "./threadSettled.ts";
 import {
   delegatedChildIsWorking,
   presentThreadShell,
@@ -157,31 +160,6 @@ export function resolveListedAncestorThreadRef(
   return ref;
 }
 
-const requestOf = (thread: OrchestrationV2ThreadShell): PendingSubagentRequest | null => {
-  const kind = thread.pendingRuntimeRequest?.kind;
-  if (kind === undefined || kind === "auth_refresh") return null;
-  return kind === "user_input" ? "user_input" : "approval";
-};
-
-// A wait only the user can end has no card and outlives the child's run; its end wakes the child.
-const waitsOnUser = (thread: OrchestrationV2ThreadShell) =>
-  backgroundWorkNeedsUserAction(thread.pendingBackgroundTasks ?? []);
-
-/** Provider-native
-    subagents ask on their parent, so they are skipped. */
-export function subagentRequest(thread: OrchestrationV2ThreadShell): PendingSubagentRequest | null {
-  if (
-    (thread.lineage.relationshipToParent !== "subagent" && thread.delegatedFrom === undefined) ||
-    isProviderNativeSubagentThread(thread)
-  ) {
-    return null;
-  }
-  return (
-    (isChildRunLive(thread) || requestOutlivesRun(thread) ? requestOf(thread) : null) ??
-    (waitsOnUser(thread) ? "user_input" : null)
-  );
-}
-
 /** A user-only card or wait keeps its mark through roll-ups; clients see it as user_input. */
 type RolledUpRequest = PendingSubagentRequest | "user_only_input";
 
@@ -189,6 +167,60 @@ const REQUEST_RANK = { user_input: 0, user_only_input: 1, approval: 2 } as const
 
 const stronger = <B extends RolledUpRequest | null>(a: RolledUpRequest | null | undefined, b: B) =>
   a == null || (b !== null && REQUEST_RANK[b] > REQUEST_RANK[a]) ? b : a;
+
+/** One thing a thread asks. */
+export interface ThreadAsk {
+  readonly asks: RolledUpRequest;
+  /** Null for a wait only the user can end: it has no card, and its end wakes the thread. */
+  readonly request: OrchestrationV2PendingRuntimeRequestSummary | null;
+}
+
+const NO_ASKS: ReadonlyArray<ThreadAsk> = Object.freeze([]);
+
+const isTask = (thread: OrchestrationV2ThreadShell) =>
+  thread.lineage.relationshipToParent === "subagent" || thread.delegatedFrom !== undefined;
+
+/** Everything a thread asks, each judged on its own. */
+function threadAsks(thread: OrchestrationV2ThreadShell): ReadonlyArray<ThreadAsk> {
+  const waits = backgroundWorkNeedsUserAction(thread.pendingBackgroundTasks ?? []);
+  // Provider-native subagents ask on their parent.
+  if ((thread.pendingRuntimeRequest === null && !waits) || isProviderNativeSubagentThread(thread)) {
+    return NO_ASKS;
+  }
+  const asks: ThreadAsk[] = [];
+  const open = !isTask(thread) || isChildRunLive(thread);
+  for (const request of [thread.pendingRuntimeRequest, ...(thread.morePendingRequests ?? [])]) {
+    if (
+      request === null ||
+      request.kind === "auth_refresh" ||
+      request.kind === "dynamic_tool_call" ||
+      !(open || requestOutlivesRun(request, thread))
+    ) {
+      continue;
+    }
+    asks.push({
+      request,
+      asks:
+        request.kind !== "user_input"
+          ? "approval"
+          : request.userOnly === true
+            ? "user_only_input"
+            : "user_input",
+    });
+  }
+  if (waits) asks.push({ request: null, asks: "user_only_input" });
+  return asks;
+}
+
+const strongest = (asks: ReadonlyArray<ThreadAsk>) =>
+  asks.reduce<RolledUpRequest | null>((held, ask) => stronger(held, ask.asks), null);
+
+const presentedRequest = (request: RolledUpRequest | null): PendingSubagentRequest | null =>
+  request === "user_only_input" ? "user_input" : request;
+
+/** What a subagent or delegated task asks, whether or not its coordinator may still answer. */
+export const subagentRequest = (thread: OrchestrationV2ThreadShell) =>
+  isTask(thread) ? presentedRequest(strongest(threadAsks(thread))) : null;
 
 const atOrAfter = (at: DateTime.Utc | null | undefined, since: DateTime.Utc) =>
   at != null && DateTime.toEpochMillis(at) >= DateTime.toEpochMillis(since);
@@ -204,20 +236,72 @@ const wakeIsPending = (parent: OrchestrationV2ThreadShell, askedAt: DateTime.Utc
       atOrAfter(parent.latestRunCompletedAt, askedAt))
   );
 
-const rolledUpRequest = (
+/** The thread that gave a task out, on the task's machine or on a linked one. */
+interface TaskCoordinator {
+  readonly thread: OrchestrationV2ThreadShell;
+  /** Set for a linked one: the task's machine, whose clock dates the question. */
+  readonly linkedFrom?: EnvironmentId;
+}
+
+// A linked coordinator hears of a question over the link, which can be down, and dates its runs
+// by another clock. So its wake holds a question back for this long and no longer.
+const LINKED_WAKE_MS = 2 * 60_000;
+
+/** Until when a plain question is left to the task's coordinator, in epoch ms. */
+function leftToCoordinatorUntil(ask: ThreadAsk, coordinator: TaskCoordinator): number {
+  if (ask.asks !== "user_input" || ask.request === null) return 0;
+  // A live coordinator can answer child questions; an idle one needs the user.
+  if (isChildRunLive(coordinator.thread)) return Infinity;
+  if (!wakeIsPending(coordinator.thread, ask.request.createdAt)) return 0;
+  if (coordinator.linkedFrom === undefined) return Infinity;
+  const serverAhead = toServerClock(coordinator.linkedFrom, 0);
+  return DateTime.toEpochMillis(ask.request.createdAt) - serverAhead + LINKED_WAKE_MS;
+}
+
+/**
+ * What a thread asks the user now. `coordinator` is what a task reports to, or undefined when
+ * nobody known here can answer for the user. `heldUntil` hears when a question held back for
+ * now becomes the user's.
+ */
+export function asksForUser(
   thread: OrchestrationV2ThreadShell,
-  request: PendingSubagentRequest | null,
-): RolledUpRequest | null =>
-  request === "user_input" &&
-  (thread.pendingRuntimeRequest?.userOnly === true || waitsOnUser(thread))
-    ? "user_only_input"
-    : request;
+  coordinator: TaskCoordinator | undefined,
+  now: number,
+  heldUntil?: (at: number) => void,
+): ReadonlyArray<ThreadAsk> {
+  const asks = threadAsks(thread);
+  // The server never wakes an archived coordinator.
+  if (coordinator === undefined || coordinator.thread.archivedAt !== null || asks.length === 0) {
+    return asks;
+  }
+  return asks.filter((ask) => {
+    const until = leftToCoordinatorUntil(ask, coordinator);
+    if (until > now && until !== Infinity) heldUntil?.(until);
+    return until <= now;
+  });
+}
+
+/** Reads an atom again once the wall clock reaches `at`. */
+const rereadAt = (get: Atom.AtomContext, at: number) =>
+  get.addFinalizer(deadlineStore(at).subscribe(() => get.refreshSelf()));
+
+/** A thread that waits on the user, with everything it asks them now. */
+export interface AskingThread {
+  readonly environmentId: EnvironmentId;
+  readonly thread: OrchestrationV2ThreadShell;
+  readonly asks: ReadonlyArray<ThreadAsk>;
+  readonly parent: AskingThreadParent | null;
+}
+
+/** The thread a subagent, a delegated task or a side chat belongs to. */
+export interface AskingThreadParent extends ScopedThreadRef {
+  readonly title: string;
+  readonly sideChat: boolean;
+}
 
 /** A side chat asks its user directly, so questions roll up to the parent as well as approvals. */
-function sideChatRequest(thread: OrchestrationV2ThreadShell): PendingSubagentRequest | null {
-  if (thread.lineage.sideChat !== true) return null;
-  return requestOf(thread) ?? (waitsOnUser(thread) ? "user_input" : null);
-}
+const sideChatRequest = (thread: OrchestrationV2ThreadShell) =>
+  thread.lineage.sideChat === true ? presentedRequest(strongest(threadAsks(thread))) : null;
 
 const asksParent = (thread: OrchestrationV2ThreadShell) =>
   subagentRequest(thread) !== null || sideChatRequest(thread) !== null;
@@ -244,7 +328,6 @@ export function pendingSubagentRequestsByThread(
     while (parentId !== null && !seen.has(parentId)) {
       seen.add(parentId);
       const parent = threadOf(parentId);
-      // A live coordinator can answer child questions; an idle one needs the user.
       if (request === "user_input" && (parent === undefined || isChildRunLive(parent))) return;
       requests.set(parentId, stronger(requests.get(parentId), request));
       parentId =
@@ -255,27 +338,18 @@ export function pendingSubagentRequestsByThread(
   };
   for (const child of threads) {
     const parentId = child.lineage.parentThreadId;
+    if (parentId === null) continue;
     if (child.lineage.sideChat === true) {
       const request = sideChatRequest(child);
-      if (parentId !== null && request !== null) {
-        requests.set(parentId, stronger(requests.get(parentId), request));
-      }
+      if (request !== null) requests.set(parentId, stronger(requests.get(parentId), request));
       continue;
     }
-    if (child.lineage.relationshipToParent !== "subagent") continue;
-    const request = rolledUpRequest(child, subagentRequest(child));
-    if (request === null) continue;
-    const parent = parentId === null ? undefined : threadOf(parentId);
-    const askedAt = child.pendingRuntimeRequest?.createdAt;
-    if (
-      request === "user_input" &&
-      parent !== undefined &&
-      askedAt !== undefined &&
-      wakeIsPending(parent, askedAt)
-    ) {
+    if (child.lineage.relationshipToParent !== "subagent" || threadAsks(child).length === 0) {
       continue;
     }
-    flag(parentId, request, new Set([child.id]));
+    const parent = threadOf(parentId);
+    const request = strongest(asksForUser(child, parent && { thread: parent }, 0));
+    if (request !== null) flag(parentId, request, new Set([child.id]));
   }
   for (const task of delegated) flag(task.parentThreadId, task.request, new Set());
   return requests.size === 0 ? EMPTY_SUBAGENT_REQUESTS : requests;
@@ -715,6 +789,30 @@ export function createEnvironmentThreadShellAtoms(input: {
     }).pipe(Atom.withLabel(`environment-local-subagent-requests:${environmentId}`));
   });
 
+  /**
+   * What a task reports to, or undefined when nobody known here can answer it for the user: a
+   * linked coordinator counts only while this client hears from its machine.
+   */
+  const taskCoordinator = (
+    get: Atom.AtomContext,
+    environmentId: EnvironmentId,
+    thread: OrchestrationV2ThreadShell,
+  ): TaskCoordinator | undefined => {
+    const from = thread.delegatedFrom;
+    if (from !== undefined && from.environmentId !== environmentId) {
+      const linked =
+        get(input.connectionPhaseAtom(from.environmentId)) === "connected"
+          ? get(environmentThreadIndexAtom(from.environmentId)).get(from.threadId)
+          : undefined;
+      return linked && { thread: linked, linkedFrom: environmentId };
+    }
+    const parentId =
+      thread.lineage.relationshipToParent === "subagent" ? thread.lineage.parentThreadId : null;
+    const parent =
+      parentId === null ? undefined : get(environmentThreadIndexAtom(environmentId)).get(parentId);
+    return parent && { thread: parent };
+  };
+
   // Flags for environments whose threads delegated tasks, counting what each task
   // or anything it delegated on asks. Each pass settles one more hop of a chain;
   // flags only grow, so environments delegating to each other settle too.
@@ -728,15 +826,26 @@ export function createEnvironmentThreadShellAtoms(input: {
       EnvironmentId,
       Array<{
         readonly runsIn: EnvironmentId;
-        readonly thread: OrchestrationV2ThreadShell;
+        readonly threadId: ThreadId;
         readonly parentThreadId: ThreadId;
+        readonly asks: RolledUpRequest | null;
       }>
     >();
+    // oxlint-disable-next-line effecttsgo/global-date -- Atom reads run outside an Effect runtime.
+    const now = Date.now();
     for (const runsIn of enabledEnvironmentIds(get(input.catalogValueAtom))) {
       for (const thread of get(environmentThreadsAtom(runsIn))) {
         const from = thread.delegatedFrom;
         if (from === undefined || from.environmentId === runsIn) continue;
-        const task = { runsIn, thread, parentThreadId: from.threadId };
+        const asks = asksForUser(thread, taskCoordinator(get, runsIn, thread), now, (until) =>
+          rereadAt(get, until),
+        );
+        const task = {
+          runsIn,
+          threadId: thread.id,
+          parentThreadId: from.threadId,
+          asks: strongest(asks),
+        };
         const tasks = tasksByDelegator.get(from.environmentId);
         if (tasks === undefined) tasksByDelegator.set(from.environmentId, [task]);
         else tasks.push(task);
@@ -753,11 +862,8 @@ export function createEnvironmentThreadShellAtoms(input: {
       changed = false;
       const next = new Map(flags);
       for (const [environmentId, tasks] of tasksByDelegator) {
-        const delegated = tasks.flatMap(({ runsIn, thread, parentThreadId }) => {
-          const request = stronger(
-            requestsOf(runsIn).get(thread.id),
-            rolledUpRequest(thread, subagentRequest(thread)),
-          );
+        const delegated = tasks.flatMap(({ runsIn, threadId, parentThreadId, asks }) => {
+          const request = stronger(requestsOf(runsIn).get(threadId), asks);
           return request === null ? [] : [{ parentThreadId, request }];
         });
         if (delegated.length === 0) continue;
@@ -1230,6 +1336,70 @@ export function createEnvironmentThreadShellAtoms(input: {
     return next;
   }).pipe(Atom.withLabel("environment-moved-copy-keys"));
 
+  const parentOf = (
+    get: Atom.AtomContext,
+    environmentId: EnvironmentId,
+    thread: OrchestrationV2ThreadShell,
+  ): AskingThreadParent | null => {
+    const from = thread.delegatedFrom;
+    if (from !== undefined) return { ...from, sideChat: false };
+    const threadId = isListedThreadLineage(thread.lineage) ? null : thread.lineage.parentThreadId;
+    const parent =
+      threadId === null ? undefined : get(environmentThreadIndexAtom(environmentId)).get(threadId);
+    return parent === undefined
+      ? null
+      : {
+          environmentId,
+          threadId: parent.id,
+          title: parent.title,
+          sideChat: thread.lineage.sideChat === true,
+        };
+  };
+
+  // Everything that waits on the user. Threads a tag or project filter hides are in: those narrow
+  // a view. A snoozed thread is out until it wakes, and a moved copy leaves it to where it went.
+  const askingThreadsAtom = Atom.make((get): ReadonlyArray<AskingThread> => {
+    const asking: AskingThread[] = [];
+    const movedCopies = get(movedCopyKeysAtom);
+    // oxlint-disable-next-line effecttsgo/global-date -- Atom reads run outside an Effect runtime.
+    const now = Date.now();
+    for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
+      for (const thread of get(environmentThreadsAtom(environmentId))) {
+        if (thread.archivedAt !== null) continue;
+        const guests = (thread.pendingGuestMessageCount ?? 0) > 0;
+        if (!guests && threadAsks(thread).length === 0) continue;
+        const { handoff } = thread;
+        if (
+          movedCopies.has(threadKey({ environmentId, threadId: thread.id })) ||
+          (handoff?.state === "departed" &&
+            get(environmentThreadIndexAtom(handoff.environmentId)).has(handoff.threadId))
+        ) {
+          continue;
+        }
+        const reread = (at: number) => rereadAt(get, at);
+        const asks = asksForUser(thread, taskCoordinator(get, environmentId, thread), now, reread);
+        if (!guests && asks.length === 0) continue;
+        const shell = scopedThread(
+          environmentId,
+          thread,
+          get(pendingSubagentRequestsAtom(environmentId)),
+          get(input.connectionPhaseAtom(environmentId)),
+        );
+        if (effectiveSnoozed(shell, { now: DateTime.formatIso(DateTime.makeUnsafe(now)) })) {
+          if (thread.snoozedUntil != null) reread(DateTime.toEpochMillis(thread.snoozedUntil));
+          continue;
+        }
+        asking.push({
+          environmentId,
+          thread,
+          asks,
+          parent: parentOf(get, environmentId, thread),
+        });
+      }
+    }
+    return asking;
+  }).pipe(Atom.withLabel("environment-asking-threads"));
+
   const anyEnvironmentHidingAtom = Atom.make((get) =>
     Array.from(enabledEnvironmentIds(get(input.catalogValueAtom))).some(
       (environmentId) => get(input.hiddenThreadTagsAtom(environmentId)) !== null,
@@ -1409,6 +1579,7 @@ export function createEnvironmentThreadShellAtoms(input: {
     listedThreadGroupsAtom,
     delegatedUnderParentAtom,
     pendingSubagentRequestsAtom,
+    askingThreadsAtom,
     threadShellsForProjectRefsAtom: (refs: ReadonlyArray<ScopedProjectRef>) =>
       threadShellsForProjectRefsAtomFamily(projectRefCollectionKey(refs)),
     threadShellAtom: (ref: ScopedThreadRef) => threadShellAtomFamily(threadKey(ref)),
