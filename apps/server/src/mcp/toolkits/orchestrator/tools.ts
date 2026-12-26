@@ -346,6 +346,9 @@ const ThreadForceStopTool = Tool.make("t3_thread_force_stop", {
   .annotate(Tool.Destructive, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromThreads);
 
+const hiddenWithoutThreadOrLinks = () =>
+  McpInvocationContext.hiddenFromOutsideClients() && McpInvocationContext.hiddenWhileLinksOff();
+
 const ThreadHandoffTool = Tool.make("t3_thread_handoff", {
   description:
     "Move THIS thread with its code and edits. Call this even if the destination is unlinked or unknown: the move card handles linking. Stop at a safe point when the user is leaving. `environmentId` suggests a machine. Call this instead of asking in chat, then end your turn. Put remaining work in `continuationPrompt`.",
@@ -358,7 +361,7 @@ const ThreadHandoffTool = Tool.make("t3_thread_handoff", {
   .annotate(Tool.Title, "Ask to move this thread to a linked environment")
   .annotate(Tool.Destructive, true)
   .annotate(Tool.OpenWorld, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileLinksOff);
+  .annotate(McpSchema.EnabledWhen, hiddenWithoutThreadOrLinks);
 
 const EnvironmentLinksTool = Tool.make("t3_environment_links", {
   description:
@@ -386,7 +389,7 @@ const EnvironmentLinkTool = Tool.make("t3_environment_link", {
   .annotate(Tool.Title, "Link another environment")
   .annotate(Tool.Destructive, false)
   .annotate(Tool.OpenWorld, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileLinksOff);
+  .annotate(McpSchema.EnabledWhen, hiddenWithoutThreadOrLinks);
 
 const EnvironmentUnlinkTool = Tool.make("t3_environment_unlink", {
   description:

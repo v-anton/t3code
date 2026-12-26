@@ -2,7 +2,6 @@ import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { expect, it } from "@effect/vitest";
 import {
   CommandId,
-  EnvironmentId,
   EventId,
   MessageId,
   NodeId,
@@ -34,6 +33,7 @@ import * as McpServer from "effect/ai/McpServer";
 
 import * as PersistenceFixtures from "../../testkit/PersistenceFixtures.ts";
 import * as ToolServices from "../../testkit/ToolServices.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
@@ -338,8 +338,7 @@ const textOf = ({ result, error }: Reply) =>
 const INVALID_PARAMS = -32602;
 const refusedByProfile = (reply: Reply) => textOf(reply).includes("T3 tool profile");
 
-const OUTSIDE_CLIENT: McpInvocationContext.McpInvocationScope = {
-  environmentId: EnvironmentId.make("environment"),
+const OUTSIDE_CLIENT: Omit<McpInvocationContext.McpInvocationScope, "environmentId"> = {
   requestNamespace: "client:session",
   thread: undefined,
   client: { sessionId: "session", label: "Claude Code", access: "full-access" },
@@ -360,6 +359,8 @@ const serveTools = Effect.fnUntraced(function* (
     threadGroupsEnabled: true,
     agentFeedback: { mode: "on-request" },
   });
+  const { environmentId } = yield* Context.get(services, ServerEnvironment.ServerEnvironment)
+    .getDescriptor;
   let served: McpServer.McpServer["Service"]["tools"] = [];
   yield* Layer.build(
     HttpRouter.serve(
@@ -385,7 +386,7 @@ const serveTools = Effect.fnUntraced(function* (
               ...overSettings,
             }),
             Context.add(McpHttpServer.McpClientAuthenticator, {
-              authenticate: () => Effect.succeed(OUTSIDE_CLIENT),
+              authenticate: () => Effect.succeed({ ...OUTSIDE_CLIENT, environmentId }),
             }),
             Context.add(ManagedProjectFolders.ManagedProjectFolders, {
               ...Context.get(services, ManagedProjectFolders.ManagedProjectFolders),
@@ -1013,6 +1014,26 @@ it.live("a dry run sees what an administrator's policy or a client's sign-in wou
         session.call("t3_tool_check", { tool, arguments: args }),
         ({ result }) => result?.structuredContent,
       );
+
+    const disagreements: Array<string> = [];
+    for (const [name, { inputSchema }] of yield* outside.listed) {
+      yield* Effect.forEach(
+        samplesOf(inputSchema, threadId),
+        Effect.fnUntraced(function* (args) {
+          const called = textOf(yield* outside.call(name, args));
+          if (
+            !/capability_denied|_credential_required|(?:running in|requires) a T3 thread/u.test(
+              called,
+            )
+          )
+            return;
+          const verdict = yield* verdictOf(outside, name, args);
+          if (verdict?.verdict !== "denied") disagreements.push(`${name}: ${called}`);
+        }),
+        { concurrency: 8 },
+      );
+    }
+    expect(disagreements).toEqual([]);
 
     const create = { projectId, prompt: "Look", schedule: webhook };
     const existing = { scheduledTaskId: task.id };

@@ -308,11 +308,14 @@ export const hiddenUnlessWorkflowEvents = (): boolean => {
   return scope !== undefined && scope.thread === undefined && scope.workflows === true;
 };
 
-/** `McpSchema.EnabledWhen` for tools that act on the thread's forge, hidden where it has none. */
+/**
+ * `McpSchema.EnabledWhen` for tools that act on the thread's forge, hidden where it has none and
+ * from an outside client, which has no thread. A linked environment is told so by the call.
+ */
 export const hiddenWithoutForge = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
-  return scope?.forge !== false;
+  return scope?.forge !== false && (scope?.client === undefined || scope.client.linked === true);
 };
 
 export type McpCapabilityError<C extends McpCapability> = C extends "preview"
