@@ -1073,6 +1073,14 @@ it.live("a dry run sees what an administrator's policy or a client's sign-in wou
     };
     const settings = Context.get(services, ServerSettings.ServerSettingsService);
     yield* settings.updateSettings({ workflowsEnabled: false });
+    const report = {
+      kind: "bug",
+      subject: "t3_queue",
+      expected: "A list",
+      actual: "An error",
+      workaround: "None",
+      userRequested: false,
+    };
     const docs = { name: "docs", server: { command: "docs" } };
     const script = {
       id: "run",
@@ -1094,6 +1102,8 @@ it.live("a dry run sees what an administrator's policy or a client's sign-in wou
       [outside, "t3_workflow", { action: "list" }, "Workflows are off"],
       [inThread, "device_list", {}, "Device support is off"],
       [inThread, "device_open", {}, "Device support is off"],
+      [inThread, "t3_feedback", report, "only when the user asks"],
+      [outside, "t3_feedback", { ...report, userRequested: true }, "no active thread turn"],
       [limitedLink, "t3_thread_import", moved, "agent's own mode"],
       [linked, "t3_thread_import", { ...moved, runtimeMode: "auto" }, "agent's own mode"],
     ] as const) {
@@ -1105,13 +1115,40 @@ it.live("a dry run sees what an administrator's policy or a client's sign-in wou
     expect(yield* verdictOf(linked, "t3_thread_import", moved)).toMatchObject({
       verdict: "allowed",
     });
+    const runId = RunId.make("run:live");
+    const running = { rootNodeId: NodeId.make("node:live"), providerInstanceId: instanceId };
+    yield* seedRun(threadId, running, runId).pipe(Effect.provide(services));
+    for (const [tool, args, asked] of [
+      ["t3_feedback", { ...report, userRequested: true }, "awaiting_approval"],
+      ["t3_environment_link", { hint: "The desktop" }, "pending"],
+      ["t3_thread_handoff", { continuationPrompt: "Go on" }, "proposed"],
+    ] as const) {
+      expect(yield* verdictOf(inThread, tool, args), tool).toMatchObject({
+        verdict: "needs_approval",
+      });
+      expect(textOf(yield* inThread.call(tool, args)), tool).toContain(asked);
+    }
+    const secret = { label: "Token", reason: "To sign in" };
+    expect(yield* verdictOf(inThread, "request_secret", secret)).toMatchObject({
+      verdict: "needs_approval",
+    });
+    const pasted = { ...secret, value: "pasted" };
+    expect(yield* verdictOf(inThread, "request_secret", pasted)).toMatchObject({
+      verdict: "allowed",
+    });
+    expect(yield* verdictOf(inThread, "device_screenshot", {})).toMatchObject({
+      verdict: "denied",
+      reason: expect.stringContaining("Device support is off"),
+    });
     const guides = { pullRequests: [{ url: "https://github.com/example/repo/pull/1" }] };
     for (const [switches, verdict] of [
       [{ enableAgentDeviceAccess: false, reviewGuidesEnabled: false }, "denied"],
       [{ enableAgentDeviceAccess: true, reviewGuidesEnabled: true }, "allowed"],
     ] as const) {
       yield* settings.updateSettings({ enableDeviceSupport: true, ...switches });
-      expect(yield* verdictOf(inThread, "device_list", {})).toMatchObject({ verdict: "allowed" });
+      for (const tool of ["device_list", "device_screenshot"]) {
+        expect(yield* verdictOf(inThread, tool, {}), tool).toMatchObject({ verdict: "allowed" });
+      }
       expect(yield* verdictOf(inThread, "device_open", {})).toMatchObject({ verdict });
       expect(yield* verdictOf(inThread, "write_pull_request_guides", guides)).toMatchObject({
         verdict,
