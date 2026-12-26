@@ -30,12 +30,23 @@ type ForkWorkspaceChoices = readonly [
 ];
 
 /**
- * Where a fork of `source` can work, the default first. A single choice needs no menu. The server
- * can still refuse `isolated` for what a client cannot see, such as a repository without commits.
+ * Where a fork of `source` can work, the default first. A single choice needs no menu, so what has
+ * not loaded yet leaves both: guessing `shared` would let the fork change its source's files
+ * unasked, while an `isolated` that cannot work is refused with its reason.
  */
 export function forkWorkspaceChoices(input: {
-  readonly isolatedThreadForks: boolean | undefined;
-  /** Undefined while unknown. */
+  readonly config:
+    | {
+        readonly environment: {
+          readonly capabilities: Pick<
+            ServerConfig["environment"]["capabilities"],
+            "isolatedThreadForks"
+          >;
+        };
+        readonly scratchWorkspaceRoot?: string | null | undefined;
+      }
+    | null
+    | undefined;
   readonly isGitRepo: boolean | undefined;
   readonly project:
     | (Parameters<typeof isScratchProject>[0] & {
@@ -43,7 +54,6 @@ export function forkWorkspaceChoices(input: {
       })
     | null
     | undefined;
-  readonly scratchWorkspaceRoot: string | null | undefined;
   readonly source:
     | {
         readonly worktreePath: string | null;
@@ -55,14 +65,13 @@ export function forkWorkspaceChoices(input: {
     | ReadonlyArray<Pick<OrchestrationV2CheckpointScope, "repositoryPath">>
     | undefined;
 }): ForkWorkspaceChoices {
-  const { project, source } = input;
+  const { config, project, source } = input;
   if (
-    input.isolatedThreadForks !== true ||
-    input.isGitRepo !== true ||
-    project == null ||
     source == null ||
-    isScratchProject(project, input.scratchWorkspaceRoot) ||
-    (project.trackedFolders?.length ?? 0) > 0 ||
+    (config != null && config.environment.capabilities.isolatedThreadForks !== true) ||
+    input.isGitRepo === false ||
+    (project != null && isScratchProject(project, config?.scratchWorkspaceRoot)) ||
+    (project?.trackedFolders?.length ?? 0) > 0 ||
     input.checkpointScopes?.some(isRepositoryCheckpointScope) === true ||
     // The server saves no files for a side chat, so its replies have none to start from.
     source.lineage.sideChat === true
@@ -92,22 +101,21 @@ export function readForkWorkspaceChoices(
   sourceThreadId: ThreadId,
 ): ForkWorkspaceChoices {
   const { environmentId } = threadRef;
-  const shell = registry.get(atoms.threadShellAtom(threadRef));
-  if (shell === null) return ["shared"];
-  const config = registry.get(atoms.configValueAtom(environmentId));
-  const project = registry.get(atoms.projectAtom({ environmentId, projectId: shell.projectId }));
   const projection = registry.get(atoms.threadAtom(threadRef))?.projection;
-  const cwd = projection?.thread.worktreePath ?? shell.worktreePath ?? project?.workspaceRoot;
+  const thread = projection?.thread ?? registry.get(atoms.threadShellAtom(threadRef));
+  if (thread === null) return ["shared"];
+  const config = registry.get(atoms.configValueAtom(environmentId));
+  const project = registry.get(atoms.projectAtom({ environmentId, projectId: thread.projectId }));
+  const cwd = thread.worktreePath ?? project?.workspaceRoot;
   const status = cwd
     ? registry.get(atoms.vcsStatusAtom({ environmentId, input: { cwd } }))
     : undefined;
   return forkWorkspaceChoices({
-    isolatedThreadForks: config?.environment.capabilities.isolatedThreadForks,
+    config,
     isGitRepo: status && AsyncResult.getOrElse(status, () => undefined)?.isRepo,
     project,
-    scratchWorkspaceRoot: config?.scratchWorkspaceRoot,
     source:
-      registry.get(atoms.threadShellAtom({ environmentId, threadId: sourceThreadId })) ?? shell,
+      registry.get(atoms.threadShellAtom({ environmentId, threadId: sourceThreadId })) ?? thread,
     checkpointScopes: projection?.checkpointScopes,
   });
 }
