@@ -1,11 +1,15 @@
 package expo.modules.t3nativecontrols
 
 import android.content.Context
+import android.os.Build
 import android.view.KeyEvent
 import android.view.Window
+import android.view.accessibility.AccessibilityNodeInfo
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import expo.modules.kotlin.records.Field
+import expo.modules.kotlin.records.Record
 import expo.modules.kotlin.viewevent.EventDispatcher
 import expo.modules.kotlin.views.ExpoView
 
@@ -17,9 +21,34 @@ class T3KeyboardCommandsModule : Module() {
       Prop("enabledCommands") { view: T3KeyboardCommandsView, commands: List<String> ->
         view.enabledCommands = commands.toSet()
       }
+      Prop("needsYouChords") { view: T3KeyboardCommandsView, chords: List<KeyChord> ->
+        view.needsYouChords = chords
+      }
       Events("onCommand")
     }
   }
+}
+
+/** A chord from the environment's keybindings, with the key named as in [keyName], lowercase. */
+class KeyChord : Record {
+  @Field val key: String = ""
+
+  @Field val meta: Boolean = false
+
+  @Field val ctrl: Boolean = false
+
+  @Field val shift: Boolean = false
+
+  @Field val alt: Boolean = false
+
+  /** A chord that would take a key from typing never matches. */
+  fun matches(event: KeyEvent): Boolean =
+    (ctrl || alt || meta || event.keyCode in KeyEvent.KEYCODE_F1..KeyEvent.KEYCODE_F12) &&
+      event.isCtrlPressed == ctrl &&
+      event.isAltPressed == alt &&
+      event.isMetaPressed == meta &&
+      event.isShiftPressed == shift &&
+      keyName(event)?.lowercase() == key
 }
 
 class T3KeyboardCommandsView(
@@ -28,6 +57,17 @@ class T3KeyboardCommandsView(
 ) : ExpoView(context, appContext) {
   private val onCommand by EventDispatcher()
   var enabledCommands = emptySet<String>()
+    set(value) {
+      field = value
+      // Android gives a view the focus at the first key press, and Enter then presses it. While
+      // the Needs you page has the keys that is this view, which nothing presses.
+      val queue = value.contains("needsYouKey")
+      if (queue == isFocusable) return
+      isFocusable = queue
+      isFocusableInTouchMode = queue
+      if (queue && rootView.findFocus() == null) requestFocus()
+    }
+  var needsYouChords = emptyList<KeyChord>()
   private val jumpModifier = JumpModifierTracker { held ->
     if (held && !enabledCommands.contains("thread.jump.1")) return@JumpModifierTracker false
     onCommand(mapOf("command" to if (held) "threadJumpHold" else "threadJumpRelease"))
@@ -35,6 +75,16 @@ class T3KeyboardCommandsView(
   }
 
   private var keyCapture: KeyCaptureCallback? = null
+
+  init {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) defaultFocusHighlightEnabled = false
+  }
+
+  // Its focus is for keys alone. A screen reader would read all it holds as one item.
+  override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+    super.onInitializeAccessibilityNodeInfo(info)
+    info.isFocusable = false
+  }
 
   // Keys reach views only along the focus path, and often nothing is focused, so capture them
   // where the activity's window receives them.
@@ -65,9 +115,30 @@ class T3KeyboardCommandsView(
 
   private fun handleKeyEvent(event: KeyEvent): Boolean {
     jumpModifier.onKeyEvent(event)
-    val command = commandFor(event)?.takeIf { enabledCommands.contains(it) } ?: return false
-    onCommand(mapOf("command" to command))
+    val command = commandFor(event)?.takeIf { enabledCommands.contains(it) }
+    val chord = event.action == KeyEvent.ACTION_DOWN && needsYouChords.any { it.matches(event) }
+    val press =
+      if (enabledCommands.contains("needsYouKey")) queuePress(event, focusedTarget()) else null
+    val payload = when {
+      command != null -> mapOf("command" to command)
+      chord -> mapOf("command" to "needsYou")
+      press != null -> mapOf("command" to "needsYouKey", "press" to press)
+      else -> return false
+    }
+    if (press?.get("target") == "control") requestFocus()
+    // A chord that is held down opens the page once.
+    if (!chord || event.repeatCount == 0) onCommand(payload)
     return true
+  }
+
+  /** Where a press lands: in a text field, on a control it would press, or on neither. */
+  private fun focusedTarget(): String {
+    val focused = appContext.currentActivity?.window?.currentFocus ?: return "queue"
+    return when {
+      focused.onCheckIsTextEditor() -> "text"
+      focused.isClickable && !focused.isInTouchMode -> "control"
+      else -> "queue"
+    }
   }
 
   override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
@@ -91,6 +162,59 @@ class T3KeyboardCommandsView(
         "thread.jump.${event.keyCode - KeyEvent.KEYCODE_1 + 1}"
       else -> null
     }
+  }
+}
+
+private val QUEUE_KEYS =
+  setOf("ArrowUp", "ArrowDown", "Enter", "Escape", "a", "d", "j", "k") + ('1'..'9').map { "$it" }
+
+/** The press the Needs you page gets, or null for one that is not for its keys. */
+private fun queuePress(event: KeyEvent, target: String): Map<String, Any>? {
+  val key = keyName(event)?.takeIf { event.action == KeyEvent.ACTION_DOWN && it in QUEUE_KEYS }
+  val ctrlOrNone = !event.isShiftPressed && !event.isAltPressed && !event.isMetaPressed
+  val sends = key == "Enter" && event.isCtrlPressed
+  val taken = !event.isCtrlPressed && when (target) {
+    "text" -> key == "Escape"
+    "control" -> key != "Enter"
+    else -> true
+  }
+  if (key == null || !ctrlOrNone || !(sends || taken)) return null
+  return mapOf(
+    "key" to key,
+    "modifier" to if (sends) "mod" else "none",
+    "repeat" to (event.repeatCount != 0),
+    "target" to target
+  )
+}
+
+private val NAMED_KEYS = mapOf(
+  KeyEvent.KEYCODE_DPAD_UP to "ArrowUp",
+  KeyEvent.KEYCODE_DPAD_DOWN to "ArrowDown",
+  KeyEvent.KEYCODE_DPAD_LEFT to "ArrowLeft",
+  KeyEvent.KEYCODE_DPAD_RIGHT to "ArrowRight",
+  KeyEvent.KEYCODE_ENTER to "Enter",
+  KeyEvent.KEYCODE_NUMPAD_ENTER to "Enter",
+  KeyEvent.KEYCODE_ESCAPE to "Escape",
+  KeyEvent.KEYCODE_TAB to "Tab",
+  KeyEvent.KEYCODE_DEL to "Backspace",
+  KeyEvent.KEYCODE_FORWARD_DEL to "Delete",
+  KeyEvent.KEYCODE_MOVE_HOME to "Home",
+  KeyEvent.KEYCODE_MOVE_END to "End",
+  KeyEvent.KEYCODE_PAGE_UP to "PageUp",
+  KeyEvent.KEYCODE_PAGE_DOWN to "PageDown"
+)
+
+/** The key as `KeyboardEvent.key` names it on the web, with letters lowercase. */
+private fun keyName(event: KeyEvent): String? {
+  val code = event.keyCode
+  val label = event.displayLabel.lowercaseChar()
+  return NAMED_KEYS[code] ?: when {
+    code in KeyEvent.KEYCODE_F1..KeyEvent.KEYCODE_F12 -> "F${code - KeyEvent.KEYCODE_F1 + 1}"
+    // A keyboard of another script has the letter where a Latin one does.
+    code in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z && label !in 'a'..'z' ->
+      ('a' + (code - KeyEvent.KEYCODE_A)).toString()
+    label.code == 0 -> null
+    else -> label.toString()
   }
 }
 

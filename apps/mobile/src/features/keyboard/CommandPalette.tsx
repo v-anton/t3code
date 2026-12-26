@@ -351,6 +351,21 @@ export function CommandPalette(props: {
         run: () => navigation.navigate("AddProject"),
       },
       {
+        key: "needsYou",
+        kind: "action",
+        title: gt`Open what needs you`,
+        searchTerms: [
+          "needs you",
+          "inbox",
+          "queue",
+          "approvals",
+          "questions",
+          "waiting",
+          "pending",
+        ],
+        run: () => runCommand("needsYou"),
+      },
+      {
         key: "settings",
         kind: "action",
         title: gt`Open settings`,

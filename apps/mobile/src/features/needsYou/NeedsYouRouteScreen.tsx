@@ -1,16 +1,24 @@
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import type { NeedsYouEntry } from "@t3tools/client-runtime/state/needs-you";
 import { createNeedsYouAnswers } from "@t3tools/client-runtime/state/needs-you-answers";
-import { needsYouLabel, needsYouRelation } from "@t3tools/client-runtime/state/needs-you-copy";
+import {
+  needsYouKeyHints,
+  needsYouLabel,
+  needsYouRelation,
+} from "@t3tools/client-runtime/state/needs-you-copy";
 import {
   createNeedsYouSessionAtom,
+  type NeedsYouFocusStatus,
+  type NeedsYouKeyPress,
   needsYouFocusStatus,
+  needsYouKeyAction,
   needsYouOpenCards,
   needsYouRows,
 } from "@t3tools/client-runtime/state/needs-you-session";
 import type { RequestAnswerPresses } from "@t3tools/client-runtime/state/request-answer-host";
 import {
   StackActions,
+  useIsFocused,
   useNavigation,
   usePreventRemove,
   type StaticScreenProps,
@@ -33,15 +41,23 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { useContentTopInset } from "../../components/ui/useBarInset";
+import { SEND_ANSWER_KEYS } from "../../lib/useAnswerPresses";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { needsYou } from "../../state/needsYou";
+import {
+  type HardwareKeyboardCommand,
+  useHardwareKeyboardCommand,
+} from "../keyboard/hardwareKeyboardCommands";
 import { WorkspaceListDetail } from "../layout/WorkspaceListDetail";
+import { firstDetailBesideList } from "../layout/workspace/workspace-selection-store";
 import { accessLabel } from "../threads/LinkRequestCard";
 import { NeedsYouKindIcon, NeedsYouList, useNeedsYouAsks } from "./NeedsYouList";
-import { NeedsYouRequest, type NeedsYouActions } from "./NeedsYouRequest";
+import { NeedsYouRequest, type NeedsYouActions, useCanAnswer } from "./NeedsYouRequest";
 
 /** `entry` names the request a link opens. */
 export type NeedsYouParams = { readonly entry?: string } | undefined;
+
+const NO_COMMANDS: ReadonlyArray<HardwareKeyboardCommand> = [];
 
 // iOS offers to save a masked field that leaves the window as a password, so a hidden card stays
 // in it. Android would let the Tab key reach one that does.
@@ -61,6 +77,9 @@ export function NeedsYouRouteScreen({ route }: StaticScreenProps<NeedsYouParams>
   const send = useAtomSet(sessionAtom);
   const [answers] = useState(() => createNeedsYouAnswers(appAtomRegistry, needsYou, sessionAtom));
   const presses = useRef<RequestAnswerPresses | null>(null);
+  const [usesKeys, setUsesKeys] = useState(false);
+  // Held with the entry as it was read: one that asks something else has nothing picked.
+  const [armed, setArmed] = useState<{ readonly entry: NeedsYouEntry; readonly index: number }>();
 
   // One request is always open beside the list, and none by itself over it.
   const { focused, picksFirst: beside } = session;
@@ -74,13 +93,23 @@ export function NeedsYouRouteScreen({ route }: StaticScreenProps<NeedsYouParams>
 
   const showList = () => send({ type: "focus", id: null, now: Date.now() });
   const covers = !beside && focused !== null;
+  const back = () => {
+    if (covers) showList();
+    else if (firstDetailBesideList(navigation)) return;
+    else if (navigation.canGoBack()) navigation.goBack();
+    else navigation.dispatch(StackActions.replace("Home"));
+  };
   usePreventRemove(covers, ({ data: { action } }) => {
     if (action.type === "GO_BACK" || action.type === "POP") showList();
     else navigation.dispatch(action);
   });
 
   const actions: NeedsYouActions = {
-    begin: answers.begin,
+    begin: (entry, retry) => {
+      if (!answers.begin(entry, retry)) return false;
+      setArmed(undefined);
+      return true;
+    },
     settle: (entry, failure) =>
       void answers.settle(
         entry,
@@ -101,6 +130,36 @@ export function NeedsYouRouteScreen({ route }: StaticScreenProps<NeedsYouParams>
     },
   };
 
+  const onKey = (press: NeedsYouKeyPress) => {
+    setUsesKeys(true);
+    if (press.target === "text" && press.key === "Escape") return Keyboard.dismiss();
+    const current = appAtomRegistry.get(sessionAtom);
+    const entry = current.focused;
+    const now = Date.now();
+    const action = needsYouKeyAction(current, press, entry && answers.readBody(entry), now);
+    switch (action?.type) {
+      case "move":
+        return send({ ...action, now });
+      case "next":
+        return actions.next();
+      case "back":
+        return back();
+      case "open":
+        return entry === null ? undefined : actions.open(entry);
+      case "send":
+      case "allow":
+      case "decline":
+        return presses.current?.[action.type]?.();
+      case "option":
+        // A press on a workflow's choice sends it at once, so a number only picks it.
+        if (entry?.kind === "workflow-question") setArmed({ entry, index: action.index });
+        else presses.current?.option?.(action.index);
+    }
+  };
+  useHardwareKeyboardCommand(useIsFocused() ? "needsYouKey" : NO_COMMANDS, (_command, press) => {
+    if (press) onKey(press);
+  });
+
   const requestOf = (entry: NeedsYouEntry) => {
     const shown = entry.id === focused?.id;
     return (
@@ -115,8 +174,8 @@ export function NeedsYouRouteScreen({ route }: StaticScreenProps<NeedsYouParams>
           entry={entry}
           session={session}
           status={shown ? status : null}
-          armed={null}
-          numbered={false}
+          armed={armed?.entry === entry ? armed.index : null}
+          numbered={usesKeys}
           presses={presses}
           actions={actions}
         />
@@ -126,14 +185,7 @@ export function NeedsYouRouteScreen({ route }: StaticScreenProps<NeedsYouParams>
 
   return (
     <View className="flex-1 bg-screen">
-      <AppBar
-        title={needsYouLabel(0, m)}
-        onBack={() => {
-          if (covers) showList();
-          else if (navigation.canGoBack()) navigation.goBack();
-          else navigation.dispatch(StackActions.replace("Home"));
-        }}
-      />
+      <AppBar title={needsYouLabel(0, m)} onBack={back} />
       <ScreenContent surface="screen" avoidsKeyboard>
         <View className="flex-1" style={{ paddingTop: topInset }}>
           <WorkspaceListDetail
@@ -158,6 +210,7 @@ export function NeedsYouRouteScreen({ route }: StaticScreenProps<NeedsYouParams>
               )
             }
           />
+          {usesKeys && focused !== null ? <QueueKeys entry={focused} status={status} /> : null}
         </View>
       </ScreenContent>
     </View>
@@ -251,5 +304,47 @@ function RequestHeading(props: {
         </Text>
       </View>
     </Pressable>
+  );
+}
+
+/** The keys that work on the request shown, and only those. */
+function QueueKeys(props: {
+  readonly entry: NeedsYouEntry;
+  readonly status: NeedsYouFocusStatus | null;
+}) {
+  const { entry, status } = props;
+  const gt = useGT();
+  const m = useMessages();
+  const insets = useSafeAreaInsets();
+  const hints = needsYouKeyHints(
+    entry,
+    {
+      status,
+      body: useAtomValue(needsYou.bodyAtom(entry)),
+      canAnswer: useCanAnswer(entry),
+      sendKeys: SEND_ANSWER_KEYS,
+    },
+    m,
+  );
+  return (
+    <View
+      accessibilityLabel={gt`Keyboard shortcuts`}
+      className="flex-row flex-wrap items-center gap-x-4 gap-y-1 border-t border-border px-4 pt-1.5"
+      style={{ paddingBottom: Math.max(insets.bottom, 6) }}
+    >
+      {hints.map(({ keys, does }) => (
+        <View key={keys.join()} className="flex-row items-center gap-1">
+          {keys.map((key) => (
+            <View
+              key={key}
+              className="min-w-5 items-center rounded-md border border-border-subtle bg-secondary px-1"
+            >
+              <Text className="text-xs text-foreground-muted">{key}</Text>
+            </View>
+          ))}
+          <Text className="text-xs text-foreground-muted">{does}</Text>
+        </View>
+      ))}
+    </View>
   );
 }

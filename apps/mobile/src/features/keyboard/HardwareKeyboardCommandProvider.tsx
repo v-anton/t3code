@@ -1,6 +1,6 @@
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { msg, useMessages } from "gt-react-native";
-import { Platform } from "react-native";
+import type { NeedsYouKeyPress } from "@t3tools/client-runtime/state/needs-you-session";
 import { resolveThreadReferenceCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import {
   createContext,
@@ -17,10 +17,7 @@ import {
 
 import { copyThreadReference } from "../../lib/copyThreadReference";
 
-import {
-  firstWorkspaceDetailOpen,
-  workspaceHasColumns,
-} from "../layout/workspace/workspace-selection-store";
+import { firstDetailBesideList } from "../layout/workspace/workspace-selection-store";
 import { T3KeyboardCommands } from "../../native/T3KeyboardCommands";
 import { useQuietThreadShell } from "../../state/entities";
 import type { GitActionProgress } from "../../state/use-vcs-action-state";
@@ -34,6 +31,7 @@ import {
   type HardwareKeyboardCommand,
 } from "./hardwareKeyboardCommands";
 import { threadJumpHints } from "./threadKeyboardShortcuts";
+import { useNeedsYouChords } from "./useNeedsYouChords";
 import { selectWorkspaceDetail } from "../layout/workspace/workspace-detail-selection";
 
 const EMPTY_COPY_FEEDBACK: GitActionProgress = {
@@ -121,6 +119,7 @@ export function HardwareKeyboardCommandProvider({
       }
     }
     if (pathname !== "/" || navigation.canGoBack()) commands.add("back");
+    if (paletteOpen) commands.delete("needsYouKey");
     if (activeThreadRef !== null) {
       commands.add("files");
       commands.add("agents");
@@ -129,10 +128,11 @@ export function HardwareKeyboardCommandProvider({
       if (pathname.split("/")[4] !== "terminal") commands.add("copyThreadReference");
     }
     return [...commands];
-  }, [activeThreadRef, pathname, registeredCommands, navigation]);
+  }, [activeThreadRef, paletteOpen, pathname, registeredCommands, navigation]);
+  const needsYouChords = useNeedsYouChords(pathname);
 
   const onCommand = useCallback(
-    (command: HardwareKeyboardCommand) => {
+    (command: HardwareKeyboardCommand, press?: NeedsYouKeyPress) => {
       if (command === "threadJumpHold" || command === "threadJumpRelease") {
         threadJumpHints.setModifierHeld(command === "threadJumpHold");
         return;
@@ -141,7 +141,13 @@ export function HardwareKeyboardCommandProvider({
         setPaletteOpen(true);
         return;
       }
-      if (dispatchHardwareKeyboardCommand(command)) return;
+      if (dispatchHardwareKeyboardCommand(command, press)) return;
+
+      if (command === "needsYou") {
+        setPaletteOpen(false);
+        navigation.navigate("NeedsYou", undefined, { pop: true });
+        return;
+      }
 
       if (command === "copyThreadReference") {
         if (copyTarget === null) return;
@@ -170,9 +176,7 @@ export function HardwareKeyboardCommandProvider({
         return;
       }
       if (command === "back") {
-        // Beside a visible list, the first detail page has nothing to go back to.
-        if (Platform.OS === "ios" && workspaceHasColumns() && firstWorkspaceDetailOpen(navigation))
-          return;
+        if (firstDetailBesideList(navigation)) return;
         if (navigation.canGoBack()) {
           navigation.goBack();
         } else {
@@ -209,7 +213,11 @@ export function HardwareKeyboardCommandProvider({
 
   return (
     <CommandPaletteContext value={palette}>
-      <T3KeyboardCommands enabledCommands={enabledCommands} onCommand={onCommand}>
+      <T3KeyboardCommands
+        enabledCommands={enabledCommands}
+        needsYouChords={needsYouChords}
+        onCommand={onCommand}
+      >
         {children}
       </T3KeyboardCommands>
       <GitActionProgressOverlay progress={copyFeedback} onDismiss={dismissCopyFeedback} />

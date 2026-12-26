@@ -1,3 +1,4 @@
+import type { NeedsYouKeyPress } from "@t3tools/client-runtime/state/needs-you-session";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ThreadJumpKeybindingCommand } from "@t3tools/contracts/keybindings";
 import { use, useEffect } from "react";
@@ -20,11 +21,18 @@ export type HardwareKeyboardCommand =
   | "copyThreadReference"
   | "toggleSidebar"
   | "cycleHost"
+  // Its chords come from the keybindings. See `useNeedsYouChords`.
+  | "needsYou"
+  // The keys of the Needs you page. They come with the press.
+  | "needsYouKey"
   // Native key capture reports the jump modifier held alone, and let go.
   | "threadJumpHold"
   | "threadJumpRelease";
 
-type CommandHandler = (command: HardwareKeyboardCommand) => boolean | void;
+type CommandHandler = (
+  command: HardwareKeyboardCommand,
+  press?: NeedsYouKeyPress,
+) => boolean | void;
 
 const handlers = new Map<HardwareKeyboardCommand, Set<CommandHandler>>();
 const registrationListeners = new Set<() => void>();
@@ -78,14 +86,17 @@ export function subscribeToHardwareKeyboardCommandRegistrations(listener: () => 
   return () => registrationListeners.delete(listener);
 }
 
-export function dispatchHardwareKeyboardCommand(command: HardwareKeyboardCommand): boolean {
+export function dispatchHardwareKeyboardCommand(
+  command: HardwareKeyboardCommand,
+  press?: NeedsYouKeyPress,
+): boolean {
   const commandHandlers = handlers.get(command);
   if (!commandHandlers) return false;
   const handlersInRegistrationOrder = Array.from(commandHandlers);
   for (let index = handlersInRegistrationOrder.length - 1; index >= 0; index -= 1) {
     const handler = handlersInRegistrationOrder[index];
     if (!handler) continue;
-    if (handler(command) !== false) return true;
+    if (handler(command, press) !== false) return true;
   }
   return false;
 }

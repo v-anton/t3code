@@ -209,10 +209,13 @@ export async function launchWorkspaceURL(): Promise<string | null> {
   return `${Linking.createURL("/")}threads/${encodeURIComponent(thread.environmentId)}/${encodeURIComponent(thread.threadId)}`;
 }
 
-/** Whether the workspace shows its first detail page, directly above its list. */
-export function firstWorkspaceDetailOpen(navigation: RootStackNavigation) {
+/**
+ * Whether going back would only empty the detail column: iOS shows the first detail page beside a
+ * visible list, without a back button.
+ */
+export function firstDetailBesideList(navigation: RootStackNavigation) {
   const state = rootStackState(navigation);
-  if (!state) return false;
+  if (Platform.OS !== "ios" || !workspaceHasColumns() || !state) return false;
   const { workspace, overlays } = workspaceRoutesOf(state.routes.slice(0, state.index + 1));
   const list = (name: string | undefined) => name === "Home" || name === "Settings";
   return overlays.length === 0 && !list(workspace.at(-1)?.name) && list(workspace.at(-2)?.name);
