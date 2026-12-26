@@ -422,13 +422,18 @@ const LiveCheckoutRow = Schema.Struct({
   ref: Schema.NullOr(CheckpointRef),
 });
 const decodeLiveCheckoutRows = Schema.decodeUnknownEffect(Schema.Array(LiveCheckoutRow));
-const ForkOriginRow = Schema.Struct({
-  scope_id: CheckpointScopeId,
+/** The snapshot a worktree made for a fork got its files from. */
+const ForkOrigin = Schema.Struct({
   cwd: Schema.String,
+  /** The fork's root scope, whose fork-point ref names the snapshot it started from. */
+  scopeId: CheckpointScopeId,
+  /** The run that snapshot was taken after, or the source thread for the one before its first run. */
   snapshot: Schema.String,
-  captured_at: Schema.NullOr(Schema.String),
+  /** Null once the source thread was rewound to before it. */
+  capturedAt: Schema.NullOr(Schema.String),
 });
-const decodeForkOriginRows = Schema.decodeUnknownEffect(Schema.Array(ForkOriginRow));
+export type ForkOrigin = typeof ForkOrigin.Type;
+const decodeForkOrigins = Schema.decodeUnknownEffect(Schema.Array(ForkOrigin));
 
 export interface WorkedFolder {
   readonly cwd: string;
@@ -456,17 +461,6 @@ export interface LiveCheckout {
    */
   readonly capturedAt: string | null;
   readonly ref: CheckpointRef | null;
-}
-
-/** The snapshot a worktree made for a fork got its files from. */
-export interface ForkOrigin {
-  readonly cwd: string;
-  /** The fork's root scope, whose fork-point ref names the snapshot it started from. */
-  readonly scopeId: CheckpointScopeId;
-  /** The run that snapshot was taken after, or the source thread for the one before its first run. */
-  readonly snapshot: string;
-  /** Null once the source thread was rewound to before it. */
-  readonly capturedAt: string | null;
 }
 
 export interface LiveCheckouts {
@@ -15235,13 +15229,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             FROM orchestration_v2_projection_threads d
             LEFT JOIN projection_projects p ON p.project_id = d.project_id
             LEFT JOIN json_each(d.payload_json, '$.workedFolders') w
-            WHERE d.deleted_at > (SELECT MIN(held_at) FROM captured JOIN live USING (scope_id))
+            WHERE d.deleted_at > (SELECT MIN(held_at) FROM captured)
               AND (w.value IS NOT NULL
                 OR json_type(d.payload_json, '$.workedFolders') IS NULL)
           ), ranked AS MATERIALIZED (
             SELECT h.cwd, coalesce(l.repository_path, l.workspace_root) AS repository_folder,
-              l.thread_folder, h.thread_id, l.scope_id IS NOT NULL AS live, h.scope_id,
-              h.held_at, h.snapshot_id,
+              l.thread_folder, h.thread_id, l.scope_id IS NOT NULL AS live, h.held_at, h.snapshot_id,
               ROW_NUMBER() OVER (
                 PARTITION BY h.cwd ORDER BY h.held_at DESC, h.ordinal_within_scope DESC
               ) = 1 AS newest,
@@ -15269,7 +15262,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ORDER BY r.cwd, r.thread_rank
         `.pipe(Effect.flatMap(decodeLiveCheckoutRows));
       const forks = yield* sql`
-          SELECT s.scope_id, c.captured_at,
+          SELECT s.scope_id AS "scopeId", c.captured_at AS "capturedAt",
             json_extract(f.payload_json, '$.worktreePath') AS cwd,
             coalesce(json_extract(f.payload_json, '$.forkedFrom.runId'), source.thread_id)
               AS snapshot
@@ -15292,7 +15285,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             AND CASE WHEN json_valid(f.payload_json)
               THEN json_extract(f.payload_json, '$.worktreePath') END IS NOT NULL
             AND json_extract(f.payload_json, '$.forkWorkspace.status') = 'ready'
-        `.pipe(Effect.flatMap(decodeForkOriginRows));
+        `.pipe(Effect.flatMap(decodeForkOrigins));
       return {
         checkouts: [...Map.groupBy(rows, (row) => row.cwd).values()].map((group): LiveCheckout => {
           const { cwd } = group[0]!;
@@ -15308,12 +15301,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ref: newest?.ref ?? null,
           };
         }),
-        forkOrigins: forks.map((row): ForkOrigin => ({
-          cwd: row.cwd,
-          scopeId: row.scope_id,
-          snapshot: row.snapshot,
-          capturedAt: row.captured_at,
-        })),
+        forkOrigins: forks,
       };
     }, Effect.mapError(shellSnapshotReadError));
 

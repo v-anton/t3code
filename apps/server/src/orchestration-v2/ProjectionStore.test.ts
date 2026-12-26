@@ -5041,6 +5041,13 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       yield* gone("gone unused");
       yield* work("stays with an old one", "deleted before", [{ minute: 1 }]);
       yield* work("gone before", "deleted before", [], { deletedAt: at(3) });
+      // Who works there now has not ended a turn, and the thread before that is gone.
+      yield* work("starts", "reopened", []);
+      yield* work("done first", "reopened", [{ minute: -3 }], { settledOverride: "settled" });
+      yield* work("gone then", "reopened", [], {
+        deletedAt: at(-1),
+        workedFolders: [{ cwd: "/live/reopened", until: iso(-2) }],
+      });
       yield* work("done inside", "fork/app", [{ minute: 4 }], { settledOverride: "settled" });
       yield* work("done inside before", "fork/web", [{ minute: 2 }], {
         settledOverride: "settled",
@@ -5095,6 +5102,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           { cwd: "/live/kept", ref: null, capturedAt: iso(2) },
           { cwd: "/live/left behind", ref: null, capturedAt: iso(2) },
           { cwd: "/live/library", ref: CheckpointRef.make("rooted@1"), capturedAt: iso(1) },
+          { cwd: "/live/reopened", ref: null, capturedAt: iso(-2) },
           { cwd: "/live/restored", ref: CheckpointRef.make("restored@1"), capturedAt: iso(4) },
           { cwd: "/live/restored, kept", ref: null, capturedAt: iso(4) },
           { cwd: "/live/shared", ref: CheckpointRef.make("done@6"), capturedAt: iso(6) },

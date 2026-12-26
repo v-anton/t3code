@@ -63,9 +63,16 @@ export const planThreadDeletion = Effect.fn("ThreadDeletion.planThreadDeletion")
     }
   });
 
-  const isWorking = projection.runs.some(
-    (run) => run.startedAt !== null && run.completedAt === null,
-  );
+  // Ended or not, a turn without its snapshot can have changed any of the folders until now. A side
+  // chat never has one.
+  const hasUnsavedWork =
+    projection.thread.lineage.sideChat !== true &&
+    projection.runs.some(
+      (run) =>
+        run.startedAt !== null &&
+        run.status !== "rolled_back" &&
+        (run.completedAt === null || run.checkpointId === null),
+    );
   yield* emitEvent({
     type: "thread.deleted",
     threadId: command.threadId,
@@ -75,7 +82,7 @@ export const planThreadDeletion = Effect.fn("ThreadDeletion.planThreadDeletion")
       ...projection.thread,
       deletedAt: projection.thread.deletedAt ?? now,
       workedFolders: input.workedFolders.flatMap((folder) => {
-        const until = isWorking ? DateTime.formatIso(now) : folder.until;
+        const until = hasUnsavedWork ? DateTime.formatIso(now) : folder.until;
         return until === null ? [] : [{ cwd: folder.cwd, until }];
       }),
       titleRegeneration: null,

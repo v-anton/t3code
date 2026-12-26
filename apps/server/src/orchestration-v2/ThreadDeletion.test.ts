@@ -1,6 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
+  CheckpointId,
   CommandId,
   EventId,
   MessageId,
@@ -364,5 +365,50 @@ it.effect("ends the running provider turn and thread of a run it cancels", () =>
     assert.notEqual(providerTurn.status, "running");
     assert.deepEqual(providerTurn.completedAt, deletedAt);
     assert.equal(deleted.providerThreads[0]?.status, "idle");
+  }).pipe(Effect.provide(IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)))),
+);
+
+it.effect("remembers when the thread last worked in each folder", () =>
+  Effect.gen(function* () {
+    const base = makeProjection();
+    const idAllocator = yield* IdAllocator.IdAllocatorV2;
+    const saved = { cwd: "/workspace/feature", until: "2026-09-02T00:00:00.000Z" };
+    const kept = Effect.fnUntraced(function* (
+      runs: OrchestrationV2ThreadProjection["runs"],
+      sideChat = false,
+    ) {
+      const { events } = yield* planThreadDeletion({
+        command,
+        projection: {
+          ...base,
+          runs,
+          thread: { ...base.thread, lineage: { ...base.thread.lineage, sideChat } },
+        },
+        attachmentIds: [],
+        workedFolders: [saved, { cwd: "/tracked", until: null }],
+        now: deletedAt,
+        idAllocator,
+      });
+      const [deleted] = events;
+      return deleted?.type === "thread.deleted" ? deleted.payload.workedFolders : undefined;
+    });
+    const now = DateTime.formatIso(deletedAt);
+    const everywhereUntilNow = [
+      { ...saved, until: now },
+      { cwd: "/tracked", until: now },
+    ];
+    const running = base.runs.filter((run) => run.status === "running");
+    const ended = base.runs.filter((run) => run.status === "completed");
+
+    assert.deepEqual(yield* kept([]), [saved]);
+    assert.deepEqual(yield* kept(running), everywhereUntilNow);
+    // Its snapshot is still being taken.
+    assert.deepEqual(yield* kept(ended), everywhereUntilNow);
+    assert.deepEqual(
+      yield* kept(ended.map((run) => ({ ...run, checkpointId: CheckpointId.make("saved") }))),
+      [saved],
+    );
+    assert.deepEqual(yield* kept(ended.map((run) => ({ ...run, status: "rolled_back" }))), [saved]);
+    assert.deepEqual(yield* kept(running, true), [saved]);
   }).pipe(Effect.provide(IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)))),
 );
