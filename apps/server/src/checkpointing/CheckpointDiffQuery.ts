@@ -181,10 +181,14 @@ const isTurnDiffResult = Schema.is(OrchestrationGetTurnDiffResult);
 const cutToBytes = (text: string, maxBytes: number) =>
   new TextDecoder().decode(Buffer.from(text).subarray(0, Math.max(0, maxBytes)), { stream: true });
 
-/** The whole lines that fit, without the marker a process cut off at its limit leaves. */
+const jsonBytes = (text: string) => Buffer.byteLength(JSON.stringify(text));
+
+/** The leading lines whose JSON fits, without the marker a process cut off at its limit leaves. */
 function cutToLines(patch: string, maxBytes: number) {
-  const cut = cutToBytes(patch.replace(CHECKPOINT_DIFF_TRUNCATED_MARKER, ""), maxBytes);
-  return cut.slice(0, cut.lastIndexOf("\n") + 1);
+  const lines = patch.replace(CHECKPOINT_DIFF_TRUNCATED_MARKER, "").split(/(?<=\n)/u);
+  let bytes = 2;
+  const cut = lines.findIndex((line) => (bytes += jsonBytes(line) - 2) > maxBytes);
+  return lines.slice(0, cut === -1 ? lines.length : cut).join("");
 }
 
 /** Whether a changed file is one of `paths` or inside one. Git only ever sees the names it printed. */
@@ -289,8 +293,8 @@ export const make = Effect.gen(function* () {
         .diffCheckpoints({
           ...comparison,
           ...(filePaths === undefined ? {} : { filePaths }),
-          // One extra byte distinguishes an exact fit from a truncated patch.
-          maxOutputBytes: remainingBytes + 1,
+          // Tells an exact fit from a cut patch, which loses up to three bytes of a split character.
+          maxOutputBytes: remainingBytes + 4,
         })
         .pipe(Effect.withSpan("checkpoint.turnDiff.diffCheckpoints"));
       const batch = collapseBinaryFormatPatches(rawPatch);
@@ -831,9 +835,9 @@ export const make = Effect.gen(function* () {
       let cut = section.files.length > 0;
       if (section.comparison !== undefined && cut && patchBytes > 0) {
         const read = yield* readPatch(section.comparison, section.files, patchBytes);
-        cut = read.truncated;
+        cut = read.truncated || jsonBytes(read.patch) > patchBytes;
         patch = cut ? cutToLines(read.patch, patchBytes) : read.patch;
-        patchBytes = cut ? 0 : patchBytes - Buffer.byteLength(patch);
+        patchBytes = cut ? 0 : patchBytes - jsonBytes(patch);
       }
       truncated ||= cut || omittedFiles > 0;
       repositories.push({
