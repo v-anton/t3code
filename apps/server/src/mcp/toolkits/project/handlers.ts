@@ -824,6 +824,19 @@ const launchesThread = McpToolAccess.startsThreads(
   },
 );
 
+const savesProjectSettings = (
+  input: Pick<
+    Project.ProjectUpdateInput,
+    "scripts" | "defaultModelSelection" | "defaultThreadEnvMode" | "autoPull"
+  >,
+) =>
+  McpToolAccess.savesSettings({
+    defaultProjectScripts: input.scripts,
+    defaultModelSelection: input.defaultModelSelection,
+    defaultThreadEnvMode: input.defaultThreadEnvMode,
+    defaultAutoPull: input.autoPull,
+  });
+
 export const layer = McpToolAccess.toLayer("orchestration", ProjectToolkit, {
   t3_thread_launch: McpToolAccess.afterForwarding(
     McpToolAccess.withFacts(launchesThread, (input) =>
@@ -1027,75 +1040,82 @@ export const layer = McpToolAccess.toLayer("orchestration", ProjectToolkit, {
       return (yield* withSavedProjectSettings)(result.value);
     }),
   ),
-  t3_project_create: McpToolAccess.writesEnvironment(
-    ({ workspaceRoot, ...input }) =>
-      Effect.gen(function* () {
-        const projects = yield* Project.ProjectService;
-        if (workspaceRoot === undefined) {
-          // Only updates record model defaults; reject defaults that creation would silently drop.
-          if (
-            (input.scripts?.length ?? 0) > 0 ||
-            (input.trackedFolders?.length ?? 0) > 0 ||
-            input.createWorkspaceRootIfMissing !== undefined ||
-            (input.defaultModelSelection !== undefined && input.defaultModelSelection !== null)
-          )
+  t3_project_create: McpToolAccess.withFacts(
+    McpToolAccess.writesEnvironment(
+      ({ workspaceRoot, ...input }) =>
+        Effect.gen(function* () {
+          const projects = yield* Project.ProjectService;
+          if (workspaceRoot === undefined) {
+            // Only updates record model defaults; reject defaults that creation would silently drop.
+            if (
+              (input.scripts?.length ?? 0) > 0 ||
+              (input.trackedFolders?.length ?? 0) > 0 ||
+              input.createWorkspaceRootIfMissing !== undefined ||
+              (input.defaultModelSelection !== undefined && input.defaultModelSelection !== null)
+            )
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message:
+                  "A project started from its title takes only a title; set scripts or defaultModelSelection afterwards with t3_project_update.",
+              });
+            const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
+            const created = yield* folders
+              .createNamedProject({
+                name: input.title,
+                ...(input.scripts === undefined ? {} : { scripts: input.scripts }),
+              })
+              .pipe(
+                Effect.mapError(
+                  (error) =>
+                    new OrchestratorMcpFailure({
+                      code: "orchestration_error",
+                      message: error.message,
+                    }),
+                ),
+              );
+            const project = yield* projects.getById(created.projectId).pipe(
+              Effect.mapError(unavailable),
+              Effect.flatMap(
+                Option.match({
+                  onNone: () => Effect.fail(unavailable()),
+                  onSome: Effect.succeed,
+                }),
+              ),
+            );
+            return {
+              ...(yield* withSavedProjectSettingsAfterCreate)(project),
+              ...(created.commitError === undefined ? {} : { commitError: created.commitError }),
+            };
+          }
+          if (input.defaultModelSelection !== undefined && input.defaultModelSelection !== null)
             return yield* new OrchestratorMcpFailure({
               code: "invalid_request",
               message:
-                "A project started from its title takes only a title; set scripts or defaultModelSelection afterwards with t3_project_update.",
+                "Creating a project does not set its default model; set defaultModelSelection afterwards with t3_project_update.",
             });
-          const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
-          const created = yield* folders
-            .createNamedProject({
-              name: input.title,
-              ...(input.scripts === undefined ? {} : { scripts: input.scripts }),
-            })
-            .pipe(
-              Effect.mapError(
-                (error) =>
-                  new OrchestratorMcpFailure({
-                    code: "orchestration_error",
-                    message: error.message,
-                  }),
-              ),
-            );
-          const project = yield* projects
-            .getById(created.projectId)
-            .pipe(
-              Effect.mapError(unavailable),
-              Effect.flatMap(
-                Option.match({ onNone: () => Effect.fail(unavailable()), onSome: Effect.succeed }),
-              ),
-            );
-          return {
-            ...(yield* withSavedProjectSettingsAfterCreate)(project),
-            ...(created.commitError === undefined ? {} : { commitError: created.commitError }),
-          };
-        }
-        if (input.defaultModelSelection !== undefined && input.defaultModelSelection !== null)
-          return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message:
-              "Creating a project does not set its default model; set defaultModelSelection afterwards with t3_project_update.",
-          });
-        const commandId = yield* newCommandId();
-        const created = yield* projects
-          .create({ ...input, workspaceRoot, commandId, projectId: ProjectId.make(commandId) })
-          .pipe(Effect.mapError(projectFailure));
-        return (yield* withSavedProjectSettingsAfterCreate)(created);
-      }),
-    // Linked work may bring the repository it works in; an existing
-    // registered workspace is still refused.
-    { linkedCallers: "allowed" },
+          const commandId = yield* newCommandId();
+          const created = yield* projects
+            .create({ ...input, workspaceRoot, commandId, projectId: ProjectId.make(commandId) })
+            .pipe(Effect.mapError(projectFailure));
+          return (yield* withSavedProjectSettingsAfterCreate)(created);
+        }),
+      // Linked work may bring the repository it works in; an existing
+      // registered workspace is still refused.
+      { linkedCallers: "allowed" },
+    ),
+    savesProjectSettings,
   ),
-  t3_project_update: McpToolAccess.writesEnvironment((input) =>
-    Effect.gen(function* () {
-      const projects = yield* Project.ProjectService;
-      const updated = yield* projects
-        .update({ ...input, commandId: yield* newCommandId() })
-        .pipe(Effect.mapError(projectFailure));
-      return (yield* withSavedProjectSettings)(updated);
-    }),
+  t3_project_update: McpToolAccess.withFacts(
+    McpToolAccess.writesEnvironment((input) =>
+      Effect.gen(function* () {
+        const projects = yield* Project.ProjectService;
+        const updated = yield* projects
+          .update({ ...input, commandId: yield* newCommandId() })
+          .pipe(Effect.mapError(projectFailure));
+        return (yield* withSavedProjectSettings)(updated);
+      }),
+    ),
+    savesProjectSettings,
   ),
   t3_project_delete: McpToolAccess.writesEnvironment((input) =>
     Effect.gen(function* () {

@@ -2,6 +2,7 @@ import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { expect, it } from "@effect/vitest";
 import {
   CommandId,
+  EnvironmentId,
   EventId,
   MessageId,
   NodeId,
@@ -38,8 +39,10 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
+import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
+import type * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import * as McpToolAccessTestkit from "./McpToolAccess.testkit.ts";
 
@@ -275,7 +278,12 @@ const openSession = Effect.fnUntraced(function* (
   {
     exposure,
     providerInstanceId = instanceId,
-  }: { readonly exposure?: string; readonly providerInstanceId?: ProviderInstanceId } = {},
+    authorization,
+  }: {
+    readonly exposure?: string;
+    readonly providerInstanceId?: ProviderInstanceId;
+    readonly authorization?: string;
+  } = {},
 ) {
   const registry = Context.get(services, McpSessionRegistry.McpSessionRegistry);
   const httpClient = yield* HttpClient.HttpClient;
@@ -286,7 +294,7 @@ const openSession = Effect.fnUntraced(function* (
   });
   const headers: Record<string, string> = {
     accept: "application/json, text/event-stream",
-    authorization: config.t3.authorizationHeader,
+    authorization: authorization ?? config.t3.authorizationHeader,
     ...(exposure === undefined ? {} : { "t3-tool-exposure": exposure }),
   };
   const post = (method: string, params: object) =>
@@ -330,8 +338,17 @@ const textOf = ({ result, error }: Reply) =>
 const INVALID_PARAMS = -32602;
 const refusedByProfile = (reply: Reply) => textOf(reply).includes("T3 tool profile");
 
+const OUTSIDE_CLIENT: McpInvocationContext.McpInvocationScope = {
+  environmentId: EnvironmentId.make("environment"),
+  requestNamespace: "client:session",
+  thread: undefined,
+  client: { sessionId: "session", label: "Claude Code", access: "full-access" },
+  capabilities: new Set(["orchestration", "worktree", "pull-requests"]),
+  issuedAt: 0,
+};
+
 const serveTools = Effect.fnUntraced(function* (
-  settingsUnreadable: Effect.Effect<boolean, ServerSettingsError> = Effect.succeed(false),
+  overSettings: Partial<ServerSettings.ServerSettingsService["Service"]> = {},
   layerThreads: typeof layerUnreachableThreads = layerUnreachableThreads,
 ) {
   const services = yield* Layer.build(
@@ -365,7 +382,10 @@ const serveTools = Effect.fnUntraced(function* (
           services.pipe(
             Context.add(ServerSettings.ServerSettingsService, {
               ...settings,
-              hidesCapabilityProfile: settingsUnreadable,
+              ...overSettings,
+            }),
+            Context.add(McpHttpServer.McpClientAuthenticator, {
+              authenticate: () => Effect.succeed(OUTSIDE_CLIENT),
             }),
             Context.add(ManagedProjectFolders.ManagedProjectFolders, {
               ...Context.get(services, ManagedProjectFolders.ManagedProjectFolders),
@@ -458,7 +478,10 @@ it.live("a change of profile holds from the next call of a session that is alrea
     const unreadable = yield* Ref.make<Effect.Effect<boolean, ServerSettingsError>>(
       Effect.succeed(false),
     );
-    const { services } = yield* serveTools(Effect.flatten(Ref.get(unreadable)), layerLiveThreads);
+    const { services } = yield* serveTools(
+      { hidesCapabilityProfile: Effect.flatten(Ref.get(unreadable)) },
+      layerLiveThreads,
+    );
     const threads = Context.get(services, ThreadManagement.ThreadManagementService);
     const threadId = ThreadId.make("thread:changing-profile");
     yield* seedThread(threadId, []).pipe(Effect.provide(services));
@@ -936,5 +959,114 @@ it.live("a dry run sees what a call's arguments would have refused", () =>
       verdict: "denied",
       decidedBy: "tool_profile",
     });
+  }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.live("a dry run sees what an administrator's policy or a client's sign-in would refuse", () =>
+  Effect.gen(function* () {
+    const { services } = yield* serveTools(
+      {
+        managedPolicy: {
+          organization: "Example Corp",
+          lockedSettings: [
+            "defaultProjectScripts",
+            "defaultTheme",
+            "eagerMcpServers",
+            "mcpServers.docs",
+            "sourceControlWritingStyle.customInstructions",
+          ],
+          limits: { webhookTasks: false },
+        },
+      },
+      layerLiveThreads,
+    );
+    const threadId = ThreadId.make("thread:managed");
+    yield* seedThread(threadId, []).pipe(Effect.provide(services));
+    const { id: projectId } = yield* Context.get(services, ProjectService.ProjectService).create({
+      commandId: CommandId.make("project:managed"),
+      projectId: ProjectId.make("project:managed"),
+      title: "Managed",
+      workspaceRoot: yield* Context.get(services, FileSystem.FileSystem).makeTempDirectoryScoped(),
+      defaultModelSelection: { instanceId, model: "gpt-5" },
+    });
+    const webhook = { type: "webhook" } as const;
+    const { task } = yield* Context.get(services, ScheduledTaskService.ScheduledTaskService).upsert(
+      {
+        title: "Look",
+        prompt: "Look",
+        enabled: false,
+        schedule: webhook,
+        projectId,
+        threadId: null,
+        workspaceStrategy: { type: "root" },
+        modelSelection: { instanceId, model: "gpt-5" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        createdBy: "user",
+        creationSource: "web",
+      },
+    );
+    const inThread = yield* openSession(services, threadId);
+    const outside = yield* openSession(services, threadId, { authorization: "Bearer outside" });
+    const verdictOf = (session: typeof inThread, tool: string, args: Arguments) =>
+      Effect.map(
+        session.call("t3_tool_check", { tool, arguments: args }),
+        ({ result }) => result?.structuredContent,
+      );
+
+    const create = { projectId, prompt: "Look", schedule: webhook };
+    const existing = { scheduledTaskId: task.id };
+    const docs = { name: "docs", server: { command: "docs" } };
+    const script = {
+      id: "run",
+      name: "Run",
+      command: "ls",
+      icon: "play",
+      runOnWorktreeCreate: false,
+    };
+    for (const [session, tool, args, refusal] of [
+      [inThread, "schedule_task", create, "does not allow webhook tasks"],
+      [inThread, "schedule_task", { ...existing, enabled: true }, "does not allow webhook tasks"],
+      [
+        inThread,
+        "t3_mcp_server_update",
+        { name: "other", server: { command: "other", eager: true } },
+        "A policy sets which servers start",
+      ],
+      [outside, "list_issues", { projectId }, "issues"],
+    ] as const) {
+      expect(yield* verdictOf(session, tool, args), encodeJson([tool, args])).toMatchObject({
+        verdict: "denied",
+      });
+      expect(textOf(yield* session.call(tool, args)), encodeJson([tool, args])).toContain(refusal);
+    }
+    for (const [tool, args, verdict] of [
+      ["schedule_task", { ...create, enabled: false }, "allowed"],
+      ["schedule_task", { ...existing, title: "Look again" }, "allowed"],
+      [
+        "schedule_task",
+        { ...existing, enabled: true, schedule: { type: "interval", everyMs: 3_600_000 } },
+        "allowed",
+      ],
+      ["list_issues", { projectId }, "allowed"],
+      ["t3_theme_set", { themeId: "ocean" }, "unknown"],
+      ["t3_theme_set", { appearance: "dark" }, "allowed"],
+      [
+        "t3_environment_preferences_update",
+        { sourceControlWritingStyle: { customInstructions: "Short" } },
+        "unknown",
+      ],
+      ["t3_environment_preferences_update", { environmentName: "Box" }, "allowed"],
+      ["t3_mcp_server_update", docs, "unknown"],
+      ["t3_mcp_server_update", { ...docs, name: "other" }, "allowed"],
+      ["t3_project_update", { projectId, scripts: [script] }, "unknown"],
+      ["t3_project_update", { projectId, title: "Renamed" }, "allowed"],
+      ["t3_project_create", { title: "New", workspaceRoot: "/new", scripts: [script] }, "unknown"],
+      ["t3_project_create", { title: "New" }, "allowed"],
+    ] as const) {
+      expect(yield* verdictOf(inThread, tool, args), encodeJson([tool, args])).toMatchObject({
+        verdict,
+      });
+    }
   }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
 );

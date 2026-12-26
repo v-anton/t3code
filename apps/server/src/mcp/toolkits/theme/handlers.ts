@@ -54,8 +54,8 @@ export const layer = McpToolAccess.toLayer("theme", ThemeToolkit, {
       };
     }),
   ),
-  t3_theme_set: McpToolAccess.writesEnvironment(
-    ({ themeId, theme, appearance, sidebarRowLayout }, check) =>
+  t3_theme_set: McpToolAccess.withFacts(
+    McpToolAccess.writesEnvironment(({ themeId, theme, appearance, sidebarRowLayout }, check) =>
       Effect.gen(function* () {
         if (
           (themeId === undefined && theme !== undefined) ||
@@ -103,6 +103,13 @@ export const layer = McpToolAccess.toLayer("theme", ThemeToolkit, {
         return yield* scope.thread === undefined
           ? set
           : executor.withLock(scope.thread.threadId, set);
+      }),
+    ),
+    ({ themeId, appearance, sidebarRowLayout }) =>
+      McpToolAccess.savesSettings({
+        defaultTheme: themeId,
+        defaultAppearance: appearance,
+        defaultSidebarRowLayout: sidebarRowLayout,
       }),
   ),
 });

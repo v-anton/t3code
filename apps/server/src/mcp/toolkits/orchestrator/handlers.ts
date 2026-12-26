@@ -1,5 +1,8 @@
 import type { ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
-import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import {
+  OrchestratorMcpFailure,
+  type OrchestratorMcpUpdateScheduledTaskInput,
+} from "@t3tools/contracts/orchestratorMcp";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
 
@@ -30,10 +33,13 @@ const UNMATCHED_WAIT_CODES = {
   foreground_subagent: "task_owned_by_foreground_subagent",
 } as const;
 
-const editsScheduledTask = Effect.fnUntraced(function* (scheduledTaskId: ScheduledTaskId) {
+const editsScheduledTask = Effect.fnUntraced(function* (
+  scheduledTaskId: ScheduledTaskId,
+  change?: Pick<OrchestratorMcpUpdateScheduledTaskInput, "enabled" | "schedule">,
+) {
   const scope = yield* McpInvocationContext.McpInvocationContext;
   const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-  yield* service.assertScheduledTaskEditable(scope, scheduledTaskId);
+  yield* service.assertScheduledTaskEditable(scope, scheduledTaskId, change);
   return {};
 });
 
@@ -175,7 +181,12 @@ const handlers = {
         { refused: "schedule tasks in this environment" },
         "environment",
       ),
-      ({ clientRequestId }) => firstRequest("schedule_task", clientRequestId),
+      ({ clientRequestId, enabled = true, schedule }) =>
+        Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          if (schedule !== undefined) yield* service.assertScheduleAllowed({ enabled, schedule });
+          return yield* firstRequest("schedule_task", clientRequestId);
+        }),
     ),
     McpToolAccess.withFacts(
       McpToolAccess.writes(
@@ -206,8 +217,10 @@ const handlers = {
             });
           }),
       ),
-      ({ scheduledTaskId }) =>
-        scheduledTaskId === undefined ? Effect.succeed({}) : editsScheduledTask(scheduledTaskId),
+      ({ scheduledTaskId, enabled, schedule }) =>
+        scheduledTaskId === undefined
+          ? Effect.succeed({})
+          : editsScheduledTask(scheduledTaskId, { enabled, schedule }),
     ),
   ),
   list_scheduled_tasks: McpToolAccess.reads((input) =>
