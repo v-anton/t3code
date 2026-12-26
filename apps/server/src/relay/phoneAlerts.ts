@@ -1,4 +1,4 @@
-import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ForwardCompatibleArray, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { RelayAgentAwarenessPhase } from "@t3tools/contracts/relay";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -8,9 +8,10 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { AGENT_ACTIVITY_ALERTS_SECRET } from "../cloud/config.ts";
 
 /**
- * A state phones alert on: a request the thread waits on, or a run's result. The record lives from
- * the state's first appearance until the thread moves on, so phones are told once however often
- * the publish is held, retried or cut short by a restart.
+ * A state phones alert on: a request the thread waits on, or a run's result. A request's record
+ * lives until the request ends, and a result's until the next run, even while the thread shows
+ * something else. So phones are told once however often the publish is held, retried or cut short
+ * by a restart.
  */
 export interface PhoneAlert {
   readonly phase: RelayAgentAwarenessPhase;
@@ -30,13 +31,13 @@ export interface PhoneAlert {
 }
 
 const SavedPhoneAlerts = Schema.fromJsonString(
-  Schema.Array(
+  ForwardCompatibleArray(
     Schema.Struct({
       threadId: ThreadId,
       phase: RelayAgentAwarenessPhase,
       sourceId: Schema.NullOr(Schema.String),
       proofId: Schema.String,
-      status: Schema.Literals(["owed", "told", "read"]),
+      status: Schema.Literals(["confirming", "owed", "told", "read"]),
     }),
   ),
 );
@@ -63,21 +64,27 @@ export const makePhoneAlerts = Effect.fnUntraced(function* (
     Effect.map(Option.getOrElse((): typeof SavedPhoneAlerts.Type => [])),
     Effect.orElseSucceed((): typeof SavedPhoneAlerts.Type => []),
   );
-  const alerts = new Map<ThreadId, PhoneAlert>(
-    saved.map(({ threadId, ...alert }) => [threadId, { ...alert, sentUpdatedAt: null }]),
-  );
+  const requests = new Map<ThreadId, PhoneAlert>();
+  const results = new Map<ThreadId, PhoneAlert>();
+  for (const { threadId, ...alert } of saved) {
+    (isWaitingPhase(alert.phase) ? requests : results).set(threadId, {
+      ...alert,
+      sentUpdatedAt: null,
+    });
+  }
 
+  // A told request keeps its id until it is answered: a restart publishes it again. A told or read
+  // result matters only behind a request it can return from. A read one also matters while the
+  // relay's card for it still has to clear.
+  const isSaved = (threadId: ThreadId, alert: PhoneAlert) =>
+    isWaitingPhase(alert.phase) ||
+    isUntold(alert) ||
+    requests.has(threadId) ||
+    (alert.status === "read" && pendingRemovals.has(threadId));
   const encoded = Effect.suspend(() =>
     encodeSavedPhoneAlerts(
-      [...alerts].flatMap(([threadId, { phase, sourceId, proofId, status }]) =>
-        // A told request keeps its id until it is answered: a restart publishes it again. A read
-        // result matters only while the relay's card for it still has to clear.
-        status !== "confirming" &&
-        (isWaitingPhase(phase) ||
-          status === "owed" ||
-          (status === "read" && pendingRemovals.has(threadId)))
-          ? [{ threadId, phase, sourceId, proofId, status }]
-          : [],
+      [...requests, ...results].flatMap(([threadId, alert]) =>
+        isSaved(threadId, alert) ? [{ threadId, ...alert }] : [],
       ),
     ),
   );
@@ -93,17 +100,25 @@ export const makePhoneAlerts = Effect.fnUntraced(function* (
     Effect.catch((error) => Effect.logWarning("failed to save phone alerts", { error })),
   );
 
+  const forgetAll = () => {
+    requests.clear();
+    results.clear();
+  };
+
   return {
-    alerts,
+    requests,
+    results,
+    threadsWith: (matches: (alert: PhoneAlert) => boolean): ReadonlyArray<ThreadId> =>
+      [...requests, ...results].flatMap(([threadId, alert]) => (matches(alert) ? [threadId] : [])),
     /** Writes only when something saved has changed. */
     save,
     clear: Effect.suspend(() => {
-      alerts.clear();
+      forgetAll();
       return save;
     }),
     /** Removes the record even if a save is still under way. */
     forget: Effect.suspend(() => {
-      alerts.clear();
+      forgetAll();
       lastSaved = "[]";
       return secrets.remove(AGENT_ACTIVITY_ALERTS_SECRET);
     }).pipe(Effect.catch((error) => Effect.logWarning("failed to clear phone alerts", { error }))),

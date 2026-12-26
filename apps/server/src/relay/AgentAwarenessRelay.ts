@@ -260,10 +260,16 @@ const isOlderThan = (time: string, ageMs: number, nowMs: number) =>
   nowMs - Date.parse(time) > ageMs;
 
 // Android keys alerts by phase and time, so a request keeps the time it first alerted with even
-// though the thread's own time moves.
+// though the thread's own time moves. A told result can come back after a request, which the relay
+// takes for a new result unless its time is old.
 function alertTime(alert: PhoneAlert, projectedAt: string, now: DateTime.Utc): string {
   if (isWaitingPhase(alert.phase)) return (alert.sentUpdatedAt ??= projectedAt);
-  if (alert.status === "told") return projectedAt;
+  if (alert.status === "told") {
+    const silentMs = 2 * RELAY_RESULT_ALERT_MAX_AGE_MS;
+    return isOlderThan(projectedAt, silentMs, now.epochMilliseconds)
+      ? projectedAt
+      : DateTime.formatIso(DateTime.subtract(now, { milliseconds: silentMs }));
+  }
   if (
     alert.sentUpdatedAt === null ||
     isOlderThan(alert.sentUpdatedAt, RESULT_TIME_MAX_AGE_MS, now.epochMilliseconds)
@@ -529,6 +535,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
   const publishedStateByThreadRef = yield* Ref.make(new Map<ThreadId, string>());
   // Threads last published as starting or running, the only ones the heartbeat renews. True once
   // the sweep owes one a re-publish, and until that publish succeeds, so a failed one is retried.
+  // A held alert takes its thread out, so a card that still says running then is due as well.
   const heartbeatDueByWorkingThread = new Map<ThreadId, boolean>();
   // Android keys alerts by phase and time. Keep each child's first alert time
   // even when a sibling's newer request temporarily takes over the parent row.
@@ -564,7 +571,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       return savePendingRemovals;
     });
   const phoneAlerts = yield* makePhoneAlerts(pendingRemovals);
-  const { alerts } = phoneAlerts;
+  const { requests, results, threadsWith } = phoneAlerts;
   // When someone last opened each thread, or settled it by hand while the owner was present.
   const resultReadAt = new Map<ThreadId, number>();
   // When a thread that was already open last recorded a visit. It does so by itself while its
@@ -802,27 +809,28 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     const publishedStateByThread = yield* Ref.get(publishedStateByThreadRef);
     const relayMayHoldRow =
       hasLivePublishedState(publishedStateByThread, threadId) || pendingRemovals.has(threadId);
-    const previousAlert = alerts.get(threadId);
-    const untold =
-      previousAlert !== undefined && isUntold(previousAlert) ? previousAlert : undefined;
-    if (
-      threadShell !== null &&
-      !isListedThreadLineage(threadShell.lineage) &&
-      !relayMayHoldRow &&
-      (untold === undefined || threadShell.activeRunId !== null) &&
-      !hasSideChatResult(environmentId, threadShell)
-    ) {
-      // Subagents and unfinished side chats have no relay rows to clear; per-event tombstones would needlessly redeliver user aggregates.
-      // A side chat that resumes before its result went out drops the result the relay never saw.
-      publishConfirmDeadlines.delete(threadId);
-      alerts.delete(threadId);
-      yield* phoneAlerts.save;
-      return;
-    }
     const thread =
       threadShell === null || threadShell.archivedAt !== null
         ? Option.none<AgentAwarenessThread>()
         : Option.some(threadShell);
+    const recorded = results.get(threadId);
+    const result =
+      recorded?.sourceId === Option.getOrNull(thread)?.latestRunId ? recorded : undefined;
+    if (result === undefined) results.delete(threadId);
+    const untoldResult = result !== undefined && isUntold(result) ? result : undefined;
+    const isSettled = threadShell?.settledOverride === "settled";
+    if (
+      threadShell !== null &&
+      !isListedThreadLineage(threadShell.lineage) &&
+      !relayMayHoldRow &&
+      (untoldResult === undefined || !isSettled) &&
+      !hasSideChatResult(environmentId, threadShell)
+    ) {
+      // Subagents and unfinished side chats have no relay rows to clear; per-event tombstones would needlessly redeliver user aggregates.
+      publishConfirmDeadlines.delete(threadId);
+      yield* phoneAlerts.save;
+      return;
+    }
     const project = Option.isSome(thread)
       ? yield* projects.getById(thread.value.projectId)
       : Option.none<Project>();
@@ -835,11 +843,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     // A thread that settles before its result went out still alerts, then clears the card. Only
     // settlement may hide the result; queued or silent runs also project to null.
     const settledResult =
-      projected.state === null &&
-      untold !== undefined &&
-      Option.isSome(thread) &&
-      thread.value.settledOverride === "settled" &&
-      thread.value.latestRunId === untold.sourceId
+      projected.state === null && untoldResult !== undefined && Option.isSome(thread) && isSettled
         ? resolveAgentAwarenessRelayPublishSnapshot({
             environmentId,
             thread: Option.some({ ...thread.value, settledOverride: null }),
@@ -848,14 +852,15 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
           })
         : null;
     const snapshot =
-      settledResult?.state != null && settledResult.state.phase === untold?.phase
+      settledResult?.state != null && settledResult.state.phase === untoldResult?.phase
         ? settledResult
         : projected;
     if (
       snapshot.state !== null &&
       isResultPhase(snapshot.state.phase) &&
       !relayMayHoldRow &&
-      previousAlert === undefined
+      result === undefined &&
+      !requests.has(threadId)
     ) {
       if (Option.isNone(thread) || !terminalWorkSinceStart(thread.value, startedAt)) return;
     }
@@ -872,7 +877,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       threadShell?.latestRunId,
     );
     const heartbeatDue =
-      heartbeatDueByWorkingThread.get(threadId) === true &&
+      heartbeatDueByWorkingThread.get(threadId) !== false &&
       isHeartbeatPhase(currentState?.phase) &&
       publishedStateByThread.get(threadId) === publishIdentity;
     if (
@@ -970,7 +975,10 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
 
     const now = yield* DateTime.now;
     const sentAlert = currentState === null ? undefined : alert;
-    if (sentAlert?.status === "told" && hasLivePublishedState(publishedStateByThread, threadId)) {
+    if (
+      sentAlert?.status === "told" &&
+      (isResultPhase(sentAlert.phase) || hasLivePublishedState(publishedStateByThread, threadId))
+    ) {
       // The state changed, as with a rename, after the relay took it under this id.
       yield* renewAlertProof(sentAlert);
     }
@@ -1014,6 +1022,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     yield* phoneAlerts.save;
   });
 
+  /** The record behind the state the thread shows, if phones alert on that state. */
   const trackAlert = Effect.fnUntraced(function* (
     threadId: ThreadId,
     thread: Option.Option<AgentAwarenessThread>,
@@ -1021,55 +1030,43 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
   ) {
     const { state } = snapshot;
     const latestRunId = Option.getOrNull(thread)?.latestRunId ?? null;
-    const sourceId = isWaitingPhase(state?.phase)
-      ? (snapshot.waitRequestId ?? latestRunId)
-      : latestRunId;
-    const previous = alerts.get(threadId);
-    const continues =
-      previous !== undefined &&
-      previous.sourceId === sourceId &&
-      // Settling a read result hides it, and unsettling must not bring its alert back.
-      (previous.phase === state?.phase || (previous.status === "read" && state === null));
-    if (previous !== undefined && !continues) {
-      alerts.delete(threadId);
-      // The card kept "running" while the request was held and may have gone stale.
-      if (previous.status === "owed" && isHeartbeatPhase(state?.phase)) {
-        heartbeatDueByWorkingThread.set(threadId, true);
-      }
+    const isRequest = isWaitingPhase(state?.phase);
+    const sourceId = isRequest ? (snapshot.waitRequestId ?? latestRunId) : latestRunId;
+    const request = requests.get(threadId);
+    if (request?.phase !== state?.phase || request?.sourceId !== sourceId) {
+      requests.delete(threadId);
     }
-    if (state === null || !(isWaitingPhase(state.phase) || isResultPhase(state.phase))) {
-      return continues ? previous : undefined;
+    if (state === null) {
+      // Settling a read result hides it, and it still needs no publish.
+      const result = results.get(threadId);
+      return result?.status === "read" ? result : undefined;
     }
-    const isResult = isResultPhase(state.phase);
-    if (!continues) {
+    if (!isRequest && !isResultPhase(state.phase)) return undefined;
+    const alerts = isRequest ? requests : results;
+    let alert = alerts.get(threadId);
+    if (alert?.phase !== state.phase) {
       const nowMs = yield* Clock.currentTimeMillis;
       const childAlert = snapshot.subagentWait?.child.alert;
       const toldForChild =
         childAlert !== undefined && childAlert.requestId === snapshot.subagentWait?.requestId;
-      alerts.set(threadId, {
+      alert = {
         phase: state.phase,
         sourceId,
         proofId: yield* random.uuidV4(),
         status:
           // A result this old only fills the card, as after linking: the relay will not alert.
           toldForChild ||
-          (isResult && isOlderThan(state.updatedAt, RELAY_RESULT_ALERT_MAX_AGE_MS, nowMs))
+          (!isRequest && isOlderThan(state.updatedAt, RELAY_RESULT_ALERT_MAX_AGE_MS, nowMs))
             ? "told"
             : state.phase === "completed"
               ? "confirming"
               : "owed",
         sentUpdatedAt: toldForChild ? childAlert.updatedAt : state.updatedAt,
-      });
+      };
+      alerts.set(threadId, alert);
     }
-    const alert = alerts.get(threadId);
     const completedAt = Option.getOrNull(thread)?.latestRunCompletedAt;
-    if (
-      isResult &&
-      alert !== undefined &&
-      isUntold(alert) &&
-      completedAt != null &&
-      (yield* holdEnabled)
-    ) {
+    if (!isRequest && isUntold(alert) && completedAt != null && (yield* holdEnabled)) {
       const completedAtMs = DateTime.toEpochMillis(completedAt);
       const isShown = (resultShownAt.get(threadId) ?? 0) >= completedAtMs;
       if (
@@ -1266,9 +1263,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
         threads: activitySnapshot.threads,
       }),
       ...pendingRemovals,
-      ...[...alerts].flatMap(([threadId, alert]) =>
-        isUntold(alert) || isWaitingPhase(alert.phase) ? [threadId] : [],
-      ),
+      ...threadsWith((alert) => isUntold(alert) || isWaitingPhase(alert.phase)),
     ]);
     if (activeThreadIds.size === 0) {
       yield* Effect.logDebug("agent activity snapshot has no publishable threads");
@@ -1381,11 +1376,10 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
                 for (const threadId of threadIds) heartbeatDueByWorkingThread.set(threadId, true);
                 // A project rename emits no thread event, so waiting threads are read again. Nor
                 // does input, so a held result that was shown is too, and clears once it was read.
-                const quietThreadIds = [...alerts].flatMap(([threadId, alert]) =>
-                  (alert.status === "told" && isWaitingPhase(alert.phase)) ||
-                  (alert.status === "owed" && resultShownAt.has(threadId))
-                    ? [threadId]
-                    : [],
+                const quietThreadIds = threadsWith(
+                  (alert) =>
+                    alert.status === "owed" ||
+                    (alert.status === "told" && isWaitingPhase(alert.phase)),
                 );
                 return Effect.forEach([...threadIds, ...quietThreadIds], enqueueThreadPublish, {
                   discard: true,
@@ -1410,9 +1404,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
           Stream.runForEach(() =>
             Effect.suspend(() =>
               Effect.forEach(
-                [...alerts].flatMap(([threadId, alert]) =>
-                  alert.status === "owed" ? [threadId] : [],
-                ),
+                threadsWith((alert) => alert.status === "owed"),
                 enqueueThreadPublish,
                 { discard: true },
               ),
@@ -1428,8 +1420,8 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
           if (event.type === "thread.visit-recorded") {
             const visits = event.payload.opens ? resultReadAt : resultShownAt;
             visits.set(threadId, occurredAtMs);
-            const alert = alerts.get(threadId);
-            return alert !== undefined && isResultPhase(alert.phase) && isUntold(alert)
+            const result = results.get(threadId);
+            return result !== undefined && isUntold(result)
               ? enqueueThreadPublish(threadId)
               : Effect.void;
           }

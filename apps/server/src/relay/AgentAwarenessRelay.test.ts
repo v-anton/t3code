@@ -1397,6 +1397,7 @@ const makeHost = Effect.fnUntraced(function* ({
     updatedAt: yield* DateTime.now,
     lineage: { ...shell().lineage, sideChat },
   });
+  let child: OrchestrationV2ThreadShell | null = null;
   const boot = Effect.fnUntraced(function* (scope: Scope.Closeable) {
     const services = yield* Layer.build(layerPresence({ holdPhoneAlertsWhileActive: hold }));
     const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
@@ -1404,9 +1405,9 @@ const makeHost = Effect.fnUntraced(function* ({
       respond,
       sharedSecrets: secrets,
       presence: Layer.succeedContext(services),
-      readShell: () => Effect.sync(() => current),
+      readShell: (threadId) => Effect.sync(() => (threadId === CHILD_THREAD_ID ? child : current)),
       domainEvents: Stream.fromQueue(events),
-      catchUpThreads: [current],
+      catchUpThreads: child === null ? [current] : [current, child],
     });
     yield* relay.start();
     return {
@@ -1455,6 +1456,12 @@ const makeHost = Effect.fnUntraced(function* ({
   const change = Effect.fnUntraced(function* (overrides: Partial<OrchestrationV2ThreadShell>) {
     current = { ...current, updatedAt: yield* DateTime.now, ...overrides };
     yield* server.relay.publishThread(THREAD_ID);
+  });
+  const changeChild = Effect.fnUntraced(function* (
+    overrides: Partial<OrchestrationV2ThreadShell> = {},
+  ) {
+    child = waitingChild({ updatedAt: yield* DateTime.now, ...overrides });
+    yield* server.relay.publishThread(CHILD_THREAD_ID);
   });
   const finish = (status: "completed" | "failed") =>
     Effect.flatMap(DateTime.now, (now) =>
@@ -1512,6 +1519,9 @@ const makeHost = Effect.fnUntraced(function* ({
       }),
     ),
     answer: change({ pendingRuntimeRequest: null }),
+    /** A subagent asks, which leaves the thread's own times alone. */
+    askFromSubagent: changeChild(),
+    answerSubagent: changeChild({ pendingRuntimeRequest: null }),
     finish: finish("completed"),
     fail: finish("failed"),
     /** The visit an open thread records by itself while its window is focused. */
@@ -1672,6 +1682,58 @@ describe("phone alerts while the owner is present", () => {
       run: ({ finish, wait, leave }) => Effect.all([finish, wait(40), leave, wait(30)]),
       alerts: ["completed"],
       sent: ["completed"],
+    },
+    {
+      name: "a held result still alerts once after a subagent's request came and went",
+      run: ({ finish, wait, askFromSubagent, answerSubagent, leave }) =>
+        Effect.all([
+          finish,
+          wait(10),
+          askFromSubagent,
+          wait(200),
+          answerSubagent,
+          wait(10),
+          leave,
+          wait(30),
+        ]),
+      alerts: ["completed"],
+      sent: ["completed"],
+    },
+    {
+      name: "a held result outlives a restart during a subagent's request",
+      run: ({ finish, wait, askFromSubagent, restart, attend, answerSubagent, leave }) =>
+        Effect.all([
+          finish,
+          wait(10),
+          askFromSubagent,
+          wait(10),
+          restart,
+          wait(25),
+          attend,
+          wait(200),
+          answerSubagent,
+          wait(10),
+          leave,
+          wait(30),
+        ]),
+      alerts: ["completed"],
+      sent: ["completed"],
+    },
+    {
+      name: "a result that alerted does not alert again after a subagent's request",
+      run: ({ leave, wait, finish, askFromSubagent, answerSubagent }) =>
+        Effect.all([
+          leave,
+          wait(20),
+          finish,
+          wait(10),
+          askFromSubagent,
+          wait(10),
+          answerSubagent,
+          wait(60),
+        ]),
+      alerts: ["completed", "waiting_for_approval"],
+      sent: ["completed", "waiting_for_approval", "completed"],
     },
     {
       name: "a 3 second disconnect stays silent",
