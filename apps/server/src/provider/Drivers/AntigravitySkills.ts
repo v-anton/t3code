@@ -287,7 +287,7 @@ function resolveSkillsConfigPath(
 
 /** Collects every skill file under the folders and skills.json files it is given, in scan order. */
 const makeSkillScanner = Effect.fnUntraced(function* (options: {
-  /** agy skips a skill it cannot read. The picker's own scan fails instead, so it caches no partial list. */
+  /** agy skips a path it cannot read. The picker's own scan fails instead, so it caches no partial list. */
   readonly skipUnreadable: boolean;
 }) {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -300,6 +300,14 @@ const makeSkillScanner = Effect.fnUntraced(function* (options: {
   // The profile's skills.json references the global roots again. The first copy of a name wins, so
   // rescanning a directory already scanned unfiltered adds nothing and only spends the budget.
   const scannedDirectories = new Set<string>();
+
+  const skipIfUnreadable = <R>(scan: Effect.Effect<void, AntigravitySkillsProbeError, R>) =>
+    scan.pipe(
+      Effect.catchIf(
+        (error) => options.skipUnreadable && error.reason === "filesystem-error",
+        () => Effect.void,
+      ),
+    );
 
   const addSkillFile = Effect.fn("addAntigravitySkillFile")(function* (
     skillPath: string,
@@ -390,15 +398,10 @@ const makeSkillScanner = Effect.fnUntraced(function* (options: {
           EMPTY_SKILL_FILTER,
           pluginName,
           type,
-        ).pipe(
-          Effect.catchIf(
-            (error) => options.skipUnreadable && error.reason === "filesystem-error",
-            () => Effect.void,
-          ),
         );
       }
     }
-  });
+  }, skipIfUnreadable);
 
   const scanSkillsConfig = Effect.fn("scanAntigravitySkillsConfig")(function* (
     configPath: string,
@@ -451,7 +454,7 @@ const makeSkillScanner = Effect.fnUntraced(function* (options: {
       const entryDirectory = resolveSkillsConfigPath(path, entry.path, baseDir, home);
       yield* scanDirectory(entryDirectory, scope, "manifest", narrowSkillFilter(filter, entry));
     }
-  });
+  }, skipIfUnreadable);
 
   return { budget, found, scanDirectory, scanSkillsConfig };
 });
