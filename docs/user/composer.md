@@ -111,6 +111,12 @@ Select **Fork from this response** under a reply, or send `/fork` to continue fr
 
 You can write to the fork while its worktree is being prepared; your message starts when it is ready. If that fails, the thread shows why, and sending a message tries again. Scratch, side chats, projects with several repositories and projects with a [custom worktree layout](./multi-repo-projects.md#custom-worktree-layout) always share the checkout.
 
+### Conflicts between worktrees
+
+Threads in separate worktrees can still change the same code. When the work in two of them would not merge, both threads show a warning icon in the header. Select it to see the conflicting files and open the other thread.
+
+T3 Code compares the files as they were when each thread's last turn ended, so later edits count after the next turn. If some worktrees could not be compared, the thread's details (web and desktop) or Git overview (mobile) say so.
+
 ## Prompt stash
 
 On web and desktop, press `Cmd+S` (macOS) or `Ctrl+S` (Windows/Linux) to stash the current draft and its attachments (wait for uploads to finish first). Press the same shortcut in an empty composer to restore the stash (or open the stash menu if you have multiple).
