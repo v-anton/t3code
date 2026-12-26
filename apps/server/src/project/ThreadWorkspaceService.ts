@@ -306,24 +306,29 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError(workspaceFailure("Could not change the project folder.")));
         for (const candidate of rooted) {
           if (candidate.archivedAt !== null) continue;
-          yield* threads
-            .dispatch({
-              type: "thread.workspace.move",
-              commandId: CommandId.make(`repair-project-directory-session:${yield* randomId}`),
-              threadId: candidate.id,
-              projectId,
-              worktreePath: null,
-              expectedProjectId: projectId,
-              expectedWorktreePath: null,
-            })
-            .pipe(
-              Effect.catch((cause) =>
-                Effect.logWarning("thread-workspace.repair-session-detach-failed", {
-                  threadId: candidate.id,
-                  cause,
-                }),
-              ),
-            );
+          const commandId = CommandId.make(`repair-project-directory-session:${yield* randomId}`);
+          yield* threads.getThreadRecords(candidate.id, []).pipe(
+            Effect.flatMap(({ thread: { forkWorkspace } }) =>
+              // A fork waiting for its worktree has no session here, and a move would make it share this folder.
+              forkWorkspace !== undefined
+                ? Effect.void
+                : threads.dispatch({
+                    type: "thread.workspace.move",
+                    commandId,
+                    threadId: candidate.id,
+                    projectId,
+                    worktreePath: null,
+                    expectedProjectId: projectId,
+                    expectedWorktreePath: null,
+                  }),
+            ),
+            Effect.catch((cause) =>
+              Effect.logWarning("thread-workspace.repair-session-detach-failed", {
+                threadId: candidate.id,
+                cause,
+              }),
+            ),
+          );
         }
         return { projectId, cwd: repaired.workspaceRoot };
       }
