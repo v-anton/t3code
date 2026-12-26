@@ -391,6 +391,39 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
       assert.deepEqual((yield* projections.getThreadShell(task))?.delegatedFrom, delegatedFrom);
       const claimed = yield* launch(claudeCode, "Claims a parent", { delegatedFrom });
       assert.equal((yield* projections.getThreadShell(claimed))?.delegatedFrom, undefined);
+
+      // Nor may the agent in a thread a link started: no parent would list what it hides.
+      yield* Orchestrator.OrchestratorV2.pipe(
+        Effect.flatMap((orchestrator) =>
+          orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make("start:launched"),
+            threadId: launched,
+            messageId: MessageId.make("message:launched"),
+            text: "Go.",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+          }),
+        ),
+      );
+      const agent: McpInvocationContext.McpInvocationScope = {
+        ...laptop,
+        requestNamespace: "session:launched",
+        thread: {
+          threadId: launched,
+          providerSessionId: "session",
+          providerInstanceId: instanceId,
+        },
+        client: undefined,
+      };
+      const hidden = yield* launch(agent, "Names its caller", {
+        delegatedFrom: { environmentId: agent.environmentId, threadId: launched, title: "Me" },
+      });
+      const listed = yield* projections.getThreadShell(hidden);
+      assert.deepEqual(listed?.linkOrigin, shell?.linkOrigin);
+      assert.isUndefined(listed?.delegatedFrom);
     }),
   );
 

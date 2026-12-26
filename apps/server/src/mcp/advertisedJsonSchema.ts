@@ -7,6 +7,8 @@ declare module "effect/Schema" {
     interface Annotations {
       /** On an optional tool parameter: `null` means something other than omitting it, so advertise it. */
       readonly advertiseNull?: boolean | undefined;
+      /** On a tool parameter: only another T3 Code server sets it over a link, so agents never see it. */
+      readonly linkOnly?: boolean | undefined;
     }
   }
 }
@@ -148,6 +150,14 @@ const compact = (
   return result;
 };
 
+export const linkOnlyParameters = (tool: Tool.Any): ReadonlyArray<string> => {
+  const encoded = SchemaAST.toEncoded(tool.parametersSchema.ast);
+  if (!SchemaAST.isObjects(encoded)) return [];
+  return encoded.propertySignatures.flatMap(({ name, type }) =>
+    type.context?.annotations?.linkOnly === true ? [String(name)] : [],
+  );
+};
+
 /** Paths of the properties annotated `advertiseNull`, through objects nested directly in objects. */
 const advertiseNullPaths = (ast: SchemaAST.AST, path = ""): ReadonlyArray<string> => {
   const encoded = SchemaAST.toEncoded(ast);
@@ -164,11 +174,13 @@ const advertiseNullPaths = (ast: SchemaAST.AST, path = ""): ReadonlyArray<string
 /**
  * The input schema T3 advertises for a tool, without JSON noise every thread pays for. Optional
  * properties lose their `null` branch unless annotated `advertiseNull`. Tagged unions become one
- * object, array-or-object maps the object map. Decoding still uses the full schema.
+ * object, array-or-object maps the object map. `linkOnly` ones are left out. Decoding still uses the
+ * full schema.
  */
 export const advertisedJsonSchema = (tool: Tool.Any) => {
   const keepsNull = new Set(advertiseNullPaths(tool.parametersSchema.ast));
-  return compact(Tool.getJsonSchema(tool), false, keepsNull) as ReturnType<
-    typeof Tool.getJsonSchema
-  >;
+  const schema = compact(Tool.getJsonSchema(tool), false, keepsNull);
+  if (Predicate.isObject(schema) && Predicate.isObject(schema.properties))
+    for (const name of linkOnlyParameters(tool)) delete schema.properties[name];
+  return schema as ReturnType<typeof Tool.getJsonSchema>;
 };
