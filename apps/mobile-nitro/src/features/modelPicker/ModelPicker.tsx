@@ -4,6 +4,7 @@ import {
   capabilityProfileOptions,
   capabilityProfilesForChoice,
   supportsCapabilityProfiles,
+  T3_TOOLS_HELP,
   T3_TOOLS_LABEL,
 } from "@t3tools/client-runtime/capability-profile-choices";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -694,6 +695,13 @@ function OptionsCardView(props: { readonly state: OptionsState; readonly bottomI
           </Fragment>
         ))}
       </View>
+      {t3Tools === null ? null : (
+        <View layout={{ paddingLeft: 6, paddingRight: 6 }}>
+          <Text fontSize={13} color={theme.secondary}>
+            {m(T3_TOOLS_HELP)}
+          </Text>
+        </View>
+      )}
     </View>
   );
 }
