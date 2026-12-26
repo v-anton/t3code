@@ -38,6 +38,7 @@ import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as VcsStatusBroadcaster from "../../../vcs/VcsStatusBroadcaster.ts";
 import * as LayoutCommandApprovals from "../../../workspace/LayoutCommandApprovals.ts";
 import * as TaskFolders from "../../../workspace/TaskFolders.ts";
+import * as WorkspaceFolders from "../../../workspace/WorkspaceFolders.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
@@ -169,7 +170,7 @@ const handoffFrom = <A, E>(
     Layer.provide(layerWithSetupRecorder),
   );
   const layerWorktree = WorktreeMcpService.layer.pipe(
-    Layer.provide(WorktreeConflictReactor.layer),
+    Layer.provide(Layer.merge(WorktreeConflictReactor.layer, WorkspaceFolders.layer)),
     Layer.provideMerge(layerVcsStatusBroadcaster),
     Layer.provideMerge(layerWithSetupRecorder),
     Layer.provideMerge(Layer.succeed(McpInvocationContext.McpInvocationContext, scope)),

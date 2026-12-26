@@ -33,6 +33,7 @@ const handlers = {
       return yield* service
         .listRefs({
           ...refs,
+          projectId: thread.projectId,
           worktreePath: thread.worktreePath,
           workspaceRoot: project.value.workspaceRoot,
         })

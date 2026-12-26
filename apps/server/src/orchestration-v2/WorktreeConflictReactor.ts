@@ -10,6 +10,7 @@ import {
   type WorktreeConflictsState,
 } from "@t3tools/contracts/worktreeConflicts";
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
@@ -20,6 +21,7 @@ import * as FiberMap from "effect/FiberMap";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
@@ -41,6 +43,8 @@ export const MAX_COMPARED_WORKTREES = 60;
 export const MAX_MERGED_PAIRS = 100;
 /** Checks at once. They share the two background Git slots, so more would only wait there. */
 const CONCURRENT_CHECKS = 2;
+/** After the last one only a new event starts another pass. */
+const PASS_RETRIES = 3;
 
 const RELEVANT_EVENTS: ReadonlySet<OrchestrationV2DomainEvent["type"]> = new Set([
   "checkpoint-scope.created",
@@ -61,14 +65,39 @@ interface Checkout {
   readonly git: VcsDriver.VcsCheckpointOps;
 }
 
-interface Worktree extends Checkout {
+type Reason = "pending" | "limit" | "not-captured" | "failed";
+
+interface Worktree {
+  readonly root: string;
+  /** Null when Git could read neither the worktree nor its project's folder. */
+  readonly repository: string | null;
   readonly described: ConflictWorktree;
   readonly capturedAt: string;
-  readonly ref: CheckpointRef | null;
+  /** What to compare, or why there is nothing. */
+  readonly snapshot:
+    | { readonly ref: CheckpointRef; readonly git: VcsDriver.VcsCheckpointOps }
+    | "not-captured"
+    | "failed";
 }
 
-interface CapturedWorktree extends Worktree {
+/** How many other worktrees one was not compared with, for one reason. */
+type Gap = readonly [worktree: Worktree, reason: Reason, peerCount: number];
+
+/** A fork with the folder its files came from. */
+export interface LocatedFork extends ProjectionStore.ForkOrigin {
+  readonly sourceCwd: string;
+}
+
+interface Comparable extends Worktree {
   readonly ref: CheckpointRef;
+  readonly git: VcsDriver.VcsCheckpointOps;
+}
+
+type Changes = VcsDriver.VcsBranchChanges;
+
+interface Readable {
+  readonly worktree: Comparable;
+  readonly changes: Changes;
 }
 
 interface Branch {
@@ -100,7 +129,7 @@ interface Pair {
 interface Located<A> {
   readonly entry: A;
   readonly roots: ReadonlyArray<string>;
-  readonly repository: string;
+  readonly repository: string | null;
 }
 
 interface RadarState extends Pick<
@@ -123,10 +152,14 @@ export class WorktreeConflictReactor extends Context.Service<
     readonly drain: Effect.Effect<void>;
     /** The current state, then what changes. */
     readonly events: Stream.Stream<WorktreeConflictsEvent>;
-    /** What is known about the worktree at `cwd`, or about every worktree of its repository. */
-    readonly read: (
-      cwd: string,
-      about: "worktree" | "repository",
+    /** What is known about the worktree at `cwd`. */
+    readonly readWorktree: (cwd: string) => Effect.Effect<WorktreeConflictsState>;
+    /**
+     * The same for every worktree of the repositories at `folders`, whoever works in those. A
+     * folder outside any repository adds nothing; one that Git cannot read makes it `pending`.
+     */
+    readonly readRepositories: (
+      folders: ReadonlyArray<string>,
     ) => Effect.Effect<WorktreeConflictsState>;
   }
 >()("t3/orchestration-v2/WorktreeConflictReactor") {}
@@ -137,12 +170,12 @@ export class WorktreeConflictReactor extends Context.Service<
  * out of either one's history.
  */
 export function sharedForkOrigin(
-  origins: ReadonlyMap<string, ProjectionStore.ForkOrigin>,
+  origins: ReadonlyMap<string, LocatedFork>,
   a: string,
   b: string,
-): ProjectionStore.ForkOrigin | undefined {
+): LocatedFork | undefined {
   const ancestors = (folder: string) => {
-    const via = new Map<string, ProjectionStore.ForkOrigin | undefined>([[folder, undefined]]);
+    const via = new Map<string, LocatedFork | undefined>([[folder, undefined]]);
     let origin = origins.get(folder);
     while (origin !== undefined && !via.has(origin.sourceCwd)) {
       via.set(origin.sourceCwd, origin);
@@ -190,6 +223,19 @@ const statusOf = ({ status, unavailableReason, requiredGitVersion }: RadarState)
   ...(unavailableReason === undefined ? {} : { unavailableReason }),
   ...(requiredGitVersion === undefined ? {} : { requiredGitVersion }),
 });
+
+/** What concerns some worktrees. A place nobody has looked at is not a place without conflicts. */
+const only = (
+  state: RadarState,
+  isKnown: boolean,
+  concerns: (located: Located<unknown>) => boolean,
+): WorktreeConflictsState =>
+  toState({
+    ...state,
+    status: !isKnown && state.status === "ready" ? "pending" : state.status,
+    conflicts: state.conflicts.filter(concerns),
+    unchecked: state.unchecked.filter(concerns),
+  });
 
 /** What a subscriber that has `sent` still needs to know. */
 export function worktreeConflictEvents(
@@ -249,22 +295,33 @@ const make = Effect.gen(function* () {
   const checkouts = new Map<string, Checkout | null>();
   const branches = new Map<string, Branch>();
   const pairs = new Map<string, Pair>();
+  // By the two commits of the default branch they lie between.
+  const renames = new Map<string, VcsDriver.VcsRenames>();
+  // Where a fork's starting snapshot was taken, by fork and repository; null is not known.
+  const captureFolders = new Map<string, string | null>();
   let worktrees: ReadonlyMap<string, Worktree> = new Map();
-  let uncompared: ReadonlyArray<Located<UncheckedWorktree>> = [];
+  let gaps: ReadonlyArray<Gap> = [];
   let gitTooOld = false;
   let passed = false;
 
+  // One that cannot be read is not gone.
   const exists = (target: string) =>
-    fileSystem.exists(target).pipe(Effect.orElseSucceed(() => false));
+    fileSystem.exists(target).pipe(Effect.orElseSucceed(() => true));
   const isCheckout = (root: string) => exists(path.join(root, ".git"));
+  /** Whether a folder is part of a checkout, readable or not. */
+  const isInCheckout = Effect.fnUntraced(function* (folder: string) {
+    if (!(yield* exists(folder))) return false;
+    for (let above = folder; ; above = path.dirname(above)) {
+      if (yield* isCheckout(above)) return true;
+      if (path.dirname(above) === above) return false;
+    }
+  });
 
-  const findCheckout = Effect.fnUntraced(function* ({ cwd, ref }: ProjectionStore.LiveCheckout) {
+  /** Null when the folder is in no repository, or Git cannot read it. */
+  const findCheckout = Effect.fnUntraced(function* (cwd: string) {
     const known = checkouts.get(cwd);
     if (known && (yield* isCheckout(known.root))) return known;
-    // Only a repository has snapshots, so a folder without one is not looked at again.
-    if (known === null && ref === null) return null;
     checkouts.delete(cwd);
-    if (!(yield* exists(cwd))) return null;
     const handle = yield* registry.detect({ cwd }).pipe(Effect.orElseSucceed(() => null));
     if (handle === null || handle.repository.metadataPath === null) {
       checkouts.set(cwd, null);
@@ -277,24 +334,22 @@ const make = Effect.gen(function* () {
       repository: yield* realPath(path.resolve(cwd, handle.repository.metadataPath)),
       git: handle.driver.checkpoints,
     };
-    if (!(yield* isCheckout(checkout.root))) return null;
     checkouts.set(cwd, checkout);
     return checkout;
   });
 
-  const unchecked = (
-    worktree: Worktree,
-    reason: "pending" | "limit" | "not-captured" | "failed",
-    peerCount: number,
-  ): Located<UncheckedWorktree> => ({
-    entry: {
-      id: `${worktree.root}\n${reason}`,
-      worktree: worktree.described,
-      peerCount,
-      reason,
-    },
-    roots: [worktree.root],
-    repository: worktree.repository,
+  /** A folder where threads work, with its checkout. Undefined when it holds none. */
+  const locate = Effect.fnUntraced(function* (folder: ProjectionStore.LiveCheckout) {
+    const { cwd, repositoryFolder } = folder;
+    // Git is asked again only about a folder that could have an answer.
+    if (checkouts.get(cwd) === null && !(yield* isInCheckout(cwd))) return undefined;
+    const checkout = yield* findCheckout(cwd);
+    if (checkout !== null)
+      return { folder, checkout, root: checkout.root, repository: checkout.repository };
+    if (!(yield* isInCheckout(cwd))) return undefined;
+    // Git cannot read it, but its peers must hear that nobody compared them with it.
+    const other = repositoryFolder === null ? null : yield* findCheckout(repositoryFolder);
+    return { folder, checkout, root: cwd, repository: other?.repository ?? null };
   });
 
   const describe = (previous: RadarState): RadarState => {
@@ -308,7 +363,17 @@ const make = Effect.gen(function* () {
       };
     }
     const conflicts: Array<Located<WorktreeConflict>> = [];
-    const missing = new Map<string, Located<UncheckedWorktree>>();
+    const unchecked = new Map<string, Located<UncheckedWorktree>>();
+    const add = ([worktree, reason, peerCount]: Gap) => {
+      const id = `${worktree.root}\n${reason}`;
+      const others = unchecked.get(id)?.entry.peerCount ?? 0;
+      unchecked.set(id, {
+        entry: { id, worktree: worktree.described, peerCount: others + peerCount, reason },
+        roots: [worktree.root],
+        repository: worktree.repository,
+      });
+    };
+    gaps.forEach(add);
     const reasons = { Pending: "pending", OverLimit: "limit", Failed: "failed" } as const;
     for (const [id, { answer, worktrees: sides }] of pairs) {
       if (answer._tag === "Clean") continue;
@@ -322,17 +387,12 @@ const make = Effect.gen(function* () {
         });
         continue;
       }
-      const reason = reasons[answer._tag];
-      for (const side of sides) {
-        const key = `${side.root}\n${reason}`;
-        const others = missing.get(key)?.entry.peerCount ?? 0;
-        missing.set(key, unchecked(side, reason, others + 1));
-      }
+      for (const side of sides) add([side, reasons[answer._tag], 1]);
     }
     return {
       status: passed ? "ready" : "pending",
       conflicts: keepEqual(previous.conflicts, conflicts),
-      unchecked: keepEqual(previous.unchecked, [...uncompared, ...missing.values()]),
+      unchecked: keepEqual(previous.unchecked, [...unchecked.values()]),
     };
   };
 
@@ -370,20 +430,14 @@ const make = Effect.gen(function* () {
   const check = Effect.fn("WorktreeConflictReactor.check")(function* (
     id: string,
     input: string,
-    { git, root }: Checkout,
+    { git, root }: Comparable,
     branchPair: Pick<VcsDriver.VcsCheckBranchConflictsInput, "a" | "b">,
-    origin: ProjectionStore.ForkOrigin | undefined,
+    origin: LocatedFork | undefined,
   ) {
-    const forkPointRef =
-      origin === undefined
-        ? undefined
-        : yield* CheckpointService.forkPointCheckpointRef(origin.scopeId).pipe(
-            Effect.provideService(Digest.Digest, digest),
-          );
     const result = yield* git.checkBranchConflicts({
       cwd: root,
       ...branchPair,
-      ...(forkPointRef === undefined ? {} : { forkPointRef }),
+      ...(origin === undefined ? {} : { forkPointRef: yield* forkPointRef(origin) }),
     });
     if (result._tag === "Unavailable") {
       yield* Effect.logWarning("Worktrees could not be checked for conflicts", result);
@@ -406,34 +460,84 @@ const make = Effect.gen(function* () {
     yield* publish;
   });
 
+  const rootOf = (cwd: string) => checkouts.get(cwd)?.root ?? cwd;
+  const forkPointRef = ({ scopeId }: ProjectionStore.ForkOrigin) =>
+    CheckpointService.forkPointCheckpointRef(scopeId).pipe(
+      Effect.provideService(Digest.Digest, digest),
+    );
+
+  /** The forks whose files came from a folder that is known, by their own folder. */
+  const locateForks = Effect.fnUntraced(
+    function* (
+      { git, root }: Comparable,
+      repository: string,
+      forks: ReadonlyArray<ProjectionStore.ForkOrigin>,
+    ) {
+      const keyOf = ({ scopeId }: ProjectionStore.ForkOrigin) => `${scopeId}\n${repository}`;
+      const unknown = forks.filter((fork) => !captureFolders.has(keyOf(fork)));
+      if (unknown.length > 0) {
+        const refs = yield* Effect.forEach(unknown, forkPointRef);
+        const folders = yield* git.readCaptureFolders({ cwd: root, checkpointRefs: refs });
+        for (const [index, fork] of unknown.entries()) {
+          captureFolders.set(keyOf(fork), folders.get(refs[index]!) ?? null);
+        }
+      }
+      return new Map(
+        forks.flatMap((fork) => {
+          const source = captureFolders.get(keyOf(fork));
+          return source == null
+            ? []
+            : [[rootOf(fork.cwd), { ...fork, sourceCwd: rootOf(source) }] as const];
+        }),
+      );
+    },
+    // Without them, what a fork inherited may show as a conflict, but none is hidden.
+    Effect.catch((cause) =>
+      Effect.logWarning("Forks are compared without the files they started from", cause).pipe(
+        Effect.as(new Map<string, LocatedFork>()),
+      ),
+    ),
+  );
+
+  /** Whether two branches need a merge to tell. */
+  const needMerge = Effect.fnUntraced(function* ({ worktree, changes: a }: Readable, b: Changes) {
+    if (branchChangesMeet(a, b)) return true;
+    const [from = "", to = ""] = [a.own?.base, b.own?.base].toSorted();
+    if (from === to) return false;
+    const key = `${from} ${to}`;
+    let between = renames.get(key);
+    if (between === undefined) {
+      const read = yield* worktree.git.readRenames({ cwd: worktree.root, from, to });
+      if ("_tag" in read) return true;
+      between = read;
+      renames.set(key, read);
+    }
+    return branchChangesMeet(a, b, between);
+  });
+
   /** Compares one repository's worktrees and starts the checks that needs. */
   const compare = Effect.fnUntraced(function* (
+    repository: string,
     group: ReadonlyArray<Worktree>,
-    origins: ReadonlyMap<string, ProjectionStore.ForkOrigin>,
+    forks: ReadonlyArray<ProjectionStore.ForkOrigin>,
   ) {
-    const peers = group.length - 1;
-    const captured = group
-      .filter((worktree): worktree is CapturedWorktree => worktree.ref !== null)
-      .toSorted((a, b) => (a.capturedAt < b.capturedAt ? 1 : a.capturedAt > b.capturedAt ? -1 : 0));
-    const compared = captured.length < 2 ? [] : captured.slice(0, MAX_COMPARED_WORKTREES);
-    const missing =
-      peers === 0
-        ? []
-        : [
-            ...group.flatMap((worktree) =>
-              worktree.ref === null ? [unchecked(worktree, "not-captured", peers)] : [],
-            ),
-            ...captured
-              .slice(MAX_COMPARED_WORKTREES)
-              .map((worktree) => unchecked(worktree, "limit", peers)),
-          ];
-    const snapshotOf = ({ ref, capturedAt }: CapturedWorktree) => `${ref} ${capturedAt}`;
+    const uncompared: Array<readonly [Worktree, Reason]> = [];
+    const captured: Array<Comparable> = [];
+    for (const worktree of group.toSorted((a, b) =>
+      a.capturedAt < b.capturedAt ? 1 : a.capturedAt > b.capturedAt ? -1 : 0,
+    )) {
+      const { snapshot } = worktree;
+      if (typeof snapshot === "string") uncompared.push([worktree, snapshot]);
+      else if (captured.length === MAX_COMPARED_WORKTREES) uncompared.push([worktree, "limit"]);
+      else captured.push({ ...worktree, ...snapshot });
+    }
+    const snapshotOf = ({ ref, capturedAt }: Comparable) => `${ref} ${capturedAt}`;
     // What failed is tried again only when something in the repository is new.
-    const isNew = compared.some(
+    const isNew = captured.some(
       (worktree) => branches.get(worktree.root)?.snapshot !== snapshotOf(worktree),
     );
     const read = yield* Effect.forEach(
-      compared,
+      captured.length < 2 ? [] : captured,
       Effect.fnUntraced(function* (worktree) {
         const { root, ref, git } = worktree;
         const snapshot = snapshotOf(worktree);
@@ -447,23 +551,22 @@ const make = Effect.gen(function* () {
       }),
       { concurrency: CONCURRENT_CHECKS },
     );
-    const readable = read.flatMap(({ worktree, changes }) => {
+    const readable: Array<Readable> = [];
+    for (const { worktree, changes } of read) {
       if (changes._tag === "BranchChanges") {
         gitTooOld = false;
-        return [{ worktree, changes }];
-      }
-      if (changes.reason === "git-too-old") gitTooOld = true;
-      else missing.push(unchecked(worktree, "failed", peers));
-      return [];
-    });
+        readable.push({ worktree, changes });
+      } else if (changes.reason === "git-too-old") gitTooOld = true;
+      else uncompared.push([worktree, "failed"]);
+    }
 
-    const seen = new Set<string>();
-    const starts = new Map<string, Effect.Effect<void>>();
-    const obsolete: Array<string> = [];
-    let merges = 0;
-    // Newest first, so the limit leaves out the pairs that have been idle longest.
-    for (const [index, older] of readable.entries()) {
-      for (const newer of readable.slice(0, index)) {
+    const origins =
+      readable.length < 2 || forks.length === 0
+        ? new Map<string, LocatedFork>()
+        : yield* locateForks(readable[0]!.worktree, repository, forks);
+    const candidates = readable.flatMap((older, index) =>
+      // Newest first, so the limit leaves out the pairs that have been idle longest.
+      readable.slice(0, index).map((newer) => {
         const [a, b] = newer.worktree.root < older.worktree.root ? [newer, older] : [older, newer];
         const id = `${a.worktree.root}\n${b.worktree.root}`;
         const origin = sharedForkOrigin(origins, a.worktree.root, b.worktree.root);
@@ -471,67 +574,106 @@ const make = Effect.gen(function* () {
           .flatMap(({ changes }) => [changes.commit, changes.own?.base])
           .concat(origin?.scopeId)
           .join(" ");
+        return { id, a, b, origin, input };
+      }),
+    );
+    const needsMerge = yield* Effect.forEach(
+      candidates,
+      ({ id, a, b, origin, input }) => {
         const known = pairs.get(id);
-        const same = known?.input === input;
-        const needsMerge = same ? known.merges : branchChangesMeet(a.changes, b.changes);
-        if (needsMerge) merges += 1;
-        const pair = {
-          worktrees: [a.worktree, b.worktree] as const,
-          input,
-          merges: needsMerge,
-        };
-        seen.add(id);
-        if (needsMerge && merges > MAX_MERGED_PAIRS) {
-          pairs.set(id, { ...pair, answer: { _tag: "OverLimit" } });
-          obsolete.push(id);
-          continue;
-        }
-        const retry =
-          known?.answer._tag === "OverLimit" || (known?.answer._tag === "Failed" && isNew);
-        if (same && !retry) {
-          pairs.set(id, { ...pair, answer: known.answer });
-          continue;
-        }
-        if (!needsMerge) {
-          pairs.set(id, { ...pair, answer: { _tag: "Clean" } });
-          obsolete.push(id);
-          continue;
-        }
-        pairs.set(id, {
-          ...pair,
-          answer: known?.answer._tag === "Conflicts" ? known.answer : { _tag: "Pending" },
-        });
-        starts.set(id, check(id, input, a.worktree, { a: a.changes, b: b.changes }, origin));
+        if (known?.input === input) return Effect.succeed(known.merges);
+        // A fork can undo what it inherited, which is no change of its branch.
+        return origin === undefined ? needMerge(a, b.changes) : Effect.succeed(true);
+      },
+      { concurrency: CONCURRENT_CHECKS },
+    );
+
+    const starts = new Map<string, Effect.Effect<void>>();
+    const obsolete: Array<string> = [];
+    let mergeCount = 0;
+    // Without a wait in between, or the answer of a check that ends meanwhile is lost.
+    for (const [index, { id, a, b, origin, input }] of candidates.entries()) {
+      const merges = needsMerge[index]!;
+      const known = pairs.get(id);
+      if (merges) mergeCount += 1;
+      const pair = { worktrees: [a.worktree, b.worktree] as const, input, merges };
+      if (merges && mergeCount > MAX_MERGED_PAIRS) {
+        pairs.set(id, { ...pair, answer: { _tag: "OverLimit" } });
+        obsolete.push(id);
+        continue;
       }
+      const retry =
+        known?.answer._tag === "OverLimit" || (known?.answer._tag === "Failed" && isNew);
+      if (known?.input === input && !retry) {
+        pairs.set(id, { ...pair, answer: known.answer });
+        continue;
+      }
+      if (!merges) {
+        pairs.set(id, { ...pair, answer: { _tag: "Clean" } });
+        obsolete.push(id);
+        continue;
+      }
+      pairs.set(id, {
+        ...pair,
+        answer: known?.answer._tag === "Conflicts" ? known.answer : { _tag: "Pending" },
+      });
+      starts.set(id, check(id, input, a.worktree, { a: a.changes, b: b.changes }, origin));
     }
     for (const id of obsolete) yield* FiberMap.remove(checks, id);
     // Replaces the check that still runs on a worktree's older files.
     for (const [id, start] of starts) {
       yield* FiberMap.run(checks, id, checkSlots.withPermit(withoutParentSpan(start)));
     }
-    return { missing, seen };
+
+    // Both sides miss the comparison, so both say so.
+    const comparable = captured.length < 2 ? captured : readable.map(({ worktree }) => worktree);
+    const missing = [...Map.groupBy(uncompared, ([, reason]) => reason)];
+    return {
+      seen: candidates.map(({ id }) => id),
+      gaps: [
+        ...uncompared.map(([worktree, reason]): Gap => [worktree, reason, group.length - 1]),
+        ...comparable.flatMap((worktree) =>
+          missing.map(([reason, peers]): Gap => [worktree, reason, peers.length]),
+        ),
+      ].filter(([, , peerCount]) => peerCount > 0),
+    };
   });
+
+  const forgetUnused = ({ checkouts: live, forkOrigins }: ProjectionStore.LiveCheckouts) => {
+    const folders = new Set(live.map(({ cwd }) => cwd));
+    for (const cwd of checkouts.keys()) if (!folders.has(cwd)) checkouts.delete(cwd);
+    for (const root of branches.keys()) if (!worktrees.has(root)) branches.delete(root);
+    const bases = new Set(
+      [...branches.values()].map(({ changes }) =>
+        changes._tag === "BranchChanges" ? changes.own?.base : undefined,
+      ),
+    );
+    for (const key of renames.keys()) {
+      if (!key.split(" ").every((base) => bases.has(base))) renames.delete(key);
+    }
+    const forks = new Set<string>(forkOrigins.map(({ scopeId }) => scopeId));
+    for (const key of captureFolders.keys()) {
+      if (!forks.has(key.slice(0, key.indexOf("\n")))) captureFolders.delete(key);
+    }
+  };
 
   const pass = Effect.fn("WorktreeConflictReactor.pass")(
     function* () {
       const live = yield* projections.getLiveCheckouts(WORKTREE_CONFLICT_MAX_THREADS);
-      const located = yield* Effect.forEach(
-        live.checkouts,
-        (folder) =>
-          findCheckout(folder).pipe(
-            Effect.map((checkout) => (checkout === null ? [] : [{ folder, checkout }])),
-          ),
-        { concurrency: 8 },
-      ).pipe(Effect.map((found) => found.flat()));
+      const located = (yield* Effect.forEach(live.checkouts, locate, { concurrency: 8 })).filter(
+        (found) => found !== undefined,
+      );
       // Projects can open different folders of one checkout, or name it by different links.
       const current = new Map(
-        [...Map.groupBy(located, ({ checkout }) => checkout.root)].map(([root, found]) => {
+        [...Map.groupBy(located, ({ root }) => root)].map(([root, found]) => {
           const folders = found.map(({ folder }) => folder);
           const newest = folders.reduce((a, b) =>
             (b.capturedAt ?? "") > (a.capturedAt ?? "") ? b : a,
           );
+          const { checkout, repository } = found[0]!;
           const worktree: Worktree = {
-            ...found[0]!.checkout,
+            root,
+            repository,
             described: {
               folders: [...new Set(folders.flatMap((folder) => folder.folders))],
               threadIds: [...new Set(folders.flatMap(({ threadIds }) => threadIds))].slice(
@@ -541,51 +683,63 @@ const make = Effect.gen(function* () {
               threadCount: folders.reduce((count, folder) => count + folder.threadCount, 0),
             },
             capturedAt: newest.capturedAt ?? "",
-            ref: newest.ref,
+            snapshot:
+              checkout === null
+                ? "failed"
+                : newest.ref === null
+                  ? "not-captured"
+                  : { ref: newest.ref, git: checkout.git },
           };
           return [root, worktree] as const;
         }),
       );
-      const rootOf = (cwd: string) => checkouts.get(cwd)?.root ?? cwd;
-      const origins = new Map(
-        live.forkOrigins.map((origin) => [
-          rootOf(origin.cwd),
-          { ...origin, sourceCwd: rootOf(origin.sourceCwd) },
-        ]),
-      );
 
       const compared = yield* Effect.forEach(
-        Map.groupBy(current.values(), ({ repository }) => repository).values(),
-        (group) => compare(group, origins),
+        Map.groupBy(current.values(), ({ repository }) => repository),
+        ([repository, group]) =>
+          repository === null
+            ? // Nobody can say how many peers these have.
+              Effect.succeed({
+                seen: [],
+                gaps: group.map((worktree): Gap => [worktree, "failed", 0]),
+              })
+            : compare(repository, group, live.forkOrigins),
         { concurrency: CONCURRENT_CHECKS },
       );
-      const seen = new Set(compared.flatMap((repository) => [...repository.seen]));
+      const seen = new Set(compared.flatMap((repository) => repository.seen));
       for (const id of pairs.keys()) {
         if (seen.has(id)) continue;
         pairs.delete(id);
         yield* FiberMap.remove(checks, id);
       }
       worktrees = current;
-      uncompared = compared.flatMap(({ missing }) => missing);
+      gaps = compared.flatMap((repository) => repository.gaps);
       passed = true;
       yield* publish;
-      for (const cwd of checkouts.keys()) {
-        if (!live.checkouts.some((folder) => folder.cwd === cwd)) checkouts.delete(cwd);
-      }
-      for (const root of branches.keys()) if (!current.has(root)) branches.delete(root);
+      forgetUnused(live);
     },
     Effect.provideService(VcsProcess.BackgroundGitWork, true),
   );
 
+  // What was found before is no longer the current state.
+  const loseTrack = Effect.suspend(() => {
+    passed = false;
+    return publish;
+  });
   let waiting = false;
   const worker = yield* makeDrainableWorker(() =>
     Effect.sleep(DEBOUNCE).pipe(
       Effect.andThen(
-        Effect.suspend(() => {
+        Effect.sync(() => {
           waiting = false;
-          return pass();
         }),
       ),
+      Effect.andThen(
+        Effect.suspend(pass).pipe(
+          Effect.retry({ schedule: Schedule.exponential("1 second"), times: PASS_RETRIES }),
+        ),
+      ),
+      Effect.tapCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.void : loseTrack)),
     ),
   );
   // One pass waits at a time, and it covers whatever happens before it starts.
@@ -603,35 +757,51 @@ const make = Effect.gen(function* () {
         Stream.filter((event) => RELEVANT_EVENTS.has(event.type)),
         Stream.runForEach(() => wake),
         Effect.catchCause((cause) =>
-          Effect.logError("Worktree conflicts are no longer updated", cause),
+          Effect.logError("Worktree conflicts are no longer updated", cause).pipe(
+            Effect.andThen(loseTrack),
+          ),
         ),
       ),
     );
     yield* forkParked(wake);
   });
 
-  const read: WorktreeConflictReactor["Service"]["read"] = Effect.fn(
-    "WorktreeConflictReactor.read",
-  )(function* (cwd, about) {
-    const current = yield* SubscriptionRef.get(state);
-    const here = [...worktrees.values()].filter(({ described }) => described.folders.includes(cwd));
+  const readWorktree: WorktreeConflictReactor["Service"]["readWorktree"] = Effect.fn(
+    "WorktreeConflictReactor.readWorktree",
+  )(function* (cwd) {
     const known = new Set(
-      here.map(({ root, repository }) => (about === "worktree" ? root : repository)),
+      [...worktrees.values()].flatMap(({ described, root }) =>
+        described.folders.includes(cwd) ? [root] : [],
+      ),
     );
-    const concerns = ({ roots, repository }: Located<unknown>) =>
-      (about === "worktree" ? roots : [repository]).some((place) => known.has(place));
-    return toState({
-      ...current,
-      // Nothing to report about a folder no pass has seen is not the same as no conflicts.
-      status: here.length === 0 && current.status === "ready" ? "pending" : current.status,
-      conflicts: current.conflicts.filter(concerns),
-      unchecked: current.unchecked.filter(concerns),
-    });
+    return only(yield* SubscriptionRef.get(state), known.size > 0, ({ roots }) =>
+      roots.some((root) => known.has(root)),
+    );
+  });
+
+  const readRepositories: WorktreeConflictReactor["Service"]["readRepositories"] = Effect.fn(
+    "WorktreeConflictReactor.readRepositories",
+  )(function* (folders) {
+    const found = yield* Effect.forEach(
+      folders,
+      Effect.fnUntraced(function* (folder) {
+        const checkout = yield* findCheckout(folder);
+        if (checkout !== null) return [checkout.repository];
+        return (yield* isInCheckout(folder)) ? [null] : [];
+      }),
+      { concurrency: 8 },
+    );
+    const known = new Set(found.flat());
+    return only(
+      yield* SubscriptionRef.get(state),
+      known.size > 0 && !known.has(null),
+      ({ repository }) => repository !== null && known.has(repository),
+    );
   });
 
   return WorktreeConflictReactor.of({
     start,
-    drain: worker.drain.pipe(Effect.andThen(FiberMap.awaitEmpty(checks)), Effect.orDie),
+    drain: worker.drain.pipe(Effect.andThen(FiberMap.awaitEmpty(checks))),
     events: SubscriptionRef.changes(state).pipe(
       // A slow reader gets one difference from what it has, not every step.
       Stream.buffer({ capacity: 1, strategy: "sliding" }),
@@ -640,7 +810,8 @@ const make = Effect.gen(function* () {
         (sent, next) => [next, worktreeConflictEvents(sent, next)] as const,
       ),
     ),
-    read,
+    readWorktree,
+    readRepositories,
   });
 });
 

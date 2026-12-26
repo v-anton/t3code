@@ -33,9 +33,26 @@ const anyChange = (commit: CheckpointRef): VcsDriver.VcsBranchChanges => ({
   commit,
   own: null,
 });
+const oneChange = (
+  commit: CheckpointRef,
+  base: string,
+  file: string,
+): VcsDriver.VcsBranchChanges => ({
+  _tag: "BranchChanges",
+  commit,
+  own: {
+    base,
+    paths: new Map([[file, "M"]]),
+    folders: new Set(),
+    drained: new Set(),
+    filled: new Set(),
+  },
+});
 
 const makeRadar = Effect.fnUntraced(function* (
-  options: Partial<Pick<VcsDriver.VcsCheckpointOps, "readBranchChanges">> = {},
+  options: Partial<
+    Pick<VcsDriver.VcsCheckpointOps, "readBranchChanges" | "readRenames" | "readCaptureFolders">
+  > = {},
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -44,20 +61,30 @@ const makeRadar = Effect.fnUntraced(function* (
   );
   const now = yield* DateTime.now;
   const live = new Map<string, ProjectionStore.LiveCheckout>();
+  const forkOrigins: Array<ProjectionStore.ForkOrigin> = [];
+  /** Folders Git cannot read, although their files are there. */
+  const unreadable = new Set<string>();
+  const failure = { passes: 0 };
   const domainEvents = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
   const passes = yield* Queue.unbounded<void>();
   const checks = yield* Queue.unbounded<{
     readonly commits: ReadonlyArray<string>;
+    readonly forkPointRef: CheckpointRef | undefined;
     readonly answer: Deferred.Deferred<VcsDriver.VcsConflictCheck>;
     readonly cancelled: Deferred.Deferred<void>;
   }>();
 
   const answers: Pick<VcsDriver.VcsCheckpointOps, "readBranchChanges" | "checkBranchConflicts"> = {
     readBranchChanges: ({ checkpointRef }) => Effect.succeed(anyChange(checkpointRef)),
-    checkBranchConflicts: Effect.fnUntraced(function* ({ a, b }) {
+    checkBranchConflicts: Effect.fnUntraced(function* ({ a, b, forkPointRef }) {
       const answer = yield* Deferred.make<VcsDriver.VcsConflictCheck>();
       const cancelled = yield* Deferred.make<void>();
-      yield* Queue.offer(checks, { commits: [a.commit, b.commit], answer, cancelled });
+      yield* Queue.offer(checks, {
+        commits: [a.commit, b.commit],
+        forkPointRef,
+        answer,
+        cancelled,
+      });
       return yield* Deferred.await(answer).pipe(
         Effect.onInterrupt(() => Deferred.succeed(cancelled, undefined)),
       );
@@ -84,9 +111,15 @@ const makeRadar = Effect.fnUntraced(function* (
       Effect.map(ProjectionStore.ProjectionStoreV2, (real) => ({
         ...real,
         getLiveCheckouts: () =>
-          Queue.offer(passes, undefined).pipe(
-            Effect.as({ checkouts: [...live.values()], forkOrigins: [] }),
-          ),
+          Effect.suspend(() => {
+            if (failure.passes > 0) {
+              failure.passes -= 1;
+              return Effect.fail(new ProjectionStore.ProjectionStoreSetupError({ cause: "busy" }));
+            }
+            return Queue.offer(passes, undefined).pipe(
+              Effect.as({ checkouts: [...live.values()], forkOrigins }),
+            );
+          }),
       })),
     ),
     Layer.effect(
@@ -94,6 +127,7 @@ const makeRadar = Effect.fnUntraced(function* (
       Effect.map(VcsDriverRegistry.VcsDriverRegistry, (real) => ({
         ...real,
         detect: Effect.fnUntraced(function* ({ cwd }) {
+          if (unreadable.has(cwd)) return null;
           const driver = yield* real.get("git");
           return {
             kind: "git",
@@ -124,6 +158,7 @@ const makeRadar = Effect.fnUntraced(function* (
     captures += 1;
     live.set(name, {
       cwd,
+      repositoryFolder: null,
       folders: [cwd],
       threadIds: [ThreadId.make(`thread:${name}`)],
       threadCount: 1,
@@ -137,7 +172,8 @@ const makeRadar = Effect.fnUntraced(function* (
     makeCheckpoint(ThreadId.make("thread"), CheckpointScopeId.make("scope"), 1, now),
   );
   /** Runs the pass that follows an event. */
-  const pass = Queue.offer(domainEvents, captured).pipe(
+  const event = Queue.offer(domainEvents, captured);
+  const pass = event.pipe(
     Effect.andThen(TestClock.adjust("1 second")),
     Effect.andThen(Queue.take(passes)),
   );
@@ -145,7 +181,19 @@ const makeRadar = Effect.fnUntraced(function* (
     .start()
     .pipe(Effect.andThen(TestClock.adjust("1 second")), Effect.andThen(Queue.take(passes)));
   const removeWorktree = (name: string) => Effect.sync(() => live.delete(name));
-  return { reactor, checks, capture, removeWorktree, pass, start };
+  return {
+    reactor,
+    checks,
+    capture,
+    removeWorktree,
+    pass,
+    event,
+    start,
+    live,
+    forkOrigins,
+    unreadable,
+    failure,
+  };
 });
 
 it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layer))("WorktreeConflictReactor", (it) => {
@@ -160,7 +208,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layer))("WorktreeConflictRea
       const folder = yield* capture("a", "a1");
       yield* capture("b", "b1");
       const shown = reactor
-        .read(folder, "worktree")
+        .readWorktree(folder)
         .pipe(Effect.map((state) => state.conflicts.map(({ paths }) => paths)));
 
       yield* start;
@@ -197,7 +245,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layer))("WorktreeConflictRea
 
   it.effect("says which worktrees it did not compare, and why", () =>
     Effect.gen(function* () {
-      const { reactor, checks, capture, start } = yield* makeRadar({
+      const { reactor, checks, capture, start, live, unreadable } = yield* makeRadar({
         readBranchChanges: ({ checkpointRef }) =>
           Effect.succeed(
             checkpointRef === "broken"
@@ -209,19 +257,150 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layer))("WorktreeConflictRea
       yield* capture("broken", "broken");
       for (let index = 0; index < 15; index += 1) yield* capture(`w${index}`, `w${index}`);
       yield* capture("new", null);
-      const read = reactor.read(folder, "repository");
+      const unread = yield* capture("unread", "unread");
+      for (const cwd of [unread, yield* capture("unread-new", null)]) unreadable.add(cwd);
+      for (const name of ["unread", "unread-new"]) {
+        live.set(name, { ...live.get(name)!, repositoryFolder: folder });
+      }
 
       yield* start;
       yield* Queue.take(checks);
-      const reasons = Map.groupBy((yield* read).unchecked, ({ reason }) => reason);
+      const reasons = Map.groupBy(
+        (yield* reactor.readRepositories([folder])).unchecked,
+        ({ reason }) => reason,
+      );
       const peers = (reason: string) =>
         (reasons.get(reason) ?? []).reduce((count, { peerCount }) => count + peerCount, 0);
       assert.strictEqual(peers("pending"), 2 * WorktreeConflictReactor.MAX_MERGED_PAIRS);
-      assert.strictEqual(peers("not-captured"), 17);
-      assert.strictEqual(peers("failed"), 17);
+      // Each misses its 19 peers, and the 16 worktrees that could be compared each miss it.
+      assert.strictEqual(peers("not-captured"), 19 + 16);
+      assert.strictEqual(peers("failed"), 3 * (19 + 16));
       // 16 readable worktrees make 120 pairs, each named for both of its worktrees.
       assert.strictEqual(peers("limit"), 2 * 20);
-      assert.strictEqual((yield* reactor.read("/elsewhere", "worktree")).status, "pending");
+      // Nobody works in these two folders: one is in the same repository, the other in none.
+      assert.deepEqual(
+        yield* reactor.readRepositories(["/elsewhere"]),
+        yield* reactor.readRepositories([folder]),
+      );
+      const statusOf = (...folders: ReadonlyArray<string>) =>
+        reactor.readRepositories(folders).pipe(Effect.map((state) => state.status));
+      unreadable.add("/nowhere");
+      assert.strictEqual(yield* statusOf(folder, "/nowhere"), "ready");
+      assert.strictEqual(yield* statusOf(folder, unread), "pending");
+      assert.strictEqual(yield* statusOf("/nowhere"), "pending");
+      assert.strictEqual((yield* reactor.readWorktree("/elsewhere")).status, "pending");
+    }),
+  );
+
+  it.effect("a pass that fails is tried again, then what it found before stops being current", () =>
+    Effect.gen(function* () {
+      const { reactor, capture, event, pass, start, failure } = yield* makeRadar();
+      const folder = yield* capture("a", "a1");
+      const status = reactor.readWorktree(folder).pipe(Effect.map((state) => state.status));
+      yield* start;
+      yield* reactor.drain;
+      assert.strictEqual(yield* status, "ready");
+
+      failure.passes = 3;
+      yield* event;
+      yield* TestClock.adjust("10 seconds");
+      yield* reactor.drain;
+      assert.strictEqual(yield* status, "ready");
+      assert.strictEqual(failure.passes, 0);
+
+      failure.passes = 4;
+      yield* event;
+      yield* TestClock.adjust("10 seconds");
+      yield* reactor.drain;
+      assert.strictEqual(yield* status, "pending");
+      yield* pass;
+      yield* reactor.drain;
+      assert.strictEqual(yield* status, "ready");
+    }),
+  );
+
+  it.effect("follows what the default branch renamed between the bases of two worktrees", () =>
+    Effect.gen(function* () {
+      const asked: Array<string> = [];
+      const askedAgain = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const { reactor, checks, capture, pass, start } = yield* makeRadar({
+        readBranchChanges: ({ checkpointRef }) =>
+          Effect.succeed(
+            {
+              a1: oneChange(checkpointRef, "base-1", "old.txt"),
+              b1: oneChange(checkpointRef, "base-2", "new.txt"),
+            }[String(checkpointRef)] ?? oneChange(checkpointRef, "base-3", "other.txt"),
+          ),
+        readRenames: Effect.fnUntraced(function* ({ from, to }) {
+          asked.push(`${from} ${to}`);
+          if (to === "base-3") {
+            yield* Deferred.succeed(askedAgain, undefined);
+            yield* Deferred.await(release);
+          }
+          return new Map([["old.txt", new Set(["new.txt"])]]);
+        }),
+      });
+      const folder = yield* capture("a", "a1");
+      yield* capture("b", "b1");
+      yield* start;
+      const { answer } = yield* Queue.take(checks);
+
+      // A check that ends while a pass looks up renames keeps its answer.
+      yield* capture("c", "c1");
+      yield* pass;
+      yield* Deferred.await(askedAgain);
+      yield* Deferred.succeed(answer, conflicts("new.txt"));
+      yield* reactor.events.pipe(
+        Stream.filter(
+          (event) => (event.type === "snapshot" ? event.state : event).conflicts.length > 0,
+        ),
+        Stream.runHead,
+      );
+      yield* Deferred.succeed(release, undefined);
+      yield* reactor.drain;
+      const { conflicts: shown, unchecked } = yield* reactor.readWorktree(folder);
+      assert.deepEqual([shown.length, unchecked], [1, []]);
+
+      yield* capture("c", "c2");
+      yield* pass;
+      yield* reactor.drain;
+      assert.deepEqual(asked.toSorted(), ["base-1 base-2", "base-1 base-3", "base-2 base-3"]);
+    }),
+  );
+
+  it.effect("compares a fork from its starting files only with the folder those came from", () =>
+    Effect.gen(function* () {
+      const folders = new Map<CheckpointScopeId, string>();
+      const { checks, capture, start, forkOrigins } = yield* makeRadar({
+        // The fork undid what it inherited, so its branch changed nothing.
+        readBranchChanges: ({ checkpointRef }) =>
+          Effect.succeed(oneChange(checkpointRef, "base", `only ${checkpointRef}`)),
+        readCaptureFolders: ({ checkpointRefs }) =>
+          Effect.succeed(
+            new Map(checkpointRefs.map((ref, index) => [ref, [...folders.values()][index]!])),
+          ),
+      });
+      const source = yield* capture("source", "source");
+      yield* capture("unrelated", "unrelated");
+      for (const [name, folder] of [
+        ["fork", source],
+        ["left", "/where/the/source/worked/before"],
+      ] as const) {
+        const scopeId = CheckpointScopeId.make(name);
+        folders.set(scopeId, folder);
+        forkOrigins.push({
+          cwd: yield* capture(name, name),
+          scopeId,
+          snapshot: name,
+          capturedAt: "2026-01-01",
+        });
+      }
+      yield* start;
+      const check = yield* Queue.take(checks);
+      assert.deepEqual(check.commits, ["fork", "source"]);
+      assert.isDefined(check.forkPointRef);
+      assert.strictEqual(yield* Queue.size(checks), 0);
     }),
   );
 
@@ -234,7 +413,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layer))("WorktreeConflictRea
       yield* capture("b", "b1");
       yield* start;
       yield* reactor.drain;
-      const { status, unavailableReason } = yield* reactor.read(folder, "worktree");
+      const { status, unavailableReason } = yield* reactor.readWorktree(folder);
       assert.deepEqual(
         { status, unavailableReason },
         {
