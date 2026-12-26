@@ -947,16 +947,26 @@ it.effect("holds a call in a linked environment to the caller's T3 tool profile"
       });
       expect((yield* Ref.get(seen)).sends).toEqual([]);
 
-      const keptToWorkspace = yield* a.call(
-        "thread:laptop-full",
-        "t3_thread_launch",
-        launchThere,
-        underProfile({ ...implementer, paths: "workspace" }),
-      );
-      expect(failureOf(keptToWorkspace)).toMatchObject({
-        code: "capability_denied",
-        message: expect.stringContaining("cannot start work in another environment"),
-      });
+      yield* Ref.set(b.bearers, []);
+      for (const [tool, args] of [
+        ["t3_thread_launch", launchThere],
+        [
+          "t3_thread_send",
+          { environmentId: box.environmentId, threadId: boxThread, message: "Carry on there." },
+        ],
+      ] as const) {
+        const keptToWorkspace = yield* a.call(
+          "thread:laptop-full",
+          tool,
+          args,
+          underProfile({ ...implementer, paths: "workspace" }),
+        );
+        expect(failureOf(keptToWorkspace)).toMatchObject({
+          code: "capability_denied",
+          message: expect.stringContaining("cannot start or change work in another environment"),
+        });
+      }
+      expect(yield* Ref.get(b.bearers)).toEqual([]);
 
       yield* Ref.set(
         b.descriptor,

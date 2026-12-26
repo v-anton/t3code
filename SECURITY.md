@@ -107,8 +107,8 @@ revocation and ceilings hold, not what a full-scope session can do once issued.
   that mode is in scope (see 3).
 - A T3 tool profile limits T3's own MCP tools and is not a sandbox. An agent
   that gets the same result from its shell, its provider's tools or another MCP
-  server crosses no boundary. Its `paths` rule covers the files T3 tools open,
-  not the ones the agent reads itself.
+  server crosses no boundary. Its `paths` rule covers the files T3 tools open
+  and where T3 tools start or steer work, not the files the agent reads itself.
 - A compromised relay signing key can mint for linked environments. That is
   the stated trust assumption; device approval is the mitigation. An
   environment trusts the key it pinned at link time, then the keys in the

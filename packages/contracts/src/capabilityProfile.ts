@@ -30,11 +30,7 @@ const CapabilityNames = Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLen
   Schema.isMaxLength(CAPABILITY_PROFILE_MAX_NAMES),
 );
 
-/**
- * Which T3 MCP tools an agent may use. It limits those tools only: the agent's shell, its native
- * tools, and other MCP servers are out of its reach, so it is not a sandbox.
- */
-export const CapabilityProfile = Schema.Struct({
+const ProfileFields = Schema.Struct({
   preset: Schema.optional(CapabilityPreset),
   /** T3 tools or toolkits to add to the preset, or without one the only ones allowed. */
   allow: Schema.optional(CapabilityNames),
@@ -43,6 +39,22 @@ export const CapabilityProfile = Schema.Struct({
   /** T3 tools open files only inside the thread's worktree or project folder. */
   paths: Schema.optional(Schema.Literal("workspace")),
 });
+
+/**
+ * Which T3 MCP tools an agent may use. It limits those tools only: the agent's shell, its native
+ * tools, and other MCP servers are out of its reach, so it is not a sandbox.
+ */
+export const CapabilityProfile = Schema.flip(ProfileFields)
+  .check(
+    // Flipped, so it sees the keys decoding drops: a misspelt one would leave a limit out unnoticed.
+    Schema.makeFilter((encoded) => {
+      const unknown = Object.keys(encoded).filter((key) => !(key in ProfileFields.fields));
+      return unknown.length === 0
+        ? undefined
+        : `A T3 tool profile has no ${unknown.join(", ")}, only ${Object.keys(ProfileFields.fields).join(", ")}.`;
+    }),
+  )
+  .pipe(Schema.flip);
 export type CapabilityProfile = typeof CapabilityProfile.Type;
 
 export const RequestedCapabilityProfile = CapabilityProfile.annotate({

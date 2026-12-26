@@ -375,7 +375,11 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
       ...fullAccess,
       profiled: {
         ceiling: [{ source: "thread" as const, profile: { paths: "workspace" as const } }],
-        workspace: { projectId: ProjectId.make("project:t3-missing"), worktreePath },
+        workspace: {
+          threadId: fullAccessThreadId,
+          projectId: ProjectId.make("project:t3-missing"),
+          worktreePath,
+        },
         ceilingOf: () => [],
       },
     });

@@ -251,6 +251,7 @@ import {
   CapabilityLimit,
   type CapabilityLimitValue,
   targetCapabilityRefusal,
+  targetOutsideWorkspace,
   underCapabilityLimit,
 } from "./CapabilityLimit.ts";
 import {
@@ -7487,6 +7488,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const thread =
           created?.type === "thread.created" ? created.payload : yield* findThread(event.threadId);
         if (thread === null) continue;
+        const outside = created === undefined ? targetOutsideWorkspace(caller, thread) : undefined;
+        if (outside !== undefined) {
+          return yield* refuseCapability(caller, command, event.threadId, outside);
+        }
         yield* refuseOutsideCapabilityLimit(command, event.threadId, {
           capabilityProfiles: thread.capabilityProfiles,
           providerInstanceId: event.payload.providerInstanceId,
@@ -20076,6 +20081,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (shell !== null) {
         yield* refuseAboveDispatchModeLimit(command, threadId, shell);
         yield* refuseOutsideCapabilityLimit(command, threadId, shell);
+      }
+      if ((yield* CapabilityLimit) !== undefined) {
+        for (const cascadeId of cascadeIds) {
+          const cascaded = yield* findThread(cascadeId);
+          if (cascaded === null) continue;
+          yield* refuseOutsideCapabilityLimit(command, cascadeId, cascaded);
+        }
       }
     }
 

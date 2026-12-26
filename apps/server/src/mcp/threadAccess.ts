@@ -24,7 +24,11 @@ import {
   threadLinkCandidates,
   threadLinkRefs,
 } from "@t3tools/shared/threadLinks";
-import { type CapabilityCeiling, unknownCapabilityNames } from "@t3tools/shared/capabilityProfile";
+import {
+  type CapabilityCeiling,
+  pathLimit,
+  unknownCapabilityNames,
+} from "@t3tools/shared/capabilityProfile";
 import { hasPendingBackgroundSubagent } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -33,7 +37,10 @@ import * as Hex from "effect/encoding/Hex";
 import * as Option from "effect/Option";
 
 import type { OrchestratorV2Error } from "../orchestration-v2/Orchestrator.ts";
-import { targetCapabilityRefusal } from "../orchestration-v2/CapabilityLimit.ts";
+import {
+  targetCapabilityRefusal,
+  targetOutsideWorkspace,
+} from "../orchestration-v2/CapabilityLimit.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
@@ -270,16 +277,21 @@ export const assertTargetWithinLimits = (
     ),
   );
 
-export const assertTargetUnderProfile = (
-  { scope: { profiled } }: Pick<Caller, "scope">,
+export const assertTargetUnderProfile = Effect.fn("mcp.assertTargetUnderProfile")(function* (
+  { scope: { profiled }, threads }: Pick<Caller, "scope" | "threads">,
   target: Pick<OrchestrationV2ThreadShell, "id" | "capabilityProfiles" | "providerInstanceId">,
-) => {
-  const message =
-    profiled === undefined
-      ? undefined
-      : targetCapabilityRefusal(profiled, target.id, profiled.ceilingOf(target));
-  return message === undefined ? Effect.void : Effect.fail(ToolFailures.profileRefusal(message));
-};
+) {
+  if (profiled === undefined) return;
+  const broader = targetCapabilityRefusal(profiled, target.id, profiled.ceilingOf(target));
+  if (broader !== undefined) return yield* ToolFailures.profileRefusal(broader);
+  if (pathLimit(profiled.ceiling) === undefined) return;
+  // Shells leave out `launchedFrom`.
+  const { thread } = yield* threads
+    .getThreadRecords(target.id, [])
+    .pipe(Effect.mapError(unavailable));
+  const outside = targetOutsideWorkspace(profiled, thread);
+  if (outside !== undefined) return yield* ToolFailures.profileRefusal(outside, "workspace_paths");
+});
 
 export const requestedProfiles = Effect.fnUntraced(function* (
   profile: CapabilityProfile | undefined,

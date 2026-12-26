@@ -18,6 +18,7 @@ import type { CapabilityProfile } from "@t3tools/contracts/capabilityProfile";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import {
+  type CapabilityCeiling,
   type CapabilityLimit,
   capabilityCeilingWithin,
   type ClassifiedTool,
@@ -452,6 +453,11 @@ const atCeilingClient: McpInvocationContext.McpInvocationScope = {
   },
 };
 const previewOnly = { ...fullAccess, capabilities: new Set(["preview"] as const) };
+const keptTo = (worktreePath: string | null): McpInvocationContext.McpInvocationScope => {
+  const ceiling: CapabilityCeiling = [{ source: "thread", profile: { paths: "workspace" } }];
+  const workspace = { threadId: fullAccessThreadId, projectId, worktreePath };
+  return { ...fullAccess, profiled: { ceiling, ceilingOf: () => ceiling, workspace } };
+};
 
 it.layer(probeServer())("local tool access", (it) => {
   it.effect.each([
@@ -508,6 +514,13 @@ it.layer(probeServer())("local tool access", (it) => {
       "runtime_mode_escalation_denied",
     ],
     ["writes_threads", supervised, { threadId: "thread:missing" }, "ran"],
+    ["writes_threads", keptTo(null), { threadId: supervisedThreadId }, "ran"],
+    [
+      "writes_threads",
+      keptTo("/another/worktree"),
+      { threadId: supervisedThreadId },
+      "capability_denied",
+    ],
 
     ["starts_threads", supervised, {}, "approval-required/default"],
     [

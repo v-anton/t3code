@@ -501,10 +501,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         hidden: false,
         profile: { preset: "reviewer" },
       });
-      assert.deepStrictEqual(yield* profileFrom(withProfile(`{ "preset": "reviwer" }`)), {
-        hidden: false,
-        profile: { allow: [] },
-      });
+      for (const misspelt of [`{ "preset": "reviwer" }`, `{ "presets": "reviewer" }`]) {
+        assert.deepStrictEqual(yield* profileFrom(withProfile(misspelt)), {
+          hidden: false,
+          profile: { allow: [] },
+        });
+      }
       const broken = withProfile(`{ "preset": "reviewer" }`).slice(0, -1);
       assert.isTrue((yield* profileFrom(broken)).hidden);
       assert.isFalse((yield* profileFrom("{")).hidden);

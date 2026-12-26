@@ -339,10 +339,11 @@ const layerWithProfiles = Layer.mergeAll(
 );
 
 const profileProjectId = ProjectId.make("project:dispatch-mode-limit");
+const callerId = ThreadId.make("thread:profiled-caller");
 const under = (profile: CapabilityProfile, source: "thread" | "provider" = "thread") =>
   Effect.provideService(CapabilityLimit, {
     ceiling: [{ source, profile }],
-    workspace: { projectId: profileProjectId, worktreePath: null },
+    workspace: { threadId: callerId, projectId: profileProjectId, worktreePath: null },
   });
 
 const threadCreate = (
@@ -503,6 +504,75 @@ it.layer(layerWithProfiles)("CapabilityLimit", (it) => {
         assert.equal(refused._tag, "OrchestratorCapabilityRefusedError", id);
       }
       yield* orchestrator.dispatch(threadCreate(ThreadId.make("thread:kept"))).pipe(under(kept));
+    }),
+  );
+
+  it.effect("starts runs for a caller kept to its workspace only there or in its own threads", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const kept = { preset: "implementer", paths: "workspace" } as const;
+      const runsOf = (threadId: ThreadId) =>
+        Effect.map(orchestrator.getThreadRecords(threadId, ["runs"]), ({ runs }) => runs.length);
+      const projectId = ProjectId.make("project:another");
+      const worktreePath = "/another/worktree";
+      const launchedFrom = { threadId: callerId };
+      for (const [id, options, runs] of [
+        ["here", {}, 1],
+        ["started-worktree", { worktreePath, launchedFrom }, 1],
+        ["other-worktree", { worktreePath }, 0],
+        ["other-project", { projectId }, 0],
+        ["started-other-project", { projectId, launchedFrom }, 0],
+      ] as const) {
+        const threadId = ThreadId.make(`thread:driven-${id}`);
+        yield* orchestrator.dispatch(
+          threadCreate(threadId, { capabilityProfiles: [kept], ...options }),
+        );
+        yield* orchestrator
+          .dispatch(sendMessage(threadId, `driven-${id}`))
+          .pipe(under(kept), Effect.exit);
+        assert.equal(yield* runsOf(threadId), runs, id);
+      }
+    }),
+  );
+
+  it.effect("refuses to archive a thread whose side chat its profile does not cover", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const implementer = { preset: "implementer" } as const;
+      const threadId = ThreadId.make("thread:with-side-chat");
+      const sideChatId = ThreadId.make("thread:side-chat");
+      yield* orchestrator.dispatch(threadCreate(threadId, { capabilityProfiles: [implementer] }));
+      yield* orchestrator.dispatch({
+        type: "thread.fork",
+        commandId: CommandId.make("side-chat"),
+        sourceThreadId: threadId,
+        targetThreadId: sideChatId,
+        sourcePoint: { type: "latest_stable" },
+        sideChat: true,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const setProfiles = (id: string, capabilityProfiles: ReadonlyArray<CapabilityProfile>) =>
+        orchestrator.dispatch({
+          type: "thread.capability-profiles.set",
+          commandId: CommandId.make(id),
+          threadId: sideChatId,
+          capabilityProfiles: [...capabilityProfiles],
+        });
+      const archive = orchestrator
+        .dispatch({ type: "thread.archive", commandId: CommandId.make("archive"), threadId })
+        .pipe(under(implementer));
+
+      yield* setProfiles("widen-side-chat", []);
+      const refused = yield* archive.pipe(Effect.flip);
+      assert.ok(refused._tag === "OrchestratorCapabilityRefusedError");
+      assert.equal(refused.threadId, sideChatId);
+      assert.isNull((yield* projections.getThreadShell(sideChatId))?.archivedAt);
+
+      yield* setProfiles("narrow-side-chat", [implementer]);
+      yield* archive;
+      assert.isNotNull((yield* projections.getThreadShell(sideChatId))?.archivedAt);
     }),
   );
 });

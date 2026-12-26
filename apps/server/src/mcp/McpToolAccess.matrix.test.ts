@@ -92,8 +92,8 @@ const PROFILES = {
   },
   "deployer kept to its workspace": {
     profiles: [{ preset: "deployer", paths: "workspace" }],
-    all: ["pull_request_create", "create_issue"],
-    some: ["preview_act"],
+    all: ["create_issue"],
+    some: ["preview_act", "pull_request_create"],
     none: ["schedule_task", "t3_project_create", "t3_environment_preferences_update"],
   },
   "a tool and a toolkit": {
@@ -152,6 +152,16 @@ const layerUnreachableThreads = Layer.effect(
     ThreadManagement.ThreadManagementService.of({
       ...real,
       getThreadShell: () => Effect.die("handlers are out of reach here"),
+    }),
+  ),
+);
+
+const layerLiveThreads = Layer.effect(
+  ThreadManagement.ThreadManagementService,
+  Effect.map(ThreadManagement.ThreadManagementService, (real) =>
+    ThreadManagement.ThreadManagementService.of({
+      ...real,
+      getThreadShell: (threadId) => Effect.succeed(McpToolAccessTestkit.liveThreadShell(threadId)),
     }),
   ),
 );
@@ -243,6 +253,7 @@ const refusedByProfile = (reply: Reply) => textOf(reply).includes("T3 tool profi
 
 const serveTools = Effect.fnUntraced(function* (
   settingsUnreadable: Effect.Effect<boolean, ServerSettingsError> = Effect.succeed(false),
+  layerThreads: typeof layerUnreachableThreads = layerUnreachableThreads,
 ) {
   const services = yield* Layer.build(
     McpSessionRegistry.layer.pipe(Layer.provideMerge(ToolServices.layerToolServices)),
@@ -269,7 +280,7 @@ const serveTools = Effect.fnUntraced(function* (
       ),
       { disableListenLog: true, disableLogger: true },
     ).pipe(
-      Layer.provide(Layer.merge(layerUnreachableThreads, layerEveryProjectOnForge)),
+      Layer.provide(Layer.merge(layerThreads, layerEveryProjectOnForge)),
       Layer.provide(
         Layer.succeedContext(
           Context.add(services, ServerSettings.ServerSettingsService, {
@@ -311,6 +322,10 @@ it.live("a profile decides the same in lists, search, calls, tool_call and dry r
         const found = textOf(yield* proxying.call("tool_search", { query: name }));
         if (found.includes(`"name":"${name}"`) !== offered)
           note(`listed ${offered}, search differs`);
+        const malformed = yield* proxying.call("tool_call", { name, arguments: { "": true } });
+        if (!offered && textOf(malformed).includes("Expected inputSchema")) {
+          note("not listed, but tool_call shows its schema");
+        }
 
         const refusals = yield* Effect.forEach(
           samplesOf(inputSchema, threadId),
@@ -426,4 +441,57 @@ it.live(
       const unknown = yield* openSession(services, ThreadId.make("thread:unknown"));
       expect(refusedByProfile(yield* unknown.call(...reads))).toBe(true);
     }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.live("a dry run sees what a call's arguments would have refused", () =>
+  Effect.gen(function* () {
+    const { services } = yield* serveTools(undefined, layerLiveThreads);
+    const threadId = ThreadId.make("thread:dry-run");
+    yield* seedThread(threadId, []).pipe(Effect.provide(services));
+    const limitCodex = (capabilityProfile: CapabilityProfile) =>
+      Context.get(services, ServerSettings.ServerSettingsService).updateSettings({
+        providerInstances: {
+          [instanceId]: { driver: ProviderDriverKind.make("codex"), capabilityProfile },
+        },
+      });
+    const { call } = yield* openSession(services, threadId);
+    const dryRun = (tool: string, args: Arguments) =>
+      Effect.map(
+        call("t3_tool_check", { tool, arguments: args }),
+        ({ result }) => result?.structuredContent,
+      );
+    const unknownNames = { capabilityProfile: { deny: ["no_such_tool"] } };
+    const unknownKey = { capabilityProfile: { presets: "reviewer" } };
+    const there = { task: "Look", target: { environmentId: "environment:box" } };
+    const launch = { title: "Look" };
+
+    yield* limitCodex({ preset: "implementer", paths: "workspace" });
+    expect(yield* dryRun("t3_thread_launch", launch)).toMatchObject({ verdict: "allowed" });
+    for (const [tool, args, decidedBy] of [
+      ["t3_thread_launch", { ...launch, projectId: "project:another" }, "workspace_paths"],
+      ["t3_thread_launch", { ...launch, scratch: true }, "workspace_paths"],
+      ["delegate_task", there, "workspace_paths"],
+      [
+        "t3_thread_configure",
+        { modelSelection: { instanceId: "codex_open", model: "gpt-5" } },
+        "tool_profile",
+      ],
+      ["t3_thread_launch", { ...launch, ...unknownNames }, "arguments"],
+      ["delegate_task", { task: "Look", ...unknownNames }, "arguments"],
+      ["create_threads", { threads: [unknownNames] }, "arguments"],
+      ["create_threads", { threads: [unknownKey] }, "arguments"],
+    ] as const) {
+      const verdict = yield* dryRun(tool, args);
+      expect(verdict, encodeJson([tool, args])).toMatchObject({ verdict: "denied", decidedBy });
+      if (decidedBy === "workspace_paths") {
+        expect(refusedByProfile(yield* call(tool, args)), encodeJson([tool, args])).toBe(true);
+      }
+    }
+
+    yield* limitCodex({ preset: "implementer" });
+    expect(yield* dryRun("delegate_task", there)).toMatchObject({
+      verdict: "unknown",
+      decidedBy: "linked_environment",
+    });
+  }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
 );

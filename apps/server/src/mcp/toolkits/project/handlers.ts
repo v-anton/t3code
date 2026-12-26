@@ -768,11 +768,22 @@ const launchesThread = McpToolAccess.startsThreads(
     }),
   // The launched thread carries the caller's link, if it has one.
   "stamped",
+  "start-work",
+  {
+    startsElsewhere: ({ scratch, projectId, workspaceStrategy }, workspace) =>
+      scratch === true ||
+      (projectId ?? workspace.projectId) !== workspace.projectId ||
+      (workspaceStrategy?.type === "existing_worktree" &&
+        workspaceStrategy.worktreePath !== workspace.worktreePath) ||
+      (workspaceStrategy?.type === "root" && workspace.worktreePath !== null),
+  },
 );
 
 export const layer = McpToolAccess.toLayer("orchestration", ProjectToolkit, {
   t3_thread_launch: McpToolAccess.afterForwarding(
-    launchesThread,
+    McpToolAccess.withFacts(launchesThread, (input) =>
+      requestedProfiles(input.capabilityProfile).pipe(Effect.as({})),
+    ),
     (input, environmentId, launched) =>
       Effect.gen(function* () {
         const { scope, threads, caller } = yield* loadCaller();

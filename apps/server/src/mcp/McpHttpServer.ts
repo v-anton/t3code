@@ -420,7 +420,11 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     const { projectId, worktreePath } = calling;
     return ceiling.length === 0
       ? undefined
-      : { ceiling, ceilingOf, workspace: { projectId, worktreePath } };
+      : {
+          ceiling,
+          ceilingOf,
+          workspace: { threadId: thread.threadId, projectId, worktreePath },
+        };
   });
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
   const sessions = yield* Effect.serviceOption(SessionStore.SessionStore);
@@ -2129,7 +2133,8 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
                       McpToolExposure.isToolRegistrationEnabled(
                         candidate.annotations,
                         client.initializePayload,
-                      ),
+                      ) &&
+                      McpToolAccess.isWithinProfile(invocation, candidate.annotations),
                   );
                   if (entry !== undefined) {
                     return Effect.succeed(

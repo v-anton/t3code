@@ -24,7 +24,11 @@ import type * as Ref from "effect/Ref";
 export interface ProfiledCaller {
   readonly ceiling: CapabilityCeiling;
   readonly workspace?:
-    | { readonly projectId: ProjectId; readonly worktreePath: string | null }
+    | {
+        readonly threadId: ThreadId;
+        readonly projectId: ProjectId;
+        readonly worktreePath: string | null;
+      }
     | undefined;
 }
 
@@ -88,8 +92,27 @@ export const targetCapabilityRefusal = (
     ? undefined
     : `Thread ${threadId} can use T3 tools that this call's T3 tool profile does not allow, so the call cannot act on it. Work in this thread, start a thread of your own, or tell the user what you needed.`;
 
-const ELSEWHERE =
-  "This thread's T3 tool profile keeps it to its own workspace, so the threads it starts work there or in a new worktree of the same project. Leave out the project and worktree, or tell the user what you needed.";
+/** Why a caller kept to its workspace may not act on a thread: it works in another folder, and the caller did not start it. */
+export const targetOutsideWorkspace = (
+  caller: ProfiledCaller,
+  target: Pick<
+    OrchestrationV2AppThread,
+    "id" | "projectId" | "worktreePath" | "lineage" | "launchedFrom"
+  >,
+): string | undefined => {
+  const { workspace } = caller;
+  if (workspace === undefined || pathLimit(caller.ceiling) === undefined) return undefined;
+  const startedHere =
+    target.lineage.parentThreadId === workspace.threadId ||
+    target.launchedFrom?.threadId === workspace.threadId;
+  return target.projectId === workspace.projectId &&
+    (target.worktreePath === workspace.worktreePath || startedHere)
+    ? undefined
+    : `This thread's T3 tool profile keeps it to its own workspace, and thread ${target.id} works in another folder. Work in this thread, start a thread of your own, or tell the user what you needed.`;
+};
+
+export const ELSEWHERE =
+  "This thread's T3 tool profile keeps it to its own workspace, so the threads it starts work there or in a new worktree of the same project. Pass one of those, or tell the user what you needed.";
 
 /** Judges the planned events, not the command, so every command that creates a thread is covered. */
 export const underCapabilityLimit = (

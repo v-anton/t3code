@@ -93,7 +93,12 @@ model.
   - `t3_submit_output` is never refused, because a run that owes a result could not end without it.
   - `paths: "workspace"` compares real paths, and T3 opens the file without following links and
     checks what it opened. It refuses a file with a second hard link, and a browser upload, because
-    another process opens that file after the check.
+    another process opens that file after the check. A caller under it starts and drives work only in
+    its own workspace, in a new worktree of the project, or in threads it started, since an agent
+    working elsewhere would open the files for it.
+  - T3's own follower of a task on a linked environment has no caller, so it has no profile. A cancel
+    under a profile therefore fails unless that environment confirms it, and is never left to the
+    follower. Stopping a thread still stops the tasks it delegated there, because that only ends work.
 - **Local MCP commands belong to one provider session.** Only its current credential can use its
   gateway routes. Worktrees of the same project share discovery replies on disk. Keep credentials,
   command arguments and environment settings out of those files.

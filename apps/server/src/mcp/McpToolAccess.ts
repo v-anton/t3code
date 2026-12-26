@@ -25,7 +25,11 @@ import {
   type ClassifiedTool,
   type ToolEffect,
 } from "@t3tools/shared/capabilityProfile";
-import { CapabilityLimit } from "../orchestration-v2/CapabilityLimit.ts";
+import {
+  CapabilityLimit,
+  ELSEWHERE,
+  type ProfiledCaller,
+} from "../orchestration-v2/CapabilityLimit.ts";
 import {
   DispatchModeLimit,
   type DispatchModeRefusal,
@@ -66,6 +70,10 @@ interface Effects<in P> {
   readonly possible: ReadonlyArray<ToolEffect>;
   readonly of: (params: P, callerThreadId: ThreadId | undefined) => ToolEffect;
   readonly handsOverFiles?: ((params: P) => boolean) | undefined;
+  /** Whether the arguments name another folder for the work they start. */
+  readonly startsElsewhere?:
+    | ((params: P, workspace: NonNullable<ProfiledCaller["workspace"]>) => boolean)
+    | undefined;
 }
 
 const always = (effect: ToolEffect): Effects<unknown> => ({
@@ -76,6 +84,8 @@ const always = (effect: ToolEffect): Effects<unknown> => ({
 export interface CallFacts {
   readonly path?: string | undefined;
   readonly approval?: string | undefined;
+  /** Set when a linked environment decides the rest. */
+  readonly elsewhere?: true;
 }
 
 interface Inspected<in P = never> {
@@ -407,6 +417,7 @@ export const startsThreads = <P, A, E, R>(
   handle: (params: P, modes: StartedModes) => Effect.Effect<A, E, R>,
   linked: "stamped" | { readonly refused: string },
   effect: Extract<ToolEffect, "start-work" | "environment"> = "start-work",
+  options?: Pick<Effects<P>, "startsElsewhere">,
 ) => {
   const started = Effect.fn("McpToolAccess.started")(function* (caller: Caller, params: P) {
     const requested = modes(params);
@@ -420,7 +431,7 @@ export const startsThreads = <P, A, E, R>(
     } satisfies StartedModes;
   });
   return declare({
-    effects: always(effect),
+    effects: { ...always(effect), ...options },
     check: Effect.fn("McpToolAccess.checkStarted")(function* (params: P) {
       const caller = yield* writingCaller;
       if (linked !== "stamped") yield* assertNotLinked(caller, linked.refused);
@@ -462,6 +473,8 @@ export const either = <P, A, E, R, A2, E2, R2>(
         possible: [...new Set(arms.flatMap((arm) => arm.effects.possible))],
         of: (params: P, callerThreadId) => armOf(params).effects.of(params, callerThreadId),
         handsOverFiles: (params: P) => armOf(params).effects.handsOverFiles?.(params) === true,
+        startsElsewhere: (params: P, workspace) =>
+          armOf(params).effects.startsElsewhere?.(params, workspace) === true,
       },
       check: (params: P) => armOf(params).check(params as never),
       facts: (params: P) => armOf(params).facts?.(params as never) ?? Effect.succeed<CallFacts>({}),
@@ -574,9 +587,7 @@ const checkedHandlers = <Handlers>(declarations: Declarations<Handlers>): Handle
 export type InspectionServices = Effect.Services<typeof writingCaller>;
 
 export interface DeclaredTool extends ClassifiedTool {
-  readonly inspect: (
-    params: object,
-  ) => Effect.Effect<CallFacts & { readonly elsewhere?: true }, FactsFailure, InspectionServices>;
+  readonly inspect: (params: object) => Effect.Effect<CallFacts, FactsFailure, InspectionServices>;
 }
 
 export class DeclaredTools extends Context.Service<
@@ -617,14 +628,24 @@ const assertWithinProfile = Effect.fnUntraced(function* (
   if (!decision.allowed) return yield* ToolFailures.profileRefusal(decision.message);
   if (pathLimit(ceiling) === undefined) return;
   if (effects.handsOverFiles?.(params as never) === true) return yield* filesHandedOver;
-  if (
-    effect === "start-work" &&
-    Predicate.hasProperty(params, "environmentId") &&
-    PeerForwarding.remoteTarget(scope, params.environmentId as EnvironmentId) !== undefined
-  ) {
-    return yield* outsideWorkspace;
+  if (effect !== "read" && namesLinkedEnvironment(scope, params)) return yield* outsideEnvironment;
+  const { workspace } = scope.profiled;
+  if (workspace !== undefined && effects.startsElsewhere?.(params as never, workspace) === true) {
+    return yield* ToolFailures.profileRefusal(ELSEWHERE, "workspace_paths");
   }
 });
+
+/** `delegate_task` names its environment inside `target`. */
+const namesLinkedEnvironment = (
+  scope: McpInvocationContext.McpInvocationScope,
+  params: object,
+): boolean =>
+  [params, Predicate.hasProperty(params, "target") ? params.target : undefined].some(
+    (named) =>
+      Predicate.hasProperty(named, "environmentId") &&
+      PeerForwarding.remoteTarget(scope, named.environmentId as EnvironmentId | undefined) !==
+        undefined,
+  );
 
 const underProfile = Effect.fnUntraced(function* <A, E, R>(handler: Effect.Effect<A, E, R>) {
   const { profiled } = yield* McpInvocationContext.McpInvocationContext;
@@ -661,8 +682,8 @@ const takesLinkedEnvironment = (tool: Tool.Any) => {
   );
 };
 
-const outsideWorkspace = ToolFailures.profileRefusal(
-  "This thread's T3 tool profile keeps it to its own workspace, so it cannot start work in another environment. Start it here, or tell the user what you needed.",
+const outsideEnvironment = ToolFailures.profileRefusal(
+  "This thread's T3 tool profile keeps it to its own workspace, so it cannot start or change work in another environment. Work here, or tell the user what you needed.",
   "workspace_paths",
 );
 

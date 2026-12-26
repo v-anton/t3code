@@ -1832,7 +1832,12 @@ it.effect(
         expect(yield* start("auto")).toBe(400);
         expect(yield* start("auto/default/extra")).toBe(400);
         expect(yield* start("root/default")).toBe(400);
-        for (const profile of ["reviewer", "%5B%7B%22preset%22%3A%22root%22%7D%5D", "%E0%A4%A"]) {
+        for (const profile of [
+          "reviewer",
+          encodeURIComponent(`[{"preset":"root"}]`),
+          encodeURIComponent(`[{"presets":"reviewer"}]`),
+          "%E0%A4%A",
+        ]) {
           expect(yield* start(undefined, {}, { "t3-capability-profile": profile })).toBe(400);
         }
       }),
