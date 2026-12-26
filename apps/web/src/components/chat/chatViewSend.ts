@@ -18,6 +18,7 @@ import {
   refreshExpiredAttachmentUploads,
 } from "../../lib/attachmentUploadQueue";
 import { findRevertCheckpoint } from "@t3tools/client-runtime/state/thread-checkpoints";
+import { forkErrorMessage } from "@t3tools/client-runtime/state/thread-fork";
 import { type ChatMessage } from "../../types";
 import { randomUUID } from "~/lib/utils";
 import { stackedThreadToast, toastManager } from "../ui/toast";
@@ -174,24 +175,12 @@ export async function startFanoutThread(input: {
   }
 }
 
-/**
- * Reverts the thread to before `message` and puts that message's text, mentions
- * and attachments back in the composer draft. Returns the restored prompt, or the
- * error to show; on error the draft is untouched.
- */
-export async function rewindToMessage(input: {
-  readonly message: ChatMessage;
-  readonly environmentId: EnvironmentId;
-  readonly routeThreadRef: ScopedThreadRef;
-  readonly threadId: ThreadId;
+/** Reverts the thread, and returns the repositories that had no snapshot to go back to. */
+export function revertThreadToTurnCount(input: {
+  readonly threadRef: ScopedThreadRef;
   readonly turnCount: number;
   readonly restoreFiles: boolean;
   readonly checkpoint: ReturnType<typeof findRevertCheckpoint>;
-  readonly draftTarget: ScopedThreadRef | DraftId;
-  readonly composerHasPendingAttachments: boolean;
-  readonly createAssetUrl: Parameters<
-    typeof prepareRevertedMessageAttachments
-  >[0]["createAssetUrl"];
   readonly revertThreadCheckpoint: (value: {
     environmentId: EnvironmentId;
     input: {
@@ -203,8 +192,44 @@ export async function rewindToMessage(input: {
       scopeId?: string;
     };
   }) => Promise<AtomCommandResult<unknown, unknown>>;
+}): Promise<ReadonlyArray<string>> {
+  const { environmentId, threadId } = input.threadRef;
+  const commandId = CommandId.make(randomUUID());
+  return waitForRevertedMessage(input.threadRef, input.turnCount, commandId, async () => {
+    const result = await input.revertThreadCheckpoint({
+      environmentId,
+      input: {
+        commandId,
+        threadId,
+        turnCount: input.turnCount,
+        restoreFiles: input.restoreFiles,
+        ...(input.checkpoint === undefined
+          ? {}
+          : { checkpointId: input.checkpoint.id, scopeId: input.checkpoint.scopeId }),
+      },
+    });
+    if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+  });
+}
+
+/**
+ * Goes back to before `message` and puts that message's text, mentions and
+ * attachments in the composer draft of the thread that continues from there.
+ * Returns the restored prompt, or the error to show; on error the draft is untouched.
+ */
+export async function rewindToMessage(input: {
+  readonly message: ChatMessage;
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly draftTarget: ScopedThreadRef | DraftId;
+  readonly composerHasPendingAttachments: boolean;
+  readonly createAssetUrl: Parameters<
+    typeof prepareRevertedMessageAttachments
+  >[0]["createAssetUrl"];
+  /** Reverts the thread or forks it. Returns the repositories that keep later changes. */
+  readonly goBack: () => Promise<ReadonlyArray<string>>;
 }): Promise<
-  | { readonly error: string; readonly prompt?: never }
+  | { readonly error: string; readonly cause: unknown; readonly prompt?: never }
   | { readonly error: null; readonly prompt: string }
 > {
   const m = await getMessages();
@@ -231,27 +256,7 @@ export async function rewindToMessage(input: {
         m(msg("Make room for this message's attachments in the composer before rewinding.")),
       );
     }
-    const commandId = CommandId.make(randomUUID());
-    const unrestored = await waitForRevertedMessage(
-      input.routeThreadRef,
-      input.turnCount,
-      commandId,
-      async () => {
-        const result = await input.revertThreadCheckpoint({
-          environmentId,
-          input: {
-            commandId,
-            threadId: input.threadId,
-            turnCount: input.turnCount,
-            restoreFiles: input.restoreFiles,
-            ...(input.checkpoint === undefined
-              ? {}
-              : { checkpointId: input.checkpoint.id, scopeId: input.checkpoint.scopeId }),
-          },
-        });
-        if (result._tag === "Failure") throw squashAtomCommandFailure(result);
-      },
-    );
+    const unrestored = await input.goBack();
     if (unrestored.length > 0) {
       toastManager.add({
         type: "warning",
@@ -412,7 +417,8 @@ export async function rewindToMessage(input: {
     return { error: null, prompt: nextPrompt };
   } catch (error) {
     return {
-      error: error instanceof Error ? error.message : m(msg("Failed to revert thread state.")),
+      error: forkErrorMessage(error, m) ?? m(msg("Failed to revert thread state.")),
+      cause: error,
     };
   }
 }

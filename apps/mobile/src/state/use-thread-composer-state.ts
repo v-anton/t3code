@@ -24,6 +24,7 @@ import {
   runStopRequested,
   threadSteersDuringCompaction,
 } from "@t3tools/client-runtime/state/thread-workflows";
+import { forkWorktreePending } from "@t3tools/client-runtime/state/thread-fork";
 import { resolvePendingHandoff } from "@t3tools/client-runtime/handoff";
 import {
   announcedRun,
@@ -1060,6 +1061,7 @@ export function useThreadComposerState(input: {
       return resolve(msg("Side chats start after the first message."));
     }
     if (
+      forkWorktreePending(selectedThreadProjection?.projection.thread) ||
       orchestrationV2WorktreePending(
         selectedThreadShell.worktreePath ?? null,
         selectedThreadProjection?.projection.runs ?? [],

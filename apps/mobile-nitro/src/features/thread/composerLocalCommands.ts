@@ -15,6 +15,7 @@ import {
   resolveLatestForkTarget,
   submitCodexFeedback,
 } from "@t3tools/client-runtime/state/threads";
+import { forkWorktreePending } from "@t3tools/client-runtime/state/thread-fork";
 import {
   FORGET_SIDE_CHAT_ATTEMPT,
   FORGET_SIDE_CHAT_WARNING,
@@ -75,7 +76,8 @@ export function useComposerLocalCommands(
     hasThread ? environmentThreadDetails.threadAtom(threadRef) : NO_SHELL,
     (thread) =>
       thread
-        ? orchestrationV2WorktreePending(
+        ? forkWorktreePending(thread.projection.thread) ||
+          orchestrationV2WorktreePending(
             thread.projection.thread.worktreePath ?? null,
             thread.projection.runs,
           )
@@ -109,7 +111,7 @@ export function useComposerLocalCommands(
     const current = appAtomRegistry.get(pendingAtom);
     if (current?.approvals.length || current?.userInputs.length) return;
     if (!target) void showAlert(m(FORK_UNAVAILABLE), "");
-    else if (consumeCommand()) await fork(target);
+    else await fork(target, consumeCommand);
   };
   const config = picks.config;
   const provider =

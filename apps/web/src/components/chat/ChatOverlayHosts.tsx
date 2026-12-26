@@ -1,10 +1,12 @@
 import type { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
+import { findRewindForkCheckpoint } from "@t3tools/client-runtime/state/thread-fork";
 import { rewindFileRestore } from "@t3tools/client-runtime/state/thread-repositories";
 import { useAtomValue } from "@effect/atom-react";
 import { T, Var } from "gt-react";
 import * as Atom from "effect/reactivity/Atom";
+import { useState } from "react";
 
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useRightPanelStore } from "~/rightPanelStore";
@@ -204,6 +206,8 @@ export function BranchRestoreConfirmHost(props: {
 interface PendingRevert {
   readonly turnCount: number;
   readonly messageId: MessageId;
+  /** The server kept the files, because another thread works in the same checkout. */
+  readonly filesRefused?: true;
 }
 
 const revertConfirmAtom = makeThreadOverlayAtom<PendingRevert>("revert-confirm");
@@ -217,16 +221,24 @@ export function RevertConfirmHost(props: {
   readonly environmentId: EnvironmentId;
   /** The thread's worktree, which may be a task folder. */
   readonly taskFolderPath: string | null;
-  readonly projection: Pick<
-    OrchestrationV2ThreadProjection,
-    "checkpoints" | "checkpointScopes"
-  > | null;
+  readonly projection: Pick<ThreadStructure, "thread" | "checkpoints" | "checkpointScopes"> | null;
   readonly worktreePath: string | null;
+  /** False when the provider cannot go back in its conversation, so only a fork can. */
+  readonly canRevert: boolean;
+  readonly canForkIntoWorktree: boolean;
   readonly onConfirm: (turnCount: number, messageId: MessageId, restoreFiles: boolean) => void;
+  readonly onFork: (turnCount: number, messageId: MessageId) => void;
 }) {
-  const pending = useThreadOverlay(revertConfirmAtom, props.threadKey);
+  const open = useThreadOverlay(revertConfirmAtom, props.threadKey);
+  // The closing dialog keeps its text and buttons.
+  const [pending, setPending] = useState(open);
+  if (open !== null && open !== pending) setPending(open);
   const checkpoint =
     pending === null ? undefined : findRevertCheckpoint(props.projection, pending.turnCount);
+  const canFork =
+    pending !== null &&
+    props.canForkIntoWorktree &&
+    findRewindForkCheckpoint(props.projection, pending.turnCount) !== undefined;
   // Only a missing snapshot depends on the task folder: its repositories may still restore.
   const taskFolderQuery = useEnvironmentQuery(
     checkpoint?.status === "missing" && props.taskFolderPath !== null
@@ -246,15 +258,23 @@ export function RevertConfirmHost(props: {
           taskFolder: taskFolderQuery.data?.taskFolder,
         });
   const confirm = (restoreFiles: boolean) => {
-    if (pending === null || (restoreFiles && fileRestore === null)) return;
+    if (open === null || (restoreFiles && fileRestore === null)) return;
     closeThreadOverlay(revertConfirmAtom);
-    props.onConfirm(pending.turnCount, pending.messageId, restoreFiles);
+    props.onConfirm(open.turnCount, open.messageId, restoreFiles);
   };
+  const fork = () => {
+    if (open === null) return;
+    closeThreadOverlay(revertConfirmAtom);
+    props.onFork(open.turnCount, open.messageId);
+  };
+  const filesRefused = pending?.filesRefused === true;
+  // The usual rewind is blocked here, so the fork is the way back.
+  const forkFirst = canFork && (!props.canRevert || filesRefused);
   return (
     <AlertDialog
-      open={pending !== null}
-      onOpenChange={(open) => {
-        if (!open) closeThreadOverlay(revertConfirmAtom);
+      open={open !== null}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) closeThreadOverlay(revertConfirmAtom);
       }}
     >
       <AlertDialogPopup>
@@ -263,7 +283,25 @@ export function RevertConfirmHost(props: {
             <T>Edit from here?</T>
           </AlertDialogTitle>
           <AlertDialogDescription>
-            {fileRestore === "repositories" ? (
+            {!props.canRevert ? (
+              <T>
+                This provider cannot rewind its conversation. A fork starts before this message, in
+                its own worktree with the files as they were. Your prompt and attachments go to its
+                composer, and this thread stays as it is.
+              </T>
+            ) : filesRefused ? (
+              <T>
+                Another thread works in this checkout, so its files stay as they are. A fork starts
+                before this message, in its own worktree with the files as they were. Your prompt
+                and attachments go to its composer, and this thread stays as it is.
+              </T>
+            ) : canFork && props.worktreePath === null ? (
+              <T>
+                Rewind chat to before this message. Your prompt and attachments return to the
+                composer. Files in the project folder stay as they are. To go back to the files as
+                they were, fork into a new worktree.
+              </T>
+            ) : fileRestore === "repositories" ? (
               <T>
                 Rewind chat to before this message. Your prompt and attachments return to the
                 composer. “Revert repositories too” also undoes your own edits in this thread’s
@@ -281,20 +319,34 @@ export function RevertConfirmHost(props: {
           <AlertDialogClose render={<Button variant="outline" />}>
             <T>Cancel</T>
           </AlertDialogClose>
-          <Button
-            variant="destructive-outline"
-            disabled={fileRestore === null}
-            onClick={() => confirm(true)}
-          >
-            {fileRestore === "repositories" ? (
-              <T>Revert repositories too</T>
-            ) : (
-              <T>Revert files too</T>
-            )}
-          </Button>
-          <Button onClick={() => confirm(false)}>
-            <T>Revert and keep changes</T>
-          </Button>
+          {/* The server restores files only in a worktree, so the project folder offers the fork. */}
+          {forkFirst ? null : canFork && props.worktreePath === null ? (
+            <Button variant="outline" onClick={fork}>
+              <T>Fork into a new worktree</T>
+            </Button>
+          ) : (
+            <Button
+              variant="destructive-outline"
+              disabled={fileRestore === null}
+              onClick={() => confirm(true)}
+            >
+              {fileRestore === "repositories" ? (
+                <T>Revert repositories too</T>
+              ) : (
+                <T>Revert files too</T>
+              )}
+            </Button>
+          )}
+          {props.canRevert ? (
+            <Button variant={forkFirst ? "outline" : "default"} onClick={() => confirm(false)}>
+              <T>Revert and keep changes</T>
+            </Button>
+          ) : null}
+          {forkFirst ? (
+            <Button onClick={fork}>
+              <T>Fork into a new worktree</T>
+            </Button>
+          ) : null}
         </AlertDialogFooter>
       </AlertDialogPopup>
     </AlertDialog>

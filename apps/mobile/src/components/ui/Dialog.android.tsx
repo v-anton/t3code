@@ -84,12 +84,12 @@ export function alert(...[title, message, buttons, options]: Parameters<typeof A
   submitRequest({ kind: "alert", request: { title, message, buttons, options } });
 }
 
-export function choose(title: string, choices: readonly AlertButton[]): void {
+export function choose(title: string, choices: readonly AlertButton[], message?: string): void {
   submitRequest({
     kind: "alert",
     request: {
       title,
-      message: undefined,
+      message,
       choiceList: true,
       buttons: [...choices],
       options: { cancelable: true },
@@ -279,7 +279,12 @@ function DialogPresentation(props: DialogPresentationProps) {
           </AlertDialog.Text>
         ) : props.choiceList ? (
           <AlertDialog.Text>
-            <Column modifiers={[verticalScroll()]}>{actions.slice(0, -1).map(renderAction)}</Column>
+            <Column modifiers={[verticalScroll()]}>
+              {props.request.message ? (
+                <Text style={bodyTypography}>{props.request.message}</Text>
+              ) : null}
+              {actions.slice(0, -1).map(renderAction)}
+            </Column>
           </AlertDialog.Text>
         ) : props.request.message ? (
           <AlertDialog.Text>

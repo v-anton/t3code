@@ -1,20 +1,52 @@
-import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
 import type { WorktreeSetupSnapshot } from "@t3tools/contracts/worktreeSetup";
 import * as DateTime from "effect/DateTime";
 
 type SetupRun = Pick<OrchestrationV2Run, "startedAt" | "status" | "userMessageId" | "requestedAt">;
 
+type SetupThread = Pick<OrchestrationV2AppThread, "id" | "createdAt" | "forkWorkspace">;
+
+/**
+ * A fork's own record says whether its worktree is preparing or failed; the live setup, which a
+ * server restart drops, only adds progress. Undefined when the fork's record has no say.
+ */
+function pendingForkSetup(
+  thread: SetupThread,
+  live: WorktreeSetupSnapshot | null,
+): WorktreeSetupSnapshot | null | undefined {
+  const { forkWorkspace } = thread;
+  if (forkWorkspace?.status === "preparing") return live?.phase === "running" ? live : null;
+  if (forkWorkspace?.status !== "failed") return undefined;
+  return live?.phase === "failed" || live?.phase === "cancelled"
+    ? live
+    : {
+        threadId: thread.id,
+        phase: "failed",
+        startedAt: DateTime.formatIso(thread.createdAt),
+        endedAt: null,
+        branch: forkWorkspace.branch,
+        baseRef: null,
+        worktreePath: null,
+        setupScript: null,
+        stages: [],
+        error: forkWorkspace.error,
+        sequence: 0,
+      };
+}
+
 export function resolveVisibleWorktreeSetup(input: {
+  thread: SetupThread | null;
   live: WorktreeSetupSnapshot | null;
-  recorded: WorktreeSetupSnapshot | null;
   runs: ReadonlyArray<SetupRun>;
   /** User messages the client shows or has submitted, including optimistic and steering sends. */
   userMessages: ReadonlyArray<{ readonly id: string; readonly createdAt: string }>;
 }): WorktreeSetupSnapshot | null {
-  const snapshot =
-    input.live && (!input.recorded || input.live.sequence >= input.recorded.sequence)
-      ? input.live
-      : input.recorded;
+  const { live: snapshot, thread } = input;
+  const forkSetup = thread ? pendingForkSetup(thread, snapshot) : undefined;
+  if (forkSetup !== undefined) return forkSetup;
   if (!snapshot) return null;
   if (snapshot.phase === "running") return snapshot;
   const sentAt = new Map(input.userMessages.map((message) => [message.id, message.createdAt]));
@@ -28,7 +60,10 @@ export function resolveVisibleWorktreeSetup(input: {
     sentAt.size > 1 ? Math.max(...[...sentAt.values()].map((at) => Date.parse(at))) : null;
   if (latestFollowUp !== null && !worktreeSetupSettledAfter(snapshot, latestFollowUp)) return null;
   if (snapshot.phase !== "done") return snapshot;
-  if (!input.runs.some((run) => run.startedAt !== null)) return snapshot;
+  // A fork can wait for its next message with nothing to replace a finished card.
+  if (thread?.forkWorkspace === undefined && !input.runs.some((run) => run.startedAt !== null)) {
+    return snapshot;
+  }
   return snapshot.stages.some((stage) => stage.status === "failed") ? snapshot : null;
 }
 

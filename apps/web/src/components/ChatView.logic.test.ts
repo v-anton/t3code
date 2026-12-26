@@ -468,7 +468,7 @@ describe("waitForRevertedMessage", () => {
   afterEach(() => vi.restoreAllMocks());
 
   it("restores the rewound message's context and reply beside the existing draft", async () => {
-    const { state, projection } = projectionAtom();
+    const { projection } = projectionAtom();
     vi.spyOn(session, "readPreparedConnection").mockReturnValue({
       httpBaseUrl: "http://localhost",
     } as never);
@@ -578,30 +578,12 @@ describe("waitForRevertedMessage", () => {
         },
       },
       environmentId: threadRef.environmentId,
-      routeThreadRef: threadRef,
       threadId: threadRef.threadId,
-      turnCount: 1,
-      restoreFiles: false,
-      checkpoint: undefined,
       draftTarget: threadRef,
       composerHasPendingAttachments: false,
       createAssetUrl: async () =>
         AsyncResult.success({ relativeUrl: "/api/assets/screenshot", expiresAt: 0 }),
-      revertThreadCheckpoint: async () => {
-        appAtomRegistry.set(state, {
-          data: Option.some({
-            ...projection,
-            providerThreads: projection.providerThreads.map((providerThread) => ({
-              ...providerThread,
-              lastRunOrdinal: 1,
-            })),
-            runs: projection.runs.map((run) =>
-              run.ordinal > 1 ? { ...run, status: "rolled_back" as const } : run,
-            ),
-          }),
-        });
-        return AsyncResult.success(undefined);
-      },
+      goBack: async () => [],
     });
 
     const prompt = `${draftPrompt}\n\n${sentPrompt}`;
@@ -628,12 +610,19 @@ describe("waitForRevertedMessage", () => {
         ...projection,
         thread: {
           ...projection.thread,
-          rollbackFailure: { requestId, message: "The provider could not roll back." },
+          rollbackFailure: {
+            requestId,
+            message: "Another thread works here.",
+            code: "shared_workspace_restore",
+          },
         },
       }),
     });
 
-    await expect(waiting).rejects.toThrow("The provider could not roll back.");
+    await expect(waiting).rejects.toMatchObject({
+      message: "Another thread works here.",
+      code: "shared_workspace_restore",
+    });
   });
 
   it.each([

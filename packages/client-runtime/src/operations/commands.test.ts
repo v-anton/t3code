@@ -58,6 +58,7 @@ import { isAtomCommandOutcomeUnknown } from "../state/runtime.ts";
 import {
   confirmSideChatTurn,
   forkSideChat,
+  forkThread,
   interruptThreadTurn,
   promoteQueuedRun,
   revertThreadCheckpoint,
@@ -94,6 +95,7 @@ const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(funct
   readonly projectionRequests?: ThreadId[];
   readonly projectionInputs?: OrchestrationV2GetThreadProjectionInput[];
   readonly advertiseThreadStop?: boolean;
+  readonly advertiseIsolatedThreadForks?: boolean;
 }) {
   const client = {
     [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
@@ -143,6 +145,7 @@ const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(funct
         capabilities: {
           repositoryIdentity: true,
           ...(input.advertiseThreadStop === true ? { threadStop: true } : {}),
+          ...(input.advertiseIsolatedThreadForks === true ? { isolatedThreadForks: true } : {}),
         },
       },
     } as never),
@@ -1149,6 +1152,40 @@ describe("V2 environment commands", () => {
           { type: "thread.stop", commandId: "lineage-stop", threadId: childThreadId },
         ]);
       }).pipe(Effect.provide(layerTestRandom)),
+  );
+
+  it.effect("never sends an isolated fork to a server that would share the checkout", () =>
+    Effect.gen(function* () {
+      const commands: OrchestrationV2Command[] = [];
+      const fork = forkThread({
+        commandId: CommandId.make("isolated-fork"),
+        sourceThreadId: v2ThreadId,
+        targetThreadId: ThreadId.make("thread-isolated-fork"),
+        sourcePoint: { type: "checkpoint", checkpointId: CheckpointId.make("checkpoint-start") },
+        workspace: "isolated",
+      });
+      const older = yield* makeSupervisor({ commands, projects: [] });
+      const refused = yield* fork.pipe(
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, older),
+        Effect.flip,
+      );
+      expect(refused).toMatchObject({ _tag: "ThreadForkIsolationUnsupportedError" });
+      expect(commands).toEqual([]);
+
+      const current = yield* makeSupervisor({
+        commands,
+        projects: [],
+        advertiseIsolatedThreadForks: true,
+      });
+      yield* fork.pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, current));
+      expect(commands).toMatchObject([
+        {
+          type: "thread.fork",
+          sourcePoint: { type: "checkpoint", checkpointId: "checkpoint-start" },
+          workspace: "isolated",
+        },
+      ]);
+    }).pipe(Effect.provide(layerTestRandom)),
   );
 
   it.effect("stops a thread without relying on background work in the history window", () =>

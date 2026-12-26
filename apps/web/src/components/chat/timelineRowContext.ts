@@ -14,6 +14,7 @@ import {
 import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
 import type { ResponseContextRecord } from "@t3tools/contracts/composerContext";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ContextMenuSource } from "@t3tools/contracts/ipc";
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
 import type { WorktreeSetupSnapshot } from "@t3tools/contracts/worktreeSetup";
@@ -45,6 +46,18 @@ export interface TurnItemSource {
     readonly itemId: TurnItemId;
   }) => Atom.Atom<AsyncResult.AsyncResult<CommandOutputView, unknown>>;
 }
+
+/** Where the menu that asks for a fork's workspace opens. */
+export interface ForkMenuOrigin {
+  readonly position: { readonly x: number; readonly y: number } | undefined;
+  readonly source: ContextMenuSource;
+}
+
+export type ForkFromRun = (
+  run: { readonly sourceThreadId: ThreadId; readonly runId: RunId },
+  menu: ForkMenuOrigin,
+  onChosen?: () => boolean,
+) => Promise<void>;
 
 export interface TimelineRowSharedState {
   pendingApprovals: ReadonlyMap<RuntimeRequestId, PendingApproval>;
@@ -98,9 +111,9 @@ export interface TimelineRowSharedState {
   ) => void;
   workflowOpening: WorkflowOpening | null;
   /** Absent hides "Fork from this response", as in the guest view. */
-  onForkFromRun:
-    | ((input: { readonly sourceThreadId: ThreadId; readonly runId: RunId }) => Promise<void>)
-    | undefined;
+  onForkFromRun: ForkFromRun | undefined;
+  /** Forking asks where the fork works, in a menu. */
+  forkOpensMenu: boolean;
   onToggleTurnFold: (runId: RunId) => void;
   onToggleAttemptFold: (attemptId: RunAttemptId) => void;
   onFileOpen: (attachment: ChatFileAttachment) => void;
@@ -113,6 +126,8 @@ export interface TimelineRowSharedState {
   onRetryWorkspacePreparation: ((runId: RunId) => void) | null;
   onWorktreeSetupWorkLocally: (() => void) | null;
   onOpenWorktreeSetupTerminal: ((terminalId: string) => void) | null;
+  /** The setup is a fork's own worktree, which its next message prepares again. */
+  worktreeSetupRetriesOnSend: boolean;
   workGroupViewState: WorkGroupViewState;
 }
 

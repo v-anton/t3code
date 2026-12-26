@@ -50,6 +50,14 @@ function ForkButton({ onFinished }: { onFinished: () => void }) {
     isSendBusy: false,
     isRevertingCheckpoint: false,
     supportsConversationRollback: true,
+    forkContext: {
+      isolatedThreadForks: undefined,
+      isGitRepo: undefined,
+      project: null,
+      scratchWorkspaceRoot: null,
+      checkpointScopes: [],
+    },
+    canForkIntoWorktree: false,
     activeEnvironmentUnavailable: false,
     activeEnvironmentUnavailableLabel: null,
     promptRef: { current: "" },
@@ -61,7 +69,10 @@ function ForkButton({ onFinished }: { onFinished: () => void }) {
     <button
       type="button"
       onClick={() =>
-        void onForkFromRunStable({ sourceThreadId, runId: RunId.make("reply") }).then(onFinished)
+        void onForkFromRunStable(
+          { sourceThreadId, runId: RunId.make("reply") },
+          { position: undefined, source: "mouse" },
+        ).then(onFinished)
       }
     >
       Fork from this response
