@@ -30,12 +30,12 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useOptionalSettingsScope } from "./SettingsScopeContext";
 import { SettingsScopeSentence } from "./SettingsScopeSentence";
 import {
-  isProjectScopedSettingKey,
   listProjectOverrides,
-  overrideChangesField,
   type ProjectOverrideEntry,
+  projectOverrideKey,
   type ScopedSettingsTarget,
   scopedSettingsAreMixed,
+  scopedSettingSource,
   scopedSettingsSource,
   type SettingField,
 } from "./scopedSettings";
@@ -303,29 +303,31 @@ export function SettingsUnavailableGroup({
 
 function projectOverrides(
   context: ReturnType<typeof useOptionalSettingsScope>,
-  scopedKeys: ReadonlyArray<keyof ServerSettings>,
+  settingKeys: ReadonlyArray<keyof ServerSettings>,
   field: SettingField | undefined,
 ): SettingOverridingProject[] {
-  if (context === null || scopedKeys.length === 0) return [];
-  return listProjectOverrides(context.connectedEnvironments, scopedKeys, field).flatMap((entry) => {
-    const group = context.groups.find((candidate) =>
-      candidate.memberProjects.some(
-        (member) => member.environmentId === entry.environmentId && member.id === entry.projectId,
-      ),
-    );
-    if (!group) return [];
-    return [
-      {
-        ...entry,
-        label: group.displayName,
-        open: () =>
-          context.selectScope({
-            project: group.projectKey,
-            ...(context.search.machine ? { machine: context.search.machine } : {}),
-          }),
-      },
-    ];
-  });
+  if (context === null) return [];
+  return listProjectOverrides(context.connectedEnvironments, settingKeys, field).flatMap(
+    (entry) => {
+      const group = context.groups.find((candidate) =>
+        candidate.memberProjects.some(
+          (member) => member.environmentId === entry.environmentId && member.id === entry.projectId,
+        ),
+      );
+      if (!group) return [];
+      return [
+        {
+          ...entry,
+          label: group.displayName,
+          open: () =>
+            context.selectScope({
+              project: group.projectKey,
+              ...(context.search.machine ? { machine: context.search.machine } : {}),
+            }),
+        },
+      ];
+    },
+  );
 }
 
 export function SettingsRow({
@@ -380,13 +382,15 @@ export function SettingsRow({
     serverScoped,
     devicePreference,
     settingKeys,
+    settingField,
     managedPaths,
     managed,
   });
   const clearOverrides = useClearScopedSettings();
   const clearProjectOverrides = useClearProjectOverrides();
   const mixed =
-    mixedOverride ?? (context !== null && scopedSettingsAreMixed(context.targets, settingKeys));
+    mixedOverride ??
+    (context !== null && scopedSettingsAreMixed(context.targets, settingKeys, settingField));
   const environmentSettingsById = new Map(
     (context?.connectedEnvironments ?? []).flatMap((environment) =>
       environment.serverConfig
@@ -394,22 +398,19 @@ export function SettingsRow({
         : [],
     ),
   );
-  // A project override that leaves this row's fields alone is inherited for this row.
   const source =
     context && isProjectScope
       ? scopedSettingsSource(
           context.targets.map((target) => ({
             sources: Object.fromEntries(
-              scopedKeys.map((key) => [
-                key,
-                target.sources[key] === "project" &&
-                !overrideChangesField(
-                  target.settings[key],
-                  environmentSettingsById.get(target.environmentId)?.[key],
+              settingKeys.map((key) => [
+                projectOverrideKey(key, settingField),
+                scopedSettingSource(
+                  target,
+                  environmentSettingsById.get(target.environmentId),
+                  key,
                   settingField,
-                )
-                  ? "environment"
-                  : target.sources[key],
+                ),
               ]),
             ) as ScopedSettingsTarget["sources"],
           })),
@@ -424,7 +425,7 @@ export function SettingsRow({
       : null;
   const overridingProjects = isProjectScope
     ? []
-    : projectOverrides(context, scopedKeys, settingField);
+    : projectOverrides(context, settingKeys, settingField);
   const renderedReset = !writable ? null : isProjectScope && scopedKeys.length > 0 ? (
     source === "project" || source === "mixed" ? (
       <SettingResetButton
@@ -572,12 +573,14 @@ export function useSettingsControlLock({
   serverScoped = false,
   devicePreference = false,
   settingKeys = EMPTY_SETTING_KEYS,
+  settingField,
   managedPaths = EMPTY_MANAGED_PATHS,
   managed,
 }: {
   serverScoped?: boolean | undefined;
   devicePreference?: boolean | undefined;
   settingKeys?: readonly (keyof ServerSettings)[] | undefined;
+  settingField?: SettingField | undefined;
   managedPaths?: readonly string[] | undefined;
   managed?: string | undefined;
 }) {
@@ -597,7 +600,13 @@ export function useSettingsControlLock({
     : primaryCanWrite;
   const serverConfigs = useServerConfigs();
   // An administrator's lock on any target wins over every other reason a control is inert.
-  const lockablePaths = [...settingKeys, ...managedPaths];
+  // A lock on another field of the same setting leaves this control alone.
+  const lockablePaths = [
+    ...settingKeys.flatMap((key) =>
+      settingField === undefined ? [key] : [settingField].flat().map((field) => `${key}.${field}`),
+    ),
+    ...managedPaths,
+  ];
   const managedBy =
     lockablePaths.length === 0
       ? undefined
@@ -613,7 +622,7 @@ export function useSettingsControlLock({
           )?.organization;
   const isProjectScope =
     context !== null && (context.scope.kind === "project" || context.scope.kind === "checkout");
-  const scopedKeys = settingKeys.filter(isProjectScopedSettingKey);
+  const scopedKeys = settingKeys.flatMap((key) => projectOverrideKey(key, settingField) ?? []);
   const environmentWide = isProjectScope && serverScoped && scopedKeys.length === 0;
   const deviceReadOnly = isProjectScope && devicePreference;
   const unavailable =

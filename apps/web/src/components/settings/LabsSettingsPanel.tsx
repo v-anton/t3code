@@ -31,6 +31,7 @@ import {
   SettingsSection,
 } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
+import { UniversalMemoryRow } from "./UniversalMemoryRow";
 import {
   useScopedSettings,
   useScopedSettingsMixed,
@@ -54,6 +55,7 @@ export function LabsSettingsPanel() {
         {hasCloudPublicConfig() ? <GuestLinksRowWithSignIn /> : <GuestLinksRow />}
         <WorkflowsRow />
         <WorkflowSkippedRunsRow />
+        <UniversalMemoryRow />
         <BackgroundCompactionRow />
         <FastWorktreeCheckoutRow />
         <DeleteOldToolCallsRow />

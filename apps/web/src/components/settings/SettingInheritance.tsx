@@ -1,5 +1,6 @@
 import { idleCompactionModeLabel } from "@t3tools/client-runtime/contract-labels";
 import type { WorktreeSubmodules } from "@t3tools/contracts/environment";
+import type { NativeMemoryMode } from "@t3tools/contracts/memory";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import {
   DEFAULT_SERVER_SETTINGS,
@@ -25,13 +26,10 @@ import { PULL_REQUEST_MERGE_METHOD_LABELS } from "../pullRequest/pullRequestDeta
 import { Button, InlineButton } from "../ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
+import { NATIVE_MEMORY_MODE_LABELS } from "./memoryCopy";
 import { useOptionalSettingsScope } from "./SettingsScopeContext";
 import type { ProjectOverrideEntry, ScopedSettingsTarget, SettingField } from "./scopedSettings";
-import {
-  isProjectScopedSettingKey,
-  overrideChangesField,
-  pickSettingField,
-} from "./scopedSettings";
+import { pickSettingField, projectOverrideKey, scopedSettingSource } from "./scopedSettings";
 import { settingsScopeEnvironmentLabels } from "./settingsScopeAxis";
 import { useUpdateScopedSettings } from "./useScopedSettings";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -118,6 +116,9 @@ function formatValue(
       const mode = IdleCompactionMode.literals.find((candidate) => candidate === value);
       if (mode) return idleCompactionModeLabel(mode, resolve);
     }
+    if (key === "memory" && Object.hasOwn(NATIVE_MEMORY_MODE_LABELS, value)) {
+      return resolve(NATIVE_MEMORY_MODE_LABELS[value as NativeMemoryMode]);
+    }
     return value === "" ? resolve(msg("Empty")) : value;
   }
   if (Array.isArray(value)) {
@@ -186,20 +187,11 @@ export function settingInheritanceLayers(
   const pick = (value: unknown): unknown => pickSettingField(value, field);
   const environmentValue = pick(settingValueForLayer(environmentSettings, key));
   const defaultValue = pick(settingValueForLayer(DEFAULT_SERVER_SETTINGS, key));
-  const keySource = isProjectScopedSettingKey(key) ? target.sources[key] : "environment";
-  const source =
-    keySource === "project" &&
-    !overrideChangesField(
-      target.settings[key],
-      settingValueForLayer(environmentSettings, key),
-      field,
-    )
-      ? "environment"
-      : keySource;
+  const source = scopedSettingSource(target, environmentSettings, key, field);
   const environmentSet = !Equal.equals(environmentValue, defaultValue);
   const fileBacked = isProjectFileBackedSettingKey(key);
   const layers: InheritanceLayer[] = [];
-  if (target.projectId !== null && isProjectScopedSettingKey(key)) {
+  if (target.projectId !== null && projectOverrideKey(key, field) !== undefined) {
     layers.push({
       key: "project",
       label: resolve(msg("Project")),
@@ -310,6 +302,7 @@ export function SettingInheritance({
   const scopeContext = useOptionalSettingsScope();
   const key = keys[0];
   if (!key || targets.length === 0) return null;
+  const overrideKey = projectOverrideKey(key, field);
   const hasMultipleEnvironments = new Set(targets.map((target) => target.environmentId)).size > 1;
   const overrideSummary =
     overridingProjects.length > 0
@@ -593,14 +586,14 @@ export function SettingInheritance({
                             dir="ltr"
                             className="max-w-32 truncate text-muted-foreground tabular-nums"
                           >
-                            {isProjectScopedSettingKey(key)
+                            {overrideKey !== undefined
                               ? formatValue(
                                   key,
                                   pickSettingField(
                                     members.find(
                                       (member) =>
                                         member.target.environmentId === project.environmentId,
-                                    )?.overrides[project.projectId]?.[key],
+                                    )?.overrides[project.projectId]?.[overrideKey],
                                     field,
                                   ),
                                   messages,

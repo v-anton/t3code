@@ -2,6 +2,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ContextMenuItem } from "@t3tools/contracts/ipc";
 import {
   ArchiveIcon,
+  BrainIcon,
   CheckIcon,
   CircleCheckIcon,
   ClockIcon,
@@ -39,6 +40,7 @@ const ICONS: Record<string, LucideIcon> = {
   "list-tree": ListTreeIcon,
   ungroup: UngroupIcon,
   archive: ArchiveIcon,
+  brain: BrainIcon,
   "circle-check": CircleCheckIcon,
   clock: ClockIcon,
   copy: CopyIcon,
@@ -68,6 +70,8 @@ const SKIPPED: ReadonlySet<ThreadActionMenuId> = new Set([
 
 const SEARCH_TERMS: Partial<Record<ThreadActionMenuId, ReadonlyArray<string>>> = {
   popout: ["popout", "pop out", "detach", "window", "new window", "main window"],
+  "pause-memory": ["memory", "forget", "incognito", "opt out"],
+  "resume-memory": ["memory", "opt in"],
 };
 
 /** The open thread's menu actions (settle, pin, snooze, archive...) as palette rows. */

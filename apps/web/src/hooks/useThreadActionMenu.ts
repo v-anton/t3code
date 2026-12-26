@@ -41,7 +41,9 @@ import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { canMoveThreadWorkspace, openThreadWorkspaceDialog } from "../state/threadWorkspace";
 import { openThreadHandoffDialog, readCanMoveThreads } from "../state/threadHandoff";
+import { memoryEnvironment, useThreadMemoryPaused } from "../state/memory";
 import { threadEnvironment } from "../state/threads";
+import { useAtomCommand } from "../state/use-atom-command";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import { readEnvironmentScope } from "../state/session";
 import {
@@ -106,6 +108,10 @@ export function useThreadActionMenu(input: {
   } = useThreadActions();
   const setThreadGroups = useSetThreadGroups();
   const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
+    reportFailure: false,
+  });
+  const memoryPaused = useThreadMemoryPaused(threadRef);
+  const setThreadMemoryOptOut = useAtomCommand(memoryEnvironment.setThreadMemoryOptOut, {
     reportFailure: false,
   });
   const handleNewThread = useNewThreadHandler();
@@ -173,6 +179,7 @@ export function useThreadActionMenu(input: {
         canContinueElsewhere:
           threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
         canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+        memoryPaused,
         ...(shortcutLabel ? { shortcutLabel } : {}),
       },
       m,
@@ -311,6 +318,29 @@ export function useThreadActionMenu(input: {
             setThreadAutoSettle(threadRef, action === "auto-settle:enabled"),
           );
           return;
+        case "pause-memory":
+        case "resume-memory": {
+          const disabled = action === "pause-memory";
+          const result = await setThreadMemoryOptOut({
+            environmentId: threadRef.environmentId,
+            input: { threadId: threadRef.threadId, disabled },
+          });
+          if (result._tag === "Success") {
+            toastManager.add({
+              type: "success",
+              title: disabled
+                ? m(msg("Memory paused for this thread"))
+                : m(msg("Memory resumed for this thread")),
+            });
+          } else if (!isAtomCommandInterrupted(result)) {
+            failureToast(
+              disabled ? m(msg("Could not pause memory")) : m(msg("Could not resume memory")),
+              squashAtomCommandFailure(result),
+              m,
+            );
+          }
+          return;
+        }
         case "rename":
           onStartRename?.();
           return;

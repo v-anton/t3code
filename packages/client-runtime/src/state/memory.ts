@@ -1,5 +1,11 @@
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
-import type { MemoryListRpcInput, MemoryRecord, MemoryScope } from "@t3tools/contracts/memory";
+import type {
+  MemoryListRpcInput,
+  MemoryRecord,
+  MemoryScope,
+  MemorySearchHit,
+} from "@t3tools/contracts/memory";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type { ServerSettings } from "@t3tools/contracts/settings";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -118,6 +124,22 @@ export const isMemoryEnabledForProject = (
 export const isMemoryEnabledForEnvironment = (config: MemoryConfig): boolean =>
   isMemoryEnabledForProject(config, null);
 
+/** Whether an environment uses memory at all, even if only one of its projects turned it on. */
+export const isMemoryUsedOnEnvironment = (config: MemoryConfig): boolean =>
+  isMemoryEnabledForEnvironment(config) ||
+  Object.values(config?.settings.projectSettingsOverrides ?? {}).some(
+    (overrides) => overrides.memoryEnabled === true,
+  );
+
+/** The agents that keep a memory of their own and follow `nativeMode`. */
+const NATIVE_MEMORY_DRIVERS: ReadonlySet<ProviderDriverKind> = new Set([
+  ProviderDriverKind.make("claudeAgent"),
+  ProviderDriverKind.make("githubCopilot"),
+]);
+
+export const hasNativeMemoryMode = (driver: ProviderDriverKind): boolean =>
+  NATIVE_MEMORY_DRIVERS.has(driver);
+
 /** Matches the server's `unreviewedCount`: a memory that is gone needs no review. */
 const isUnreviewed = (memory: MemoryRecord) =>
   memory.status === "active" && memory.reviewedAt === null;
@@ -162,6 +184,20 @@ export const sortMemoriesForManager = (
       Date.parse(b.updatedAt) - Date.parse(a.updatedAt) ||
       a.id.localeCompare(b.id),
   );
+
+/**
+ * What a search shows of a loaded list: the server's matches in its order, then the rest that hold
+ * every word. The server returns only its best few, and nothing yet while it is still searching.
+ */
+export function searchLoadedMemories(
+  memories: ReadonlyArray<MemoryRecord>,
+  hits: ReadonlyArray<MemorySearchHit>,
+  text: string,
+): ReadonlyArray<MemoryRecord> {
+  const byId = new Map(memories.map((memory) => [memory.id, memory]));
+  const found = hits.flatMap(({ card }) => byId.get(card.id) ?? []);
+  return [...new Set([...found, ...filterMemories(memories, { text })])];
+}
 
 export interface MemoryScopeGroup {
   readonly key: string;

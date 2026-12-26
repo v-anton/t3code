@@ -19,6 +19,8 @@ export type ThreadActionMenuId =
   | "auto-settle"
   | "auto-settle:enabled"
   | "auto-settle:disabled"
+  | "pause-memory"
+  | "resume-memory"
   | "snooze"
   | `snooze:${string}`
   | "unsnooze"
@@ -140,6 +142,8 @@ export interface ThreadActionMenuState {
   /** The thread's machine offers links, this client may move threads, and no move is under way. */
   readonly canContinueElsewhere?: boolean;
   readonly canMoveWorkspace?: boolean;
+  /** Whether this thread's agent leaves memory alone. Null where memory is off or not known yet. */
+  readonly memoryPaused?: boolean | null;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
   /** Only for the open thread's menu: elsewhere these shortcuts would act on another thread. */
@@ -152,7 +156,7 @@ export interface ThreadActionMenuState {
  */
 export type SidebarThreadMenuState = Omit<
   ThreadActionMenuState,
-  "canFind" | "autoSettleEnabled" | "groups" | "supports"
+  "canFind" | "autoSettleEnabled" | "groups" | "memoryPaused" | "supports"
 > & {
   readonly supports: Omit<ThreadActionMenuState["supports"], "autoSettleOptOut">;
   /** Delete asks first only while the confirm setting is on, so only then does it read Delete…. */
@@ -682,6 +686,21 @@ export function buildThreadActionMenuItems(
           },
         ]
       : []),
+    ...(state.memoryPaused == null
+      ? []
+      : [
+          state.memoryPaused
+            ? {
+                id: "resume-memory" as const,
+                label: resolve(msg("Resume memory for this thread")),
+                icon: "brain",
+              }
+            : {
+                id: "pause-memory" as const,
+                label: resolve(msg("Pause memory for this thread")),
+                icon: "brain",
+              },
+        ]),
     {
       id: "copy-thread",
       label: resolve(msg("Copy link")),

@@ -35,6 +35,7 @@ export type SettingsPath =
   | "/settings/browser"
   | "/settings/devices"
   | "/settings/scheduled-tasks"
+  | "/settings/memory"
   | "/settings/source-control"
   | "/settings/worktrees"
   | "/settings/connections"
@@ -66,6 +67,7 @@ export interface SettingsSearchItem {
   readonly windowsOnly?: boolean;
   readonly releaseChannelOnly?: boolean;
   readonly secretProvidersOnly?: boolean;
+  readonly memoryOnly?: boolean;
   readonly cloudOnly?: boolean;
   readonly environmentOnly?: boolean;
   readonly providerSettingsOnly?: boolean;
@@ -100,9 +102,10 @@ export interface SettingsSearchAvailability {
   readonly hasTextGeneratorsEnvironment?: boolean;
   readonly hasPrimaryEnvironment?: boolean;
   readonly hasSecretProvidersEnvironment?: boolean;
+  readonly hasMemoryEnvironment?: boolean;
 }
 
-export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
+export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string | Msg>> = {
   "/settings/diagnostics": msg("Diagnostics"),
   "/settings/projects": msg("Projects"),
   "/settings/general": msg("General"),
@@ -116,6 +119,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/browser": msg("Browser"),
   "/settings/devices": msg("Devices"),
   "/settings/scheduled-tasks": msg("Scheduled tasks"),
+  "/settings/memory": msg({ context: "what agents remember" })`Memory`,
   "/settings/tools": msg("Tools"),
   "/settings/source-control": msg("Source control & issues"),
   "/settings/worktrees": msg("Worktrees"),
@@ -166,6 +170,7 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
       "/settings/browser",
       "/settings/devices",
       "/settings/scheduled-tasks",
+      "/settings/memory",
     ],
   },
   {
@@ -183,15 +188,19 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
   },
 ];
 
-/** Built once, so the sidebar gets a stable list. */
-const NAV_GROUPS_WITHOUT_SECRETS = ALL_SETTINGS_NAV_GROUPS.map((group) => ({
-  ...group,
-  paths: group.paths.filter((path) => path !== "/settings/secrets"),
-}));
-
-/** Sidebar groups. Secrets shows only when some environment's server enables secret providers. */
-export function settingsNavGroups(hasSecretProvidersEnvironment: boolean) {
-  return hasSecretProvidersEnvironment ? ALL_SETTINGS_NAV_GROUPS : NAV_GROUPS_WITHOUT_SECRETS;
+/** Sidebar groups. Secrets and Memory show only when some environment uses them. */
+export function settingsNavGroups(
+  hasSecretProvidersEnvironment: boolean,
+  hasMemoryEnvironment: boolean,
+): ReadonlyArray<SettingsNavGroup> {
+  return ALL_SETTINGS_NAV_GROUPS.map((group) => ({
+    ...group,
+    paths: group.paths.filter(
+      (path) =>
+        (path !== "/settings/secrets" || hasSecretProvidersEnvironment) &&
+        (path !== "/settings/memory" || hasMemoryEnvironment),
+    ),
+  }));
 }
 
 export function keybindingSearchAnchorId<Command extends KeybindingCommand>(command: Command) {
@@ -667,6 +676,57 @@ const SETTINGS_SEARCH_ITEMS = [
     scope: "environment-defaults",
     searchTerms: [
       msg("beta compact compaction context window summarize pause codex claude pi opencode"),
+    ],
+  },
+  {
+    id: "universal-memory-beta",
+    title: msg("Universal memory"),
+    to: "/settings/labs",
+    scope: "project-defaults",
+    searchTerms: [
+      msg("beta memory memories remember recall learn preferences decisions facts all agents"),
+    ],
+  },
+  {
+    id: "memory-auto-capture",
+    title: msg("Auto-capture from finished threads"),
+    to: "/settings/labs",
+    // The rows below show only while memory is on, so search lands on the switch that turns it on.
+    targetId: "universal-memory-beta",
+    scope: "environment-defaults",
+    searchTerms: [msg("memory memories learn extract automatically background model")],
+  },
+  {
+    id: "memory-daily-limit",
+    title: msg("Daily auto-capture limit"),
+    to: "/settings/labs",
+    targetId: "universal-memory-beta",
+    scope: "environment-defaults",
+    searchTerms: [msg("memory memories extract cap cost runs per day")],
+  },
+  {
+    id: "memory-native-mode",
+    title: msg("Agents' own memory"),
+    to: "/settings/labs",
+    targetId: "universal-memory-beta",
+    scope: "environment-defaults",
+    searchTerms: [msg("memory native built-in provider bridge coexist authoritative")],
+  },
+  {
+    id: "memory-markdown-export",
+    title: msg("Export read-only Markdown"),
+    to: "/settings/labs",
+    targetId: "universal-memory-beta",
+    scope: "environment-defaults",
+    searchTerms: [msg("memory memories export markdown file copy")],
+  },
+  {
+    id: "memory-manager",
+    title: msg("Memories"),
+    to: "/settings/memory",
+    memoryOnly: true,
+    searchTerms: [
+      msg("memory manager review pin edit forget remembered search import claude codex export"),
     ],
   },
   {
@@ -1818,6 +1878,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/access": "connections",
   "/settings/secrets": null,
   "/settings/scheduled-tasks": null,
+  "/settings/memory": null,
   "/settings/tools": null,
   "/settings/maintenance": null,
   "/settings/labs": null,
@@ -1962,7 +2023,8 @@ export function filterAvailableSettingsSearchItems(
       (!item.deleteOldToolCallsOnly || availability.hasDeleteOldToolCallsEnvironment === true) &&
       (!item.agentFeedbackOnly || availability.hasAgentFeedbackEnvironment === true) &&
       (!item.textGeneratorsOnly || availability.hasTextGeneratorsEnvironment === true) &&
-      (!item.secretProvidersOnly || availability.hasSecretProvidersEnvironment === true),
+      (!item.secretProvidersOnly || availability.hasSecretProvidersEnvironment === true) &&
+      (!item.memoryOnly || availability.hasMemoryEnvironment === true),
   );
 }
 
@@ -2005,7 +2067,7 @@ export function searchSettings(
       const displayedNavLabel = translate(navLabel);
       const fields = [
         title,
-        normalizeSearchText(SETTINGS_SECTION_LABELS[item.to]),
+        normalizeSearchText(mSource(SETTINGS_SECTION_LABELS[item.to])),
         displayedTitle,
         normalizeSearchText(translate(SETTINGS_SECTION_LABELS[item.to])),
         normalizeSearchText(displayedNavLabel),

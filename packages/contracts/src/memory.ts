@@ -97,14 +97,19 @@ export type MemoryRecord = typeof MemoryRecord.Type;
 export const MemorySearchHit = Schema.Struct({ card: MemoryCard, score: Schema.Finite });
 export type MemorySearchHit = typeof MemorySearchHit.Type;
 
-const MemoryTerms = Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(12));
+/** The most characters a saved memory's text can have, and the most symbols or cues. */
+export const MEMORY_LIMITS = { title: 120, summary: 240, body: 4_000, terms: 12 } as const;
+
+const MemoryTerms = Schema.Array(TrimmedNonEmptyString).check(
+  Schema.isMaxLength(MEMORY_LIMITS.terms),
+);
 
 export const MemorySaveInput = Schema.Struct({
   scope: MemoryScope,
   kind: MemoryKind,
-  title: TrimmedNonEmptyString.check(Schema.isMaxLength(120)),
-  summary: TrimmedNonEmptyString.check(Schema.isMaxLength(240)),
-  body: TrimmedNonEmptyString.check(Schema.isMaxLength(4_000)),
+  title: TrimmedNonEmptyString.check(Schema.isMaxLength(MEMORY_LIMITS.title)),
+  summary: TrimmedNonEmptyString.check(Schema.isMaxLength(MEMORY_LIMITS.summary)),
+  body: TrimmedNonEmptyString.check(Schema.isMaxLength(MEMORY_LIMITS.body)),
   symbols: Schema.optionalKey(MemoryTerms),
   cues: Schema.optionalKey(MemoryTerms),
   pinned: Schema.optionalKey(Schema.Boolean),
@@ -311,6 +316,9 @@ export const MemoryThreadOptOutResult = Schema.Struct({
   disabled: Schema.Boolean,
 });
 export type MemoryThreadOptOutResult = typeof MemoryThreadOptOutResult.Type;
+
+/** The highest `dailyExtractCap` a settings page offers. */
+export const MAX_MEMORY_DAILY_EXTRACT_CAP = 500;
 
 export const MemorySettings = Schema.Struct({
   enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),

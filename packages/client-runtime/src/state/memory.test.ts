@@ -19,6 +19,7 @@ import {
   groupMemoriesByScope,
   isMemoryEnabledForEnvironment,
   isMemoryEnabledForProject,
+  isMemoryUsedOnEnvironment,
   type MemoryFilter,
   sortMemoriesForManager,
 } from "./memory.ts";
@@ -69,6 +70,8 @@ describe("memory settings", () => {
     expect(isMemoryEnabledForEnvironment({ settings: DEFAULT_SERVER_SETTINGS })).toBe(false);
     expect(isMemoryEnabledForEnvironment(null)).toBe(false);
     expect(isMemoryEnabledForEnvironment(config(true))).toBe(true);
+    expect(isMemoryUsedOnEnvironment({ settings: DEFAULT_SERVER_SETTINGS })).toBe(false);
+    expect(isMemoryUsedOnEnvironment(config(false))).toBe(true);
     expect(isMemoryEnabledForProject(config(false), on)).toBe(true);
     expect(isMemoryEnabledForProject(config(true), off)).toBe(false);
     expect(isMemoryEnabledForProject(config(true), ProjectId.make("project-other"))).toBe(true);

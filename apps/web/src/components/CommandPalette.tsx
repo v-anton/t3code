@@ -64,6 +64,7 @@ import {
   AppWindowIcon,
   ArrowLeftIcon,
   BotIcon,
+  BrainIcon,
   BugIcon,
   ChartNoAxesColumnIcon,
   CheckIcon,
@@ -141,6 +142,7 @@ import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
 import { useScratchProject } from "../hooks/useScratchProject";
 import { useWorkflowEnvironmentIds } from "./workflows/useWorkflowEnvironmentIds";
+import { memoryPageEnvironmentId, useMemoryEnvironmentIds } from "../state/memory";
 import { useStartTriage } from "../hooks/useStartTriage";
 import { pickTriageEnvironment } from "@t3tools/client-runtime/state/triage-target";
 import { useNewProject } from "../hooks/useNewProject";
@@ -614,6 +616,7 @@ function OpenCommandPaletteDialog(props: {
       )
     : undefined;
   const workflowsReachable = useWorkflowEnvironmentIds().length > 0;
+  const memoryEnvironmentIds = useMemoryEnvironmentIds();
   const serverConfigs = useServerConfigs();
   const activeThreadServerConfig = serverConfigs.get(
     activeThread?.environmentId ?? ("" as EnvironmentId),
@@ -2191,6 +2194,31 @@ function OpenCommandPaletteDialog(props: {
         <PinIcon className={ITEM_ICON_CLASS} />
       ),
       run: async () => toggleProjectGroupPin(currentProjectGroup),
+    });
+  }
+  const memoryMachine = memoryPageEnvironmentId(
+    memoryEnvironmentIds,
+    contextualProjectRef?.environmentId ?? primaryEnvironmentId,
+  );
+  if (memoryMachine !== undefined) {
+    // On another machine the project may have no checkout, which would open an empty page.
+    const memoryProject =
+      memoryMachine === contextualProjectRef?.environmentId ? currentProjectGroup : null;
+    actionItems.push({
+      kind: "action",
+      value: "action:memory",
+      searchTerms: ["memory", "memories", "remember", "forget", "recall", "knowledge"],
+      title: gt`Open Memory Manager`,
+      icon: <BrainIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await navigate({
+          to: "/settings/memory",
+          search: {
+            machine: memoryMachine,
+            ...(memoryProject === null ? {} : { project: memoryProject.projectKey }),
+          },
+        });
+      },
     });
   }
   const contextualProjectGroup = currentProjectGroup ?? projectGroups[0] ?? null;
