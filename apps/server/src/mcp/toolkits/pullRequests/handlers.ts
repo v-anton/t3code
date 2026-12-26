@@ -517,9 +517,9 @@ const make = Effect.gen(function* () {
 
   const projects = yield* ProjectService.ProjectService;
   const random = yield* SecureRandom.SecureRandom;
+  const serverSettings = yield* ServerSettings.ServerSettingsService;
   // The administrator's limit, fixed for the server's life as it is where turns start.
-  const maxRuntimeMode = (yield* ServerSettings.ServerSettingsService).managedPolicy?.limits
-    ?.maxRuntimeMode;
+  const maxRuntimeMode = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
 
   const commandId = (tag: string, threadId: ThreadId) =>
     random.uuidV4().pipe(
@@ -1873,6 +1873,15 @@ const make = Effect.gen(function* () {
 
   return {
     ...handlers,
+    write_pull_request_guides: McpToolAccess.withFacts(handlers.write_pull_request_guides, () =>
+      serverSettings.getSettings.pipe(
+        Effect.filterOrFail(
+          ({ reviewGuidesEnabled }) => reviewGuidesEnabled,
+          () => PullRequestReviewGuideService.reviewGuidesOff,
+        ),
+        Effect.as({}),
+      ),
+    ),
     pull_request_create: McpToolAccess.withFacts(
       handlers.pull_request_create,
       Effect.fn("PullRequestsToolkit.pullRequestCreateFacts")(function* (input) {
