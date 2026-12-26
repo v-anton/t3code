@@ -2904,7 +2904,9 @@ export const layerServerConfigWsRpc = (options: {
     }),
   );
 
-export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSessionId) =>
+export const layerServerLifecycleAndTelemetryWsRpc = (
+  currentSession: Pick<EnvironmentAuth.AuthenticatedSession, "sessionId" | "subject">,
+) =>
   ServerLifecycleAndTelemetryWsRpcGroup.toLayer(
     Effect.gen(function* () {
       const analytics = yield* AnalyticsService.AnalyticsService;
@@ -2917,7 +2919,7 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
           Effect.flatMap((clientIds) =>
             Effect.forEach(
               clientIds,
-              (clientId) => backgroundPolicy.removeRpcClient(currentSessionId, clientId),
+              (clientId) => backgroundPolicy.removeRpcClient(currentSession.sessionId, clientId),
               { discard: true },
             ),
           ),
@@ -2939,7 +2941,10 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
           }).pipe(
             Effect.andThen(
               backgroundPolicy.reportClientActivity(
-                currentSessionId,
+                {
+                  sessionId: currentSession.sessionId,
+                  owner: EnvironmentAuth.isOwnerSession(currentSession),
+                },
                 RpcClientId.make(metadata.client.id),
                 input,
               ),
@@ -3418,7 +3423,7 @@ const layerWsRpc = (
       settingsClient,
       directFileAttachments,
     }),
-    layerServerLifecycleAndTelemetryWsRpc(currentSession.sessionId),
+    layerServerLifecycleAndTelemetryWsRpc(currentSession),
     layerAuthAccessWsRpc(currentSession.sessionId),
     layerOrchestrationReadWsRpc,
     layerOrchestrationDispatchWsRpc({

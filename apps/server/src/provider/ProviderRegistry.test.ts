@@ -165,6 +165,8 @@ const layerBackgroundPolicyAlwaysRun = Layer.succeed(
     shouldRunScopeWork: () => Effect.succeed(true),
     shouldRunOpportunisticWork: Effect.succeed(true),
     shouldRunHostWork: Effect.succeed(true),
+    ownerPresent: Effect.succeed(false),
+    streamOwnerPresent: Stream.make(false),
   }),
 );
 

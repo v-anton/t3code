@@ -11,12 +11,15 @@ import {
   resolveServerBackgroundActivitySettings,
   type ResolvedBackgroundActivitySettings,
 } from "@t3tools/shared/backgroundActivitySettings";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 
+import { forkParked, ServerActivation } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as HostPowerMonitor from "./HostPowerMonitor.ts";
 
@@ -24,7 +27,7 @@ export class BackgroundPolicy extends Context.Service<
   BackgroundPolicy,
   {
     readonly reportClientActivity: (
-      sessionId: AuthSessionId,
+      session: { readonly sessionId: AuthSessionId; readonly owner: boolean },
       rpcClientId: RpcClientId,
       input: ClientActivityReportInput,
     ) => Effect.Effect<void>;
@@ -37,12 +40,20 @@ export class BackgroundPolicy extends Context.Service<
     readonly shouldRunOpportunisticWork: Effect.Effect<boolean>;
     /** Host power and lock state only, for server-owned work that no client lease asks for. */
     readonly shouldRunHostWork: Effect.Effect<boolean>;
+    /** The owner uses web or desktop now, or stopped too recently to call them away. */
+    readonly ownerPresent: Effect.Effect<boolean>;
+    /** `ownerPresent` now and on every change, including a lease that runs out unrenewed. */
+    readonly streamOwnerPresent: Stream.Stream<boolean>;
   }
 >()("t3/background/BackgroundPolicy") {}
 
 const DEFAULT_LEASE_TTL_MS = 45_000;
 const MAX_LEASE_TTL_MS = 120_000;
 const MAX_CLIENT_ACTIVITY_LEASES_PER_RPC_CLIENT = 16;
+// A window switch or a reconnect is not an absence.
+const OWNER_ABSENCE_GRACE_MS = 10_000;
+// Clients reconnect with backoff after a server start, so the first absence takes longer to tell.
+const OWNER_RECONNECT_GRACE_MS = 30_000;
 
 function scopeKey(scope: BackgroundScope): string {
   switch (scope.type) {
@@ -112,6 +123,45 @@ function upsertClientActivityLease(
 
 function isForegroundLease(lease: ClientActivityLease, now: DateTime.Utc): boolean {
   return isLeaseActive(lease, now) && lease.visible && (lease.focused || lease.recentlyInteracted);
+}
+
+// A session paired with a link or QR code names no person, so only the owner's own sessions count.
+function isOwnerAttending(lease: ClientActivityLease, now: DateTime.Utc): boolean {
+  return (
+    isLeaseActive(lease, now) &&
+    lease.ownerSession &&
+    (lease.clientKind === "web" || lease.clientKind === "desktop-renderer") &&
+    (lease.anyWindowFocused ?? (lease.visible && lease.focused)) &&
+    lease.recentlyInteracted &&
+    lease.lockedOrSuspended !== true
+  );
+}
+
+interface LeaseState {
+  readonly leases: ReadonlyMap<string, ClientActivityLease>;
+  /** Epoch milliseconds the owner counts as present until, unless a report moves it. */
+  readonly ownerPresentUntil: number;
+}
+
+function withLeases(
+  state: LeaseState,
+  leases: LeaseState["leases"],
+  now: DateTime.Utc,
+): LeaseState {
+  const attending = [...leases.values()].filter((lease) => isOwnerAttending(lease, now));
+  if (attending.length > 0) {
+    const attendingUntil = Math.max(
+      ...attending.map((lease) => DateTime.toEpochMillis(lease.expiresAt)),
+    );
+    return { leases, ownerPresentUntil: attendingUntil + OWNER_ABSENCE_GRACE_MS };
+  }
+  const justLeft = [...state.leases.values()].some((lease) => isOwnerAttending(lease, now));
+  return {
+    leases,
+    ownerPresentUntil: justLeft
+      ? DateTime.toEpochMillis(now) + OWNER_ABSENCE_GRACE_MS
+      : state.ownerPresentUntil,
+  };
 }
 
 function leaseHasScope(lease: ClientActivityLease, scope: BackgroundScope): boolean {
@@ -196,7 +246,30 @@ function computeSnapshot(input: {
 export const make = Effect.fn("background.policy.make")(function* () {
   const hostPowerMonitor = yield* HostPowerMonitor.HostPowerMonitor;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
-  const leasesRef = yield* Ref.make(new Map<string, ClientActivityLease>());
+  const startedAt = yield* Clock.currentTimeMillis;
+  const stateRef = yield* SubscriptionRef.make<LeaseState>({
+    leases: new Map(),
+    ownerPresentUntil: startedAt + OWNER_RECONNECT_GRACE_MS,
+  });
+  // A standby can wait long before it takes over, and clients reconnect only then.
+  if ((yield* ServerActivation) !== undefined) {
+    yield* forkParked(
+      Effect.flatMap(Clock.currentTimeMillis, (now) =>
+        SubscriptionRef.update(stateRef, (state) => ({
+          ...state,
+          ownerPresentUntil: Math.max(state.ownerPresentUntil, now + OWNER_RECONNECT_GRACE_MS),
+        })),
+      ),
+    );
+  }
+  const updateLeases = Effect.fnUntraced(function* (
+    update: (leases: LeaseState["leases"], now: DateTime.Utc) => LeaseState["leases"],
+  ) {
+    const now = yield* DateTime.now;
+    yield* SubscriptionRef.update(stateRef, (state) =>
+      withLeases(state, update(state.leases, now), now),
+    );
+  });
 
   const backgroundActivitySettings = serverSettings.getSettings.pipe(
     Effect.map(resolveServerBackgroundActivitySettings),
@@ -204,9 +277,9 @@ export const make = Effect.fn("background.policy.make")(function* () {
   );
 
   const snapshot = Effect.gen(function* () {
-    const [hostPower, leases, now, settings] = yield* Effect.all([
+    const [hostPower, { leases }, now, settings] = yield* Effect.all([
       hostPowerMonitor.snapshot,
-      Ref.get(leasesRef),
+      SubscriptionRef.get(stateRef),
       DateTime.now,
       backgroundActivitySettings,
     ]);
@@ -215,32 +288,39 @@ export const make = Effect.fn("background.policy.make")(function* () {
 
   const reportClientActivity: BackgroundPolicy["Service"]["reportClientActivity"] = Effect.fn(
     "BackgroundPolicy.reportClientActivity",
-  )(function* (sessionId, rpcClientId, input) {
+  )(function* (session, rpcClientId, input) {
     const ttlMs = Math.min(Math.max(input.ttlMs ?? DEFAULT_LEASE_TTL_MS, 1_000), MAX_LEASE_TTL_MS);
-    const now = yield* DateTime.now;
-    const expiresAt = DateTime.add(now, { milliseconds: ttlMs });
-    const lease: ClientActivityLease = {
-      sessionId,
-      rpcClientId,
-      clientId: input.clientId,
-      clientKind: input.clientKind,
-      visible: input.visible,
-      focused: input.focused,
-      recentlyInteracted: input.recentlyInteracted,
-      ...(input.appState !== undefined ? { appState: input.appState } : {}),
-      ...(input.lowPowerMode !== undefined ? { lowPowerMode: input.lowPowerMode } : {}),
-      scopes: input.scopes,
-      updatedAt: now,
-      expiresAt,
-    };
-    yield* Ref.update(leasesRef, (leases) => upsertClientActivityLease(leases, lease, now));
+    yield* updateLeases((leases, now) => {
+      const lease: ClientActivityLease = {
+        sessionId: session.sessionId,
+        rpcClientId,
+        clientId: input.clientId,
+        clientKind: input.clientKind,
+        visible: input.visible,
+        focused: input.focused,
+        recentlyInteracted: input.recentlyInteracted,
+        ...(input.anyWindowFocused !== undefined
+          ? { anyWindowFocused: input.anyWindowFocused }
+          : {}),
+        ...(input.lockedOrSuspended !== undefined
+          ? { lockedOrSuspended: input.lockedOrSuspended }
+          : {}),
+        ownerSession: session.owner,
+        ...(input.appState !== undefined ? { appState: input.appState } : {}),
+        ...(input.lowPowerMode !== undefined ? { lowPowerMode: input.lowPowerMode } : {}),
+        scopes: input.scopes,
+        updatedAt: now,
+        expiresAt: DateTime.add(now, { milliseconds: ttlMs }),
+      };
+      return upsertClientActivityLease(leases, lease, now);
+    });
   });
 
   const removeRpcClient: BackgroundPolicy["Service"]["removeRpcClient"] = (
     sessionId,
     rpcClientId,
   ) =>
-    Ref.update(leasesRef, (leases) => {
+    updateLeases((leases) => {
       const next = new Map(leases);
       for (const [key, lease] of next) {
         if (lease.sessionId === sessionId && lease.rpcClientId === rpcClientId) {
@@ -272,20 +352,40 @@ export const make = Effect.fn("background.policy.make")(function* () {
     (current) => current.shouldRunOpportunisticWork,
   );
 
+  const ownerPresent = Effect.zipWith(
+    SubscriptionRef.get(stateRef),
+    Clock.currentTimeMillis,
+    (state, now) => now < state.ownerPresentUntil,
+  );
+
+  const streamOwnerPresent = SubscriptionRef.changes(stateRef).pipe(
+    Stream.map((state) => state.ownerPresentUntil),
+    Stream.changes,
+    Stream.switchMap((until) =>
+      Stream.fromEffect(ownerPresent).pipe(
+        Stream.concat(
+          Stream.fromEffect(
+            Effect.flatMap(Clock.currentTimeMillis, (now) => Effect.sleep(until - now)).pipe(
+              Effect.andThen(ownerPresent),
+            ),
+          ),
+        ),
+      ),
+    ),
+    Stream.changes,
+  );
+
   yield* Effect.forever(
     Effect.sleep("15 seconds").pipe(
       Effect.andThen(
-        Effect.gen(function* () {
-          const now = yield* DateTime.now;
-          yield* Ref.update(leasesRef, (leases) => {
-            const next = new Map(leases);
-            for (const [key, lease] of next) {
-              if (!isLeaseActive(lease, now)) {
-                next.delete(key);
-              }
+        updateLeases((leases, now) => {
+          const next = new Map(leases);
+          for (const [key, lease] of next) {
+            if (!isLeaseActive(lease, now)) {
+              next.delete(key);
             }
-            return next;
-          });
+          }
+          return next;
         }),
       ),
     ),
@@ -298,6 +398,8 @@ export const make = Effect.fn("background.policy.make")(function* () {
     shouldRunScopeWork,
     shouldRunOpportunisticWork,
     shouldRunHostWork,
+    ownerPresent,
+    streamOwnerPresent,
   });
 });
 

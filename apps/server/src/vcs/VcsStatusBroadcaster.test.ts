@@ -356,6 +356,8 @@ function layerBackgroundPolicy(shouldRunScopeWork: (scope: BackgroundScope) => b
       shouldRunScopeWork: (scope) => Effect.sync(() => shouldRunScopeWork(scope)),
       shouldRunOpportunisticWork: Effect.succeed(true),
       shouldRunHostWork: Effect.succeed(true),
+      ownerPresent: Effect.succeed(false),
+      streamOwnerPresent: Stream.make(false),
     }),
   );
 }

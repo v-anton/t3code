@@ -720,6 +720,18 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
 
         expect(verified.scopes).toEqual(AuthAdministrativeClientScopes);
         expect(verified.subject).toBe("administrative-bootstrap");
+        expect(EnvironmentAuth.isOwnerSession(verified)).toBe(true);
+
+        // A link with the same scopes may be opened by someone else.
+        const link = yield* serverAuth.issuePairingCredential({
+          scopes: AuthAdministrativeClientScopes,
+        });
+        const paired = yield* serverAuth.createBrowserSession(link.credential, requestMetadata);
+        const pairedSession = yield* serverAuth.authenticateHttpRequest(
+          makeCookieRequest(sessions.cookieName, paired.sessionToken),
+        );
+        expect(pairedSession.scopes).toContain("relay:configure");
+        expect(EnvironmentAuth.isOwnerSession(pairedSession)).toBe(false);
       }).pipe(Effect.provide(layerEnvironmentAuth())),
     );
 

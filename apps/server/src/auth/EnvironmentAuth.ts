@@ -127,6 +127,21 @@ export interface AuthenticatedSession {
   readonly expiresAt?: DateTime.DateTime;
 }
 
+const OWNER_SUBJECTS: ReadonlySet<string> = new Set([
+  CLOUD_CONNECT_SUBJECT,
+  "desktop-bootstrap",
+  INTERNAL_ADMINISTRATIVE_BOOTSTRAP_SUBJECT,
+  "reusable-dev-token",
+  "reusable-dev-token-child",
+]);
+
+/**
+ * Whether the server knows this session is its owner's. Scopes can't tell: a pairing link can
+ * carry any of them, and whoever opens it may be someone else.
+ */
+export const isOwnerSession = (session: Pick<AuthenticatedSession, "subject">): boolean =>
+  OWNER_SUBJECTS.has(session.subject);
+
 const serverAuthInternalErrorContext = {
   cause: Schema.Defect(),
 };
