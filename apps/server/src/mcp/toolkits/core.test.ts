@@ -25,6 +25,7 @@ import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { formatAssistantCitationHref } from "@t3tools/shared/assistantCitations";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -756,6 +757,58 @@ it.effect("a read-only client reads threads and is refused every write before it
               dispatched.push(command.type);
             }).pipe(Effect.andThen(real.dispatch(command))),
         }),
+      }),
+    ),
+  );
+});
+
+it.effect("reads the changes only of a thread its caller may read", () => {
+  const otherThreadId = ThreadId.make("other-project-thread");
+  const deletedThreadId = ThreadId.make("deleted-thread");
+  return Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const refusal = (caller: McpInvocationContext.McpInvocationScope, target?: ThreadId) =>
+      server
+        .callTool({
+          name: "t3_thread_diff",
+          arguments: target === undefined ? {} : { threadId: target },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, caller),
+          Effect.provideService(McpSchema.McpServerClient, client),
+          Effect.map(declaredFailure),
+        );
+
+    expect(yield* refusal({ ...scope, capabilities: new Set<never>() })).toMatchObject({
+      code: "capability_denied",
+    });
+    expect(yield* refusal(scope, deletedThreadId)).toMatchObject({ code: "thread_not_found" });
+    expect(yield* refusal(clientScope("read-only"))).toMatchObject({ code: "target_required" });
+    // These callers may read the thread, so the answer is about its turns.
+    expect(yield* refusal(scope)).toMatchObject({
+      code: "invalid_request",
+      message: expect.stringMatching(/^Turn 1 is still running\..* Turns: 1 running\.$/),
+    });
+    for (const caller of [scope, clientScope("read-only")]) {
+      expect(yield* refusal(caller, otherThreadId)).toMatchObject({
+        code: "invalid_request",
+        message: "This thread has no turns yet.",
+      });
+    }
+  }).pipe(
+    Effect.provide(
+      layerThreadServer({
+        seedThreads: [
+          McpToolAccessTestkit.liveThreadShell(threadId),
+          {
+            ...McpToolAccessTestkit.liveThreadShell(otherThreadId, { activeRunId: null }),
+            projectId: ProjectId.make("other-project"),
+          },
+          {
+            ...McpToolAccessTestkit.liveThreadShell(deletedThreadId, { activeRunId: null }),
+            deletedAt: DateTime.makeUnsafe("2026-09-08T12:00:00.000Z"),
+          },
+        ],
       }),
     ),
   );

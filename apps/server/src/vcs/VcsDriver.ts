@@ -1,5 +1,6 @@
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
+import type * as PlatformError from "effect/PlatformError";
 import type * as Scope from "effect/Scope";
 
 import { CheckpointRef } from "@t3tools/contracts/baseSchemas";
@@ -123,6 +124,52 @@ export interface VcsForkPoint {
   readonly hasSubmodules: boolean;
 }
 
+export interface VcsConflictSide {
+  readonly checkpointRef: CheckpointRef;
+  /**
+   * The checkpoint where this side's thread was forked from the other's, or where both left the
+   * same thread. Counts only when both sides have one: edits made before it are then shared, not
+   * conflicting. Leave it out once the side was rewound to before it.
+   */
+  readonly forkPointRef?: CheckpointRef;
+}
+
+export interface VcsCheckConflictsInput {
+  /** Any work tree of the repository. Submodules are compared as this one has them checked out. */
+  readonly cwd: string;
+  /** The side merged into: its `.gitattributes` decide how files merge. */
+  readonly a: VcsConflictSide;
+  readonly b: VcsConflictSide;
+}
+
+/** Whether two checkpoints would merge. `Unavailable` says nothing either way; never show it as clean. */
+export type VcsConflictCheck =
+  | { readonly _tag: "Clean" }
+  | {
+      readonly _tag: "Conflicts";
+      /**
+       * Sorted, from the repository root. Still a conflict when empty: Git names no path when one
+       * side added to a folder whose files the other side moved to several places.
+       */
+      readonly paths: ReadonlyArray<string>;
+    }
+  | {
+      readonly _tag: "Unavailable";
+      readonly reason:
+        | "git-too-old"
+        /** A checkpoint, or something it needs, is not in this repository. */
+        | "objects-missing"
+        | "no-common-ancestor"
+        /** A checkpoint was captured before the repository's first commit. */
+        | "no-commits"
+        | "timeout";
+    }
+  | {
+      readonly _tag: "Unavailable";
+      readonly reason: "other";
+      readonly cause: VcsError | PlatformError.PlatformError;
+    };
+
 export interface VcsCheckpointOps {
   readonly prepareCheckpoint?: (cwd: string) => Effect.Effect<void>;
   /** The range from `previousCheckpointRef`, or null when there is none to compare with. */
@@ -189,6 +236,8 @@ export interface VcsCheckpointOps {
   readonly listAuthoredPaths: (
     input: VcsListAuthoredPathsInput,
   ) => Effect.Effect<ReadonlySet<string> | null, VcsError>;
+  /** Merges two checkpoints of one repository without writing to it or running its programs. */
+  readonly checkConflicts: (input: VcsCheckConflictsInput) => Effect.Effect<VcsConflictCheck>;
   readonly deleteCheckpointRefs: (
     input: VcsDeleteCheckpointRefsInput,
   ) => Effect.Effect<void, VcsError>;
