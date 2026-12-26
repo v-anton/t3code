@@ -69,7 +69,8 @@ export function forkWorkspaceChoices(input: {
   if (
     source == null ||
     (config != null && config.environment.capabilities.isolatedThreadForks !== true) ||
-    input.isGitRepo === false ||
+    // The folder of a deleted worktree reads as no repository too.
+    (input.isGitRepo === false && source.worktreePath === null) ||
     (project != null && isScratchProject(project, config?.scratchWorkspaceRoot)) ||
     (project?.trackedFolders?.length ?? 0) > 0 ||
     input.checkpointScopes?.some(isRepositoryCheckpointScope) === true ||

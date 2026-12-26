@@ -21,9 +21,14 @@ describe("forkWorkspaceChoices", () => {
     ).toEqual(["isolated", "shared"]);
   });
 
-  it("never shares the checkout unasked while something is still loading", () => {
+  it("asks while something is still loading, and when the source's worktree is gone", () => {
     const source = { worktreePath: "/repo-wt", lineage: {} };
-    for (const unknown of [{ config: null }, { isGitRepo: undefined }, { project: null }]) {
+    for (const unknown of [
+      { config: null },
+      { isGitRepo: undefined },
+      { isGitRepo: false },
+      { project: null },
+    ]) {
       expect(forkWorkspaceChoices({ ...supported, source, ...unknown })).toEqual([
         "isolated",
         "shared",

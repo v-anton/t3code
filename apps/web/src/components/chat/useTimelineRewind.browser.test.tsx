@@ -51,10 +51,9 @@ function ForkButton({ onFinished }: { onFinished: () => void }) {
     isRevertingCheckpoint: false,
     supportsConversationRollback: true,
     forkContext: {
-      isolatedThreadForks: undefined,
-      isGitRepo: undefined,
+      config: null,
+      isGitRepo: false,
       project: null,
-      scratchWorkspaceRoot: null,
       checkpointScopes: [],
     },
     canForkIntoWorktree: false,
