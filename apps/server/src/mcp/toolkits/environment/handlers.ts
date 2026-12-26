@@ -306,6 +306,14 @@ const access = Effect.gen(function* () {
     });
   return { ...context, descriptor, settings: yield* Settings.ServerSettingsService };
 });
+const assertEagerUnlocked = Effect.fnUntraced(function* (
+  server: { readonly eager?: boolean | undefined } | null,
+) {
+  const { managedPolicy } = yield* Settings.ServerSettingsService;
+  if (server?.eager !== undefined && isManagedSettingPath(managedPolicy, "eagerMcpServers"))
+    return yield* invalid("A policy sets which servers start with every session.");
+});
+
 export const layer = McpToolAccess.toLayer("environment", EnvironmentToolkit, {
   t3_environment_read: McpToolAccess.reads(() =>
     Effect.gen(function* () {
@@ -321,22 +329,25 @@ export const layer = McpToolAccess.toLayer("environment", EnvironmentToolkit, {
       };
     }),
   ),
-  t3_environment_preferences_update: McpToolAccess.writesEnvironment((patch, check) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const executor = yield* ThreadCommandExecutor.ThreadCommandExecutor;
-      const update = Effect.gen(function* () {
-        // The turn may have ended, or the thread's modes changed, while this waited for the lock.
-        yield* check;
-        const { settings } = yield* access;
-        return preferences(
-          yield* settings.updateSettings(patch).pipe(Effect.mapError(unavailable)),
-        );
-      });
-      return yield* scope.thread === undefined
-        ? update
-        : executor.withLock(scope.thread.threadId, update);
-    }),
+  t3_environment_preferences_update: McpToolAccess.withFacts(
+    McpToolAccess.writesEnvironment((patch, check) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const executor = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+        const update = Effect.gen(function* () {
+          // The turn may have ended, or the thread's modes changed, while this waited for the lock.
+          yield* check;
+          const { settings } = yield* access;
+          return preferences(
+            yield* settings.updateSettings(patch).pipe(Effect.mapError(unavailable)),
+          );
+        });
+        return yield* scope.thread === undefined
+          ? update
+          : executor.withLock(scope.thread.threadId, update);
+      }),
+    ),
+    McpToolAccess.savesSettings,
   ),
   t3_mcp_servers_read: McpToolAccess.reads(({ projectId }) =>
     Effect.gen(function* () {
@@ -346,53 +357,58 @@ export const layer = McpToolAccess.toLayer("environment", EnvironmentToolkit, {
       return mcpServersView(current, projectId);
     }),
   ),
-  t3_mcp_server_update: McpToolAccess.writesEnvironment(({ projectId, name, server }, check) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const executor = yield* ThreadCommandExecutor.ThreadCommandExecutor;
-      const update = Effect.gen(function* () {
-        const { caller } = yield* check;
-        const { settings } = yield* access;
-        const current = yield* settings.getSettings.pipe(Effect.mapError(unavailable));
-        if (
-          server?.eager !== undefined &&
-          isManagedSettingPath(settings.managedPolicy, "eagerMcpServers")
-        )
-          return yield* invalid("A policy sets which servers start with every session.");
-        if (projectId !== undefined) {
-          yield* requireProject(projectId);
-          const entry =
+  t3_mcp_server_update: McpToolAccess.withFacts(
+    McpToolAccess.writesEnvironment(({ projectId, name, server }, check) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const executor = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+        const update = Effect.gen(function* () {
+          const { caller } = yield* check;
+          const { settings } = yield* access;
+          const current = yield* settings.getSettings.pipe(Effect.mapError(unavailable));
+          yield* assertEagerUnlocked(server);
+          if (projectId !== undefined) {
+            yield* requireProject(projectId);
+            const entry =
+              server === null
+                ? null
+                : yield* projectServerEntry(
+                    server,
+                    current.projectSettingsOverrides[projectId]?.mcpServers?.[name],
+                    current.mcpServers[name],
+                    caller?.projectId,
+                  );
+            const saved = yield* settings
+              .updateProjectMcpServer(projectId, name, entry)
+              .pipe(Effect.mapError(unavailable));
+            return mcpServersView(saved, projectId);
+          }
+          const config =
             server === null
               ? null
-              : yield* projectServerEntry(
-                  server,
-                  current.projectSettingsOverrides[projectId]?.mcpServers?.[name],
-                  current.mcpServers[name],
-                  caller?.projectId,
-                );
-          const saved = yield* settings
-            .updateProjectMcpServer(projectId, name, entry)
-            .pipe(Effect.mapError(unavailable));
-          return mcpServersView(saved, projectId);
-        }
-        const config =
-          server === null
-            ? null
-            : yield* mcpServerConfig(server, current.mcpServers[name], caller?.projectId);
-        const saved = yield* (yield* McpSignIn.McpSignIn)
-          .saveServer({ threadId: scope.thread?.threadId, name, config, eager: server?.eager })
-          .pipe(
-            Effect.mapError((error) =>
-              error._tag === "ProviderMcpSignInError"
-                ? new OrchestratorMcpFailure({ code: "orchestration_error", message: error.detail })
-                : unavailable(),
-            ),
-          );
-        return mcpServersView(saved, undefined);
-      });
-      return yield* scope.thread === undefined
-        ? update
-        : executor.withLock(scope.thread.threadId, update);
-    }),
+              : yield* mcpServerConfig(server, current.mcpServers[name], caller?.projectId);
+          const saved = yield* (yield* McpSignIn.McpSignIn)
+            .saveServer({ threadId: scope.thread?.threadId, name, config, eager: server?.eager })
+            .pipe(
+              Effect.mapError((error) =>
+                error._tag === "ProviderMcpSignInError"
+                  ? new OrchestratorMcpFailure({
+                      code: "orchestration_error",
+                      message: error.detail,
+                    })
+                  : unavailable(),
+              ),
+            );
+          return mcpServersView(saved, undefined);
+        });
+        return yield* scope.thread === undefined
+          ? update
+          : executor.withLock(scope.thread.threadId, update);
+      }),
+    ),
+    ({ name, server }) =>
+      assertEagerUnlocked(server).pipe(
+        Effect.andThen(McpToolAccess.savesSettings({ [`mcpServers.${name}`]: true })),
+      ),
   ),
 });

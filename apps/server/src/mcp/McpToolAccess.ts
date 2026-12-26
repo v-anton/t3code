@@ -4,6 +4,7 @@ import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
 } from "@t3tools/contracts/orchestratorMcp";
+import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -36,6 +37,7 @@ import {
 } from "../orchestration-v2/DispatchModeLimit.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as ToolFailures from "./ToolFailures.ts";
 import {
   assertFullAccessNamingLink,
@@ -511,6 +513,20 @@ export const withFacts = <P, A, E, R, RF>(
     },
   );
 
+/** For a dry run of a tool that saves these settings: a policy's lock refuses a save that changes one. */
+export const savesSettings = Effect.fnUntraced(function* (settings: object) {
+  const { managedPolicy } = yield* ServerSettings.ServerSettingsService;
+  const locked = Object.entries(settings).find(
+    ([path, value]) => value != null && isManagedSettingPath(managedPolicy, path),
+  );
+  return locked === undefined
+    ? {}
+    : yield* new OrchestratorMcpFailure({
+        code: "orchestration_error",
+        message: `a policy sets ${locked[0]}, so a call that would change it fails.`,
+      });
+});
+
 const fullAccessRequired =
   "Changing projects or environment settings needs a live full-access/default calling thread or a full-access client.";
 const changesEnvironment = "change projects or environment settings";
@@ -829,6 +845,7 @@ const declaredTools = <Tools extends Record<string, Tool.Any>>(
         if (capability !== undefined) {
           yield* McpInvocationContext.requireThreadMcpCapability(capability);
         }
+        if (toolkitId === "issues") yield* McpInvocationContext.requireMcpCapability("issues");
         return facts === undefined ? {} : yield* facts(args as never);
       });
       return [[name, { ...classified, inspect }] as const];

@@ -77,6 +77,7 @@ import {
   type RuntimeMode,
   ProviderRequestKind,
 } from "@t3tools/contracts/providerPolicy";
+import { managedCapabilityDenial } from "@t3tools/contracts/managedPolicy";
 import {
   type ScheduledTask,
   type ScheduledTaskUpsertInput,
@@ -271,10 +272,15 @@ export interface OrchestratorMcpServiceShape {
       "capabilityProfile" | "runtimeMode" | "interactionMode" | "target"
     >,
   ) => Effect.Effect<void, OrchestratorMcpFailure>;
-  /** Whether `updateScheduledTask` and `deleteScheduledTask` may change this task. */
+  /** Whether `updateScheduledTask`, given `change`, and `deleteScheduledTask` may change this task. */
   readonly assertScheduledTaskEditable: (
     scope: McpInvocationScope,
     scheduledTaskId: ScheduledTask["id"],
+    change?: Pick<OrchestratorMcpUpdateScheduledTaskInput, "enabled" | "schedule">,
+  ) => Effect.Effect<void, OrchestratorMcpFailure>;
+  /** Whether a policy lets `scheduleTask` and `updateScheduledTask` leave a task with this schedule. */
+  readonly assertScheduleAllowed: (
+    task: Pick<ScheduledTaskUpsertInput, "enabled" | "schedule">,
   ) => Effect.Effect<void, OrchestratorMcpFailure>;
   /** Whether this caller used the request id before, so the tool replays what it made then. */
   readonly repeatsRequest: (
@@ -3043,6 +3049,17 @@ const make = Effect.gen(function* () {
     return task;
   });
 
+  const assertScheduleAllowed: OrchestratorMcpServiceShape["assertScheduleAllowed"] = ({
+    enabled,
+    schedule,
+  }) => {
+    const denial =
+      enabled && schedule.type === "webhook"
+        ? managedCapabilityDenial(serverSettings.managedPolicy, "webhookTasks")
+        : undefined;
+    return denial === undefined ? Effect.void : Effect.fail(failure("capability_denied", denial));
+  };
+
   const assertStartable: OrchestratorMcpServiceShape["assertStartable"] = Effect.fn(
     "OrchestratorMcpService.assertStartable",
   )(function* (scope, input) {
@@ -3068,6 +3085,7 @@ const make = Effect.gen(function* () {
   });
 
   return OrchestratorMcpService.of({
+    assertScheduleAllowed,
     scheduleTask: Effect.fn("OrchestratorMcpService.scheduleTask")(function* (scope, input) {
       const { parent, limits } = yield* loadCaller(scope, ["runs"]);
       const projectId = yield* resolveProjectTarget(scope, parent, input.projectId);
@@ -3116,6 +3134,7 @@ const make = Effect.gen(function* () {
         ...(createdFrom === undefined ? {} : { createdFrom }),
         ...(commandId === undefined ? {} : { commandId }),
       };
+      yield* assertScheduleAllowed(upsertInput);
       // A replayed key rewrites the task it created, which its user may since have raised or
       // rebound: that is an edit of the task as it now stands.
       if (input.clientRequestId !== undefined) {
@@ -3159,9 +3178,14 @@ const make = Effect.gen(function* () {
       },
     ),
     assertScheduledTaskEditable: Effect.fn("OrchestratorMcpService.assertScheduledTaskEditable")(
-      function* (scope, scheduledTaskId) {
+      function* (scope, scheduledTaskId, change) {
         const { limits } = yield* loadCaller(scope, []);
-        yield* loadScheduledTask(scheduledTaskId, limits);
+        const existing = yield* loadScheduledTask(scheduledTaskId, limits);
+        if (change === undefined) return;
+        yield* assertScheduleAllowed({
+          enabled: change.enabled ?? existing.enabled,
+          schedule: change.schedule ?? existing.schedule,
+        });
       },
     ),
     updateScheduledTask: Effect.fn("OrchestratorMcpService.updateScheduledTask")(
@@ -3233,6 +3257,7 @@ const make = Effect.gen(function* () {
           createdBy: existing.createdBy,
           creationSource: existing.creationSource,
         };
+        yield* assertScheduleAllowed(upsertInput);
         const { task } = yield* scheduledTasks
           .upsert(upsertInput)
           .pipe(
