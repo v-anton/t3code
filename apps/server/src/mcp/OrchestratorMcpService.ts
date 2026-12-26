@@ -2536,14 +2536,10 @@ const make = Effect.gen(function* () {
         model: task.model,
       };
     const requests = pendingUserRequests(childControls);
-    const awaited =
-      task.completionDelivery?.state === "disposed"
-        ? []
-        : requests.filter(
-            (request) =>
-              request.taskId === task.id &&
-              taskAwaits({ status, completedAt: task.completedAt }, request),
-          );
+    const awaiting = { ...task, status };
+    const awaited = requests.filter(
+      (request) => request.taskId === task.id && taskAwaits(awaiting, request),
+    );
     const result = {
       taskId: task.id,
       childThreadId: task.childThreadId,
@@ -2571,7 +2567,7 @@ const make = Effect.gen(function* () {
           ? null
           : latestTerminalResultContextTransferId,
       hasPendingQuestion:
-        !isTerminalTaskStatus(status) &&
+        taskAwaits(awaiting) &&
         (recoveredQuestion ||
           requests.some((request) => request.type === "question" && blocksAgent(request))),
       ...userOnlyFields(
@@ -2707,7 +2703,9 @@ const make = Effect.gen(function* () {
           ? task.status
           : "completed";
     const terminal = isTerminalTaskStatus(status);
-    const requests = terminal ? [] : remoteDelegation.pendingRequests(task.id);
+    const requests = taskAwaits({ ...task, status })
+      ? remoteDelegation.pendingRequests(task.id)
+      : [];
     if (
       acknowledgeTerminal &&
       terminal &&
@@ -2780,45 +2778,47 @@ const make = Effect.gen(function* () {
           "orchestration_error",
           `Unable to watch delegated task ${taskId}: ${errorMessage(error)}`,
         );
-      // One global cursor before both reads captures later events from either thread.
-      const afterSequence = yield* threadManagement
-        .getThreadEventSequence(scope.thread.threadId)
-        .pipe(Effect.mapError(streamError));
+      const [task] = yield* loadTasks(scope.thread.threadId, [taskId]);
+      const childThreadId = task?.childThreadId ?? null;
+      // Each thread's own cursor, read before the task, captures its later events. The parent's
+      // can be far behind the child's, whose old turn items would then all replay.
+      const cursors = yield* Effect.all({
+        parent: threadManagement.getThreadEventSequence(scope.thread.threadId),
+        child:
+          childThreadId === null
+            ? Effect.succeed(0)
+            : threadManagement.getThreadEventSequence(childThreadId),
+      }).pipe(Effect.mapError(streamError));
       const initial = yield* readTask(scope, taskId, false, true);
       if (endsTaskWait(initial)) {
         return Option.some(initial);
       }
       // One stream per event type, so transcript events never fill a buffer.
-      // A remote task has no child here; its completion lands on the parent.
-      const childThreadId = initial.childThreadId;
-      const wakeEvents =
-        childThreadId === null
-          ? TASK_WAKE_EVENTS.filter(({ thread }) => thread === "parent")
-          : TASK_WAKE_EVENTS;
-      return yield* Stream.mergeAll(
-        wakeEvents.map(({ thread, eventType }) =>
-          threadManagement
-            .streamStoredEventsFrom({
-              threadId:
-                thread === "parent" || childThreadId === null
-                  ? scope.thread.threadId
-                  : childThreadId,
-              afterSequence,
-              eventType,
-            })
-            .pipe(
-              Stream.filter(({ event }) =>
-                event.type === "turn-item.updated"
-                  ? changedUserRequestId(event) !== undefined
-                  : thread === "child" ||
-                    event.type !== "subagent.updated" ||
-                    event.payload.id === taskId,
-              ),
-            ),
-        ),
+      const events = Stream.mergeAll(
+        TASK_WAKE_EVENTS.flatMap(({ thread, eventType }) => {
+          const threadId = thread === "parent" ? scope.thread.threadId : childThreadId;
+          if (threadId === null) return [];
+          return threadManagement.streamStoredEventsFrom({
+            threadId,
+            afterSequence: cursors[thread],
+            eventType,
+            filter: (event) =>
+              event.type === "turn-item.updated"
+                ? changedUserRequestId(event) !== undefined
+                : thread === "child" ||
+                  event.type !== "subagent.updated" ||
+                  event.payload.id === taskId,
+          });
+        }),
         { concurrency: "unbounded" },
-      ).pipe(
-        Stream.mapError(streamError),
+      ).pipe(Stream.mapError(streamError));
+      // A linked task has no child here. Its completion lands on the parent, and its requests are
+      // known only to its follower.
+      const changes =
+        childThreadId === null
+          ? Stream.merge(events, remoteDelegation.requestChanges(taskId))
+          : events;
+      return yield* changes.pipe(
         Stream.mapEffect(() => readTask(scope, taskId, false, true)),
         Stream.filter(endsTaskWait),
         Stream.runHead,

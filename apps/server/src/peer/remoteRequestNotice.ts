@@ -31,8 +31,8 @@ export function parseRemoteNotice(messageId: string) {
         key: messageId.slice("message:".length),
         requestId: RuntimeRequestId.make(requestId),
         isQuestion: about === "remote-question",
-        /** A link card still asks after its task ended, so its notice stays. */
-        outlivesTask: about === "remote-link-card",
+        /** It still asks after its task ended, so the task's result says so in its place. */
+        isLinkCard: about === "remote-link-card",
         isFor: (taskId: NodeId) => encodeURIComponent(taskId) === task,
       };
 }
@@ -48,5 +48,5 @@ export function remoteRequestNotice(
         need: "has a question",
         text: `Delegated task ${taskId} is blocked on a question. Use t3_pending_request with ${target} for both actions. Read it with action read. If still pending, answer with action respond when the answer follows from the task or the user's instructions. Otherwise ask the user first.`,
       }
-    : requestNotice(taskId, request, target);
+    : requestNotice(taskId, request, target, "task");
 }

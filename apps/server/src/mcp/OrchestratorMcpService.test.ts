@@ -1707,6 +1707,8 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             : wake === "child question" || wake.endsWith("approval")
               ? "runtime-request.updated"
               : "subagent.updated";
+      // The child works on while its parent sits in a tool call, so their positions drift apart.
+      const positionOf = (threadId: ThreadId) => (threadId === childThreadId ? 400 : 20);
       const terminal = wake.endsWith("completion");
       let ready = false;
       const task = () =>
@@ -1877,13 +1879,16 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                   Effect.sync(() =>
                     threadId === parentThreadId ? parentProjection([task()]) : child(),
                   ),
-                getThreadEventSequence: () => Effect.succeed(0),
+                getThreadEventSequence: (threadId) => Effect.succeed(positionOf(threadId)),
                 delegatedTaskResultPending: () => Effect.succeed(false),
                 streamStoredEventsFrom: (input) =>
-                  input?.threadId === eventThreadId && input.eventType === eventType
+                  input?.threadId === eventThreadId &&
+                  input.eventType === eventType &&
+                  input.afterSequence === positionOf(eventThreadId)
                     ? Stream.fromEffect(Deferred.succeed(subscribed, undefined)).pipe(
                         Stream.drain,
                         Stream.concat(Stream.fromQueue(events)),
+                        Stream.filter(({ event }) => input.filter?.(event) ?? true),
                       )
                     : Stream.never,
                 dispatch: () =>

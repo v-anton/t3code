@@ -245,12 +245,7 @@ import {
   runtimeModeCeilingRefusal,
   threadsStartingWork,
 } from "./DispatchModeLimit.ts";
-import {
-  isSettledTask,
-  loadPendingUserRequests,
-  requestNoticeId,
-  taskAwaits,
-} from "./pendingUserRequests.ts";
+import { loadPendingUserRequests, requestNoticeId, taskAwaits } from "./pendingUserRequests.ts";
 import {
   applyToProjection,
   emptyProjection,
@@ -2991,12 +2986,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (task === undefined) return false;
     const childThreadId = task.childThreadId;
     // The linked task's follower withdraws its wake when the request closes there.
-    if (childThreadId === null) {
-      return (
-        task.remoteChild === undefined ||
-        (isSettledTask(task) && parseRemoteNotice(messageId)?.outlivesTask !== true)
-      );
-    }
+    if (childThreadId === null) return task.remoteChild === undefined || !taskAwaits(task);
     const requests = yield* loadPendingUserRequests(
       projectionStore.getThreadRecords,
       childThreadId,
@@ -12862,12 +12852,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               runId: command.remoteResultRunId,
             },
           })).subagents[0];
+    const queuedNoticeRuns = parentProjection.runs.filter(
+      (run) => parseRemoteNotice(run.userMessageId)?.isFor(task.id) === true,
+    );
+    // The link card outlives the task, and its withdrawn notice was the only word of it.
+    const result =
+      owner === undefined &&
+      command.stoppedThere === "ran-out" &&
+      (command.status === "completed" || command.status === "failed") &&
+      queuedNoticeRuns.some((run) => parseRemoteNotice(run.userMessageId)?.isLinkCard === true)
+        ? `${command.result}\n\n(A card in that task's thread still asks the user to link an environment. Only the user can answer it there.)`
+        : command.result;
     const now = yield* DateTime.now;
     const updatedTask: OrchestrationV2Subagent = {
       ...task,
       remoteChild,
       status: command.status,
-      result: command.result,
+      result,
       ...(command.remoteResultRunId === undefined
         ? {}
         : { remoteResultRunId: command.remoteResultRunId }),
@@ -12912,17 +12913,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         payload: {
           ...item,
           status: command.status,
-          result: command.result,
+          result,
           completedAt: now,
           updatedAt: now,
         } as OrchestrationV2TurnItem,
       });
     }
-    const queuedNoticeRuns = parentProjection.runs.filter((run) => {
-      if (run.status !== "queued" || run.userMessageId === null) return false;
-      const notice = parseRemoteNotice(run.userMessageId);
-      return notice?.isFor(task.id) === true && !notice.outlivesTask;
-    });
     if (queuedNoticeRuns.length > 0) {
       const noticeRecords = yield* projectionStore
         .getThreadRecords(command.parentThreadId, ["nodes", "attempts"], {

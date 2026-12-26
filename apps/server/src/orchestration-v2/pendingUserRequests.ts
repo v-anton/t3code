@@ -278,7 +278,7 @@ export const taskAwaits = (
   );
 };
 
-export const isSettledTask = (task: { readonly status: string }) =>
+const isSettledTask = (task: { readonly status: string }) =>
   ["completed", "failed", "cancelled", "interrupted"].includes(task.status);
 
 // Queued notices outlive an upgrade, so the prefix keeps the name it had when it told of questions only.
@@ -348,11 +348,15 @@ export function describeUserOnlyRequest(request: OrchestratorMcpUserOnlyRequest)
       };
 }
 
-/** The notice to a parent agent. `target` names the request the way t3_pending_request takes it. */
+/**
+ * The notice to a parent agent. `target` names the request the way t3_pending_request takes it.
+ * The apps show a child's approval in its parent's thread too, unless it is in another environment.
+ */
 export function requestNotice(
   taskId: NodeId,
   request: Pick<PendingQuestion, "type" | "live"> | OrchestratorMcpUserOnlyRequest,
   target: string,
+  shownIn: "parent" | "task" = "parent",
 ) {
   if (request.type === "question") {
     const situation = request.live
@@ -364,8 +368,7 @@ export function requestNotice(
     };
   }
   const { need, situation, limit } = describeUserOnlyRequest(request);
-  // The apps show a child's approval in its parent's thread too, but a card only in its own.
-  const where = request.type === "card" ? ", in that task's thread" : "";
+  const where = request.type === "card" || shownIn === "task" ? ", in that task's thread" : "";
   return {
     need,
     text: `Delegated task ${taskId} ${situation}. Only the user can answer it${where}. ${limit} Read what it asks for with t3_pending_request action read, ${target}. Then tell the user, or cancel the task and delegate it again if it should not wait. If it is no longer pending, it was answered or dismissed.`,
