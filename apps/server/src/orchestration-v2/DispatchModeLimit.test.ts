@@ -565,12 +565,14 @@ it.layer(layerWithProfiles)("CapabilityLimit", (it) => {
         ...waiting("users"),
         modelSelection: { instanceId, model: "gpt-5" },
       });
+      // Its last message is within the profile, so only the one before it refuses another.
+      yield* orchestrator.dispatch({ ...waiting("users-last"), modelSelection: onReviewer });
       const before = yield* queue;
       const [agents, users] = before;
       const { runs } = yield* orchestrator.getThreadRecords(threadId, ["runs"]);
       const active = runs.find(({ status }) => status !== "queued");
       if (agents === undefined || users === undefined || active === undefined) {
-        return assert.fail("the thread should have one active and two queued runs");
+        return assert.fail("the thread should have one active and three queued runs");
       }
       const common = (id: string) => ({ threadId, commandId: CommandId.make(`mixed:${id}`) });
       const moveLast = {
@@ -617,7 +619,7 @@ it.layer(layerWithProfiles)("CapabilityLimit", (it) => {
       yield* orchestrator.dispatch({ ...edit, ...common("edit") }).pipe(limited);
       assert.deepEqual(
         (yield* queue).map(({ text }) => text),
-        ["mixed-agents-again", "Edited"],
+        ["mixed-users-last", "mixed-agents-again", "Edited"],
       );
     }),
   );

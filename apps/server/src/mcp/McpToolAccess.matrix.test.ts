@@ -866,7 +866,10 @@ it.live("a dry run sees what a call's arguments would have refused", () =>
     const cancel = { taskId: `node:${taskThreadId}` };
     expect(yield* dryRun("task_cancel", cancel)).toMatchObject({ verdict: "allowed" });
     yield* waitsElsewhere(taskThreadId);
+    yield* seedRun(taskThreadId).pipe(Effect.provide(services));
     yield* refusedForQueue("task_cancel", cancel);
+    const { runs: taskRuns } = yield* threads.getThreadRecords(taskThreadId, ["runs"]);
+    expect(taskRuns.map(({ status }) => status).toSorted()).toEqual(["queued", "running"]);
     yield* limitCodex({ preset: "reviewer" });
 
     const itsOwnIdThere = { environmentId: "environment:box", threadId, message: "Look" };
