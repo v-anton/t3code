@@ -346,6 +346,15 @@ const OUTSIDE_CLIENT: Omit<McpInvocationContext.McpInvocationScope, "environment
   issuedAt: 0,
 };
 
+const LINKED_CLIENTS: Record<string, Pick<typeof OUTSIDE_CLIENT, "client">> = {
+  "Bearer linked": {
+    client: { sessionId: "link", label: "Box", access: "full-access", linked: true },
+  },
+  "Bearer limited link": {
+    client: { sessionId: "limited", label: "Box", access: "auto", linked: true },
+  },
+};
+
 const serveTools = Effect.fnUntraced(function* (
   overSettings: Partial<ServerSettings.ServerSettingsService["Service"]> = {},
   layerThreads: typeof layerUnreachableThreads = layerUnreachableThreads,
@@ -386,7 +395,12 @@ const serveTools = Effect.fnUntraced(function* (
               ...overSettings,
             }),
             Context.add(McpHttpServer.McpClientAuthenticator, {
-              authenticate: () => Effect.succeed({ ...OUTSIDE_CLIENT, environmentId }),
+              authenticate: ({ headers }) =>
+                Effect.succeed({
+                  ...OUTSIDE_CLIENT,
+                  ...LINKED_CLIENTS[headers.authorization ?? ""],
+                  environmentId,
+                }),
             }),
             Context.add(ManagedProjectFolders.ManagedProjectFolders, {
               ...Context.get(services, ManagedProjectFolders.ManagedProjectFolders),
@@ -1009,6 +1023,10 @@ it.live("a dry run sees what an administrator's policy or a client's sign-in wou
     );
     const inThread = yield* openSession(services, threadId);
     const outside = yield* openSession(services, threadId, { authorization: "Bearer outside" });
+    const linked = yield* openSession(services, threadId, { authorization: "Bearer linked" });
+    const limitedLink = yield* openSession(services, threadId, {
+      authorization: "Bearer limited link",
+    });
     const verdictOf = (session: typeof inThread, tool: string, args: Arguments) =>
       Effect.map(
         session.call("t3_tool_check", { tool, arguments: args }),
@@ -1037,6 +1055,20 @@ it.live("a dry run sees what an administrator's policy or a client's sign-in wou
 
     const create = { projectId, prompt: "Look", schedule: webhook };
     const existing = { scheduledTaskId: task.id };
+    const moved = {
+      source: { environmentId: "environment:box", threadId: "thread:there", handoffId: "handoff" },
+      projectId,
+      title: "Moved",
+      modelSelection: {
+        instanceId,
+        model: "gpt-5",
+        options: [{ id: "_t3/session-mode", value: "bypassPermissions" }],
+      },
+      messages: [{ role: "user", text: "Look", createdAt: "2026-01-01T00:00:00.000Z" }],
+    };
+    yield* Context.get(services, ServerSettings.ServerSettingsService).updateSettings({
+      workflowsEnabled: false,
+    });
     const docs = { name: "docs", server: { command: "docs" } };
     const script = {
       id: "run",
@@ -1055,12 +1087,20 @@ it.live("a dry run sees what an administrator's policy or a client's sign-in wou
         "A policy sets which servers start",
       ],
       [outside, "list_issues", { projectId }, "issues"],
+      [outside, "t3_workflow", { action: "list" }, "Workflows are off"],
+      [inThread, "device_list", {}, "Device support is off"],
+      [inThread, "device_open", {}, "Device support is off"],
+      [limitedLink, "t3_thread_import", moved, "agent's own mode"],
+      [linked, "t3_thread_import", { ...moved, runtimeMode: "auto" }, "agent's own mode"],
     ] as const) {
       expect(yield* verdictOf(session, tool, args), encodeJson([tool, args])).toMatchObject({
         verdict: "denied",
       });
       expect(textOf(yield* session.call(tool, args)), encodeJson([tool, args])).toContain(refusal);
     }
+    expect(yield* verdictOf(linked, "t3_thread_import", moved)).toMatchObject({
+      verdict: "allowed",
+    });
     for (const [tool, args, verdict] of [
       ["schedule_task", { ...create, enabled: false }, "allowed"],
       ["schedule_task", { ...existing, title: "Look again" }, "allowed"],

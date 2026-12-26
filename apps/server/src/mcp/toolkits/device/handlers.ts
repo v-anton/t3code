@@ -113,6 +113,16 @@ const requireDeviceAccess = McpInvocationContext.requireThreadMcpCapability("dev
   ),
 );
 
+const assertDevicesOn = ({ hostStatus }: Pick<DeviceServiceState, "hostStatus">) =>
+  hostStatus === "disabled"
+    ? Effect.fail(
+        new DeviceToolUnavailableError({
+          reason:
+            "Device support is off. Ask the user to enable it in the Device panel before installing or starting device tools.",
+        }),
+      )
+    : Effect.void;
+
 const slicePrefix = (text: string, max: number) =>
   text.slice(0, splitsSurrogatePair(text, max) ? max - 1 : max);
 
@@ -295,12 +305,7 @@ const handlers = {
       const scope = yield* requireDeviceAccess;
       const devices = yield* DeviceService.DeviceService;
       const state = yield* devices.list;
-      if (state.hostStatus === "disabled") {
-        return yield* new DeviceToolUnavailableError({
-          reason:
-            "Device support is off. Ask the user to enable it in the Device panel before installing or starting device tools.",
-        });
-      }
+      yield* assertDevicesOn(state);
       const hostId = yield* resolveHostId(state.hosts, input?.hostId);
       const open = state.sessions
         .filter(
@@ -331,12 +336,7 @@ const handlers = {
         (device) => device.id === input.deviceId && device.hostId === input.hostId,
       );
       const state = listed ? known : yield* devices.list;
-      if (state.hostStatus === "disabled") {
-        return yield* new DeviceToolUnavailableError({
-          reason:
-            "Device support is off. Ask the user to enable it in the Device panel before installing or starting device tools.",
-        });
-      }
+      yield* assertDevicesOn(state);
       const hostId = yield* resolveHostId(state.hosts, input.hostId);
       const target = yield* pickDevice(state, { ...input, hostId });
       // Resolve consent and agent connectivity before booting or registering a session.
@@ -502,11 +502,18 @@ function pngDimensions(png: Uint8Array): { width: number; height: number } {
 
 const { device_screenshot, ...standardHandlers } = handlers;
 
-export const layerStandard = McpToolAccess.toLayer(
-  "devices",
-  DeviceStandardToolkit,
-  standardHandlers,
-);
+const devicesOn = () =>
+  DeviceService.DeviceService.pipe(
+    Effect.flatMap((devices) => devices.state),
+    Effect.tap(assertDevicesOn),
+    Effect.as({}),
+  );
+
+export const layerStandard = McpToolAccess.toLayer("devices", DeviceStandardToolkit, {
+  ...standardHandlers,
+  device_list: McpToolAccess.withFacts(handlers.device_list, devicesOn),
+  device_open: McpToolAccess.withFacts(handlers.device_open, devicesOn),
+});
 
 export const layerScreenshot = McpToolAccess.toLayer("devices", DeviceScreenshotToolkit, {
   device_screenshot,

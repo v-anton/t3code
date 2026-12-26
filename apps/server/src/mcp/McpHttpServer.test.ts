@@ -1836,6 +1836,7 @@ it.effect(
           "reviewer",
           encodeURIComponent(`[{"preset":"root"}]`),
           encodeURIComponent(`[{"presets":"reviewer"}]`),
+          encodeURIComponent(`[{"toString":"reviewer"}]`),
           "%E0%A4%A",
         ]) {
           expect(yield* start(undefined, {}, { "t3-capability-profile": profile })).toBe(400);

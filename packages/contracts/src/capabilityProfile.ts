@@ -48,7 +48,9 @@ export const CapabilityProfile = Schema.flip(ProfileFields)
   .check(
     // Flipped, so it sees the keys decoding drops: a misspelt one would leave a limit out unnoticed.
     Schema.makeFilter((encoded) => {
-      const unknown = Object.keys(encoded).filter((key) => !(key in ProfileFields.fields));
+      const unknown = Object.keys(encoded).filter(
+        (key) => !Object.hasOwn(ProfileFields.fields, key),
+      );
       return unknown.length === 0
         ? undefined
         : `A T3 tool profile has no ${unknown.join(", ")}, only ${Object.keys(ProfileFields.fields).join(", ")}.`;
