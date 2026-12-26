@@ -5,6 +5,8 @@ export interface TurnDiffFileSummary {
   readonly previousPath?: string;
   readonly additions: number;
   readonly deletions: number;
+  /** Its patch only says that it differs, and its line counts are 0. */
+  readonly binary?: true;
 }
 
 export function parseTurnDiffFilesFromNumstat(numstat: string): ReadonlyArray<TurnDiffFileSummary> {
@@ -31,6 +33,7 @@ export function parseTurnDiffFilesFromNumstat(numstat: string): ReadonlyArray<Tu
       ...(previousPath === undefined ? {} : { previousPath }),
       additions: binary ? 0 : Number(counts[1]),
       deletions: binary ? 0 : Number(counts[2]),
+      ...(binary ? { binary } : {}),
     });
   }
 

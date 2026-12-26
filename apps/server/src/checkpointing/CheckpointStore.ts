@@ -133,6 +133,8 @@ export class CheckpointStore extends Context.Service<
       input: ListAuthoredPathsInput,
     ) => Effect.Effect<ReadonlySet<string> | null, CheckpointStoreError>;
 
+    readonly checkConflicts: VcsCheckpointOps["checkConflicts"];
+
     readonly deleteCheckpointRefs: (
       input: DeleteCheckpointRefsInput,
     ) => Effect.Effect<void, CheckpointStoreError>;
@@ -275,6 +277,18 @@ export const make = Effect.gen(function* () {
     return yield* checkpoints.listAuthoredPaths(input);
   });
 
+  const checkConflicts: CheckpointStore["Service"]["checkConflicts"] = Effect.fn(
+    "CheckpointStore.checkConflicts",
+  )(
+    function* (input) {
+      const checkpoints = yield* resolveCheckpoints(input.cwd);
+      return yield* checkpoints.checkConflicts(input);
+    },
+    Effect.catch((cause) =>
+      Effect.succeed({ _tag: "Unavailable", reason: "other", cause } as const),
+    ),
+  );
+
   const deleteCheckpointRefs: CheckpointStore["Service"]["deleteCheckpointRefs"] = Effect.fn(
     "deleteCheckpointRefs",
   )(function* (input) {
@@ -298,6 +312,7 @@ export const make = Effect.gen(function* () {
     saveIndex,
     diffCheckpoints,
     listAuthoredPaths,
+    checkConflicts,
     deleteCheckpointRefs,
   });
 });
