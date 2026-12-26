@@ -3411,6 +3411,11 @@ describe("AntigravityAdapter T3 instructions", () => {
       );
       assert.deepEqual(input.processEnvironment, {
         T3CODE_THREAD_ID: "thread-antigravity-t3-tools",
+        T3_ACP_MCP_ENDPOINT: undefined,
+        T3_ACP_MCP_AUTHORIZATION: undefined,
+        T3_ACP_MCP_NODE: undefined,
+        T3_ACP_MCP_ENTRYPOINT: undefined,
+        T3_ACP_MCP_CALL: undefined,
       });
       assert.isUndefined(input.sessionSystemPromptAppend);
       assert.isUndefined(input.eagerMcpServers);

@@ -1223,21 +1223,19 @@ function acpMcpProcessEnvironment(
   self: SelfInvocation,
   callLauncher: string | undefined,
 ): NodeJS.ProcessEnv {
+  const { t3 } = session;
   return {
     // The thread id every process the agent starts inherits, so a tool run
     // from its shell can find its T3 thread. Claude and Codex sessions set
     // the same variable (PortScanner.AGENT_THREAD_ENV; a string literal here
     // because this package cannot reach apps/server).
     T3CODE_THREAD_ID: session.threadId,
-    ...(session.t3 === undefined
-      ? {}
-      : {
-          T3_ACP_MCP_ENDPOINT: session.t3.endpoint,
-          T3_ACP_MCP_AUTHORIZATION: session.t3.authorizationHeader,
-          T3_ACP_MCP_NODE: self.command,
-          ...(self.entrypoint === undefined ? {} : { T3_ACP_MCP_ENTRYPOINT: self.entrypoint }),
-          ...(callLauncher === undefined ? {} : { T3_ACP_MCP_CALL: callLauncher }),
-        }),
+    // `undefined` clears what this server inherited from an agent of another T3 Code.
+    T3_ACP_MCP_ENDPOINT: t3?.endpoint,
+    T3_ACP_MCP_AUTHORIZATION: t3?.authorizationHeader,
+    T3_ACP_MCP_NODE: t3 && self.command,
+    T3_ACP_MCP_ENTRYPOINT: t3 && self.entrypoint,
+    T3_ACP_MCP_CALL: t3 && callLauncher,
   };
 }
 

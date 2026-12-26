@@ -435,7 +435,10 @@ export const layer: Layer.Layer<
             });
           }
           const agent = yield* mcpSessions.read(input.threadId);
-          const t3ToolsOff = agent !== undefined && agent.t3 === undefined;
+          const t3ToolsOff =
+            agent !== undefined &&
+            (agent.t3 === undefined ||
+              (yield* sessions.t3ToolsAreOff(input.threadId, loaded.session.value.instanceId)));
           const message = withMessageReferences(
             storedMessage,
             loaded.session.value,

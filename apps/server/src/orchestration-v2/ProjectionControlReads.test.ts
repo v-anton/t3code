@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import {
+  EnvironmentId,
   EventId,
   MessageId,
   NodeId,
@@ -232,6 +233,102 @@ function makeControlSession(
   };
 }
 
+const layerControlSessions = (
+  session: ProviderAdapter.ProviderAdapterSessionRuntime,
+  t3ToolsAreOff = false,
+) =>
+  Layer.succeed(
+    ProviderSessionManager.ProviderSessionManagerV2,
+    ProviderSessionManager.ProviderSessionManagerV2.of({
+      shutdown: Effect.void,
+      checkCompatible: () => Effect.void,
+      open: () => Effect.die("Unexpected open in ProjectionControlReads"),
+      get: () => Effect.succeedSome(session),
+      isLive: () => Effect.succeed(true),
+      t3ToolsAreOff: () => Effect.succeed(t3ToolsAreOff),
+      close: () => Effect.void,
+      closeInstance: () => Effect.void,
+      release: () => Effect.void,
+      detach: () => Effect.void,
+      otherWorkingThreads: () => Effect.succeed([]),
+      releaseUnlessBusy: () => Effect.succeed(true),
+      forgetLoadedProviderThread: () => Effect.void,
+      holdForTurnStart: (_input, effect) => effect,
+      subscribePromptSuggestion: () => Stream.empty,
+    }),
+  );
+
+it.effect("a steer sends a message whole once T3 tools are off, though the session has them", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const text = "The parser drops the last row of every file. ".repeat(20);
+    yield* Effect.forEach(
+      fixtureEvents(now),
+      (event) =>
+        store.apply(
+          event.type === "message.updated"
+            ? {
+                ...event,
+                payload: {
+                  ...event.payload,
+                  text,
+                  createdBy: "agent",
+                  creationSource: "mcp",
+                  senderThreadId: ThreadId.make("thread:control-sender"),
+                },
+              }
+            : event,
+        ),
+      { discard: true },
+    );
+    const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+    yield* mcpSessions.set({
+      t3: {
+        environmentId: EnvironmentId.make("environment:control-reads"),
+        providerSessionId: "mcp-session:control-reads",
+        endpoint: "http://127.0.0.1/mcp",
+        authorizationHeader: "Bearer before-off",
+      },
+      threadId,
+      providerInstanceId,
+      browserToolsAvailable: false,
+    });
+    for (const off of [false, true]) {
+      const calls: string[] = [];
+      const session = { ...makeControlSession(now, calls), prefersMessageReferences: true };
+      yield* Effect.gen(function* () {
+        const control = yield* ProviderTurnControlService.ProviderTurnControlServiceV2;
+        yield* control.steer({
+          threadId,
+          providerThreadId,
+          providerTurnId,
+          providerSessionId,
+          messageId,
+        });
+      }).pipe(
+        Effect.provide(
+          ProviderTurnControlService.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.succeed(ProjectionStore.ProjectionStoreV2, store),
+                Layer.succeed(EventSink.EventSinkV2, eventSink),
+                Layer.succeed(McpProviderSessions.McpProviderSessions, mcpSessions),
+                McpAppModelContext.layerEmpty,
+                layerControlSessions(session, off),
+              ),
+            ),
+          ),
+        ),
+      );
+      assert.lengthOf(calls, 1);
+      assert.equal(calls[0]!.includes("t3_thread_read"), !off);
+      assert.equal(calls[0]!.includes(text.trim()), off);
+    }
+  }).pipe(Effect.provide(Layer.fresh(Layer.merge(layerPersistence, McpProviderSessions.layer)))),
+);
+
 it.effect("finds the active root turn without an attempt reverse link", () =>
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -352,25 +449,7 @@ it.effect("controls and replies read only their exact durable targets", () =>
 
     const calls: string[] = [];
     const controlSession = makeControlSession(now, calls);
-    const layerSessions = Layer.succeed(
-      ProviderSessionManager.ProviderSessionManagerV2,
-      ProviderSessionManager.ProviderSessionManagerV2.of({
-        shutdown: Effect.void,
-        checkCompatible: () => Effect.void,
-        open: () => Effect.die("Unexpected open in ProjectionControlReads"),
-        get: () => Effect.succeedSome(controlSession),
-        isLive: () => Effect.succeed(true),
-        close: () => Effect.void,
-        closeInstance: () => Effect.void,
-        release: () => Effect.void,
-        detach: () => Effect.void,
-        otherWorkingThreads: () => Effect.succeed([]),
-        releaseUnlessBusy: () => Effect.succeed(true),
-        forgetLoadedProviderThread: () => Effect.void,
-        holdForTurnStart: (_input, effect) => effect,
-        subscribePromptSuggestion: () => Stream.empty,
-      }),
-    );
+    const layerSessions = layerControlSessions(controlSession);
     // Each pull is announced, so a second pull proves Stop evaluated the first event and kept waiting.
     const pulls = yield* Queue.unbounded<void>();
     const layerEvents = Layer.succeed(
