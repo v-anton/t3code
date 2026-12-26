@@ -4296,7 +4296,9 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         { concurrency: 2 },
       );
       // An index holds no file and folder of one name: adding either drops the other.
-      const replaced = overlapsAsFolder(commits.keys());
+      const replaced = overlapsAsFolder(
+        [...commits].flatMap(([name, entry]) => (entry.startsWith("000000 ") ? [] : [name])),
+      );
       yield* writeComposedCheckpoint({
         operation,
         cwd: input.cwd,
