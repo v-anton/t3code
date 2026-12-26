@@ -9,6 +9,7 @@ import {
   PI_T3_MCP_EXTENSION_SOURCE,
   T3_MCP_BEARER_ENV,
   T3_MCP_BROWSER_TOOLS_ENV,
+  T3_MCP_OFF_ENV,
   T3_MCP_URL_ENV,
   T3_PI_RUNTIME_MODE_ENV,
   T3_PI_MCP_EXTENSION_PATH_ENV,
@@ -269,7 +270,7 @@ export function buildPiRpcLaunch(input: {
   readonly env: NodeJS.ProcessEnv;
 } {
   const hasT3Extension = input.disableExtensions !== true && input.extensionPath !== undefined;
-  const hasT3Mcp = hasT3Extension && input.mcpSession !== undefined;
+  const t3 = input.mcpSession?.t3;
   const extensionSafeArgs =
     input.disableExtensions === true
       ? withoutExplicitExtensions(input.launchArgs)
@@ -302,6 +303,7 @@ export function buildPiRpcLaunch(input: {
   delete environment[T3_MCP_URL_ENV];
   delete environment[T3_MCP_BEARER_ENV];
   delete environment[T3_MCP_BROWSER_TOOLS_ENV];
+  delete environment[T3_MCP_OFF_ENV];
   delete environment[T3_PI_MCP_EXTENSION_PATH_ENV];
 
   return {
@@ -317,15 +319,16 @@ export function buildPiRpcLaunch(input: {
               input.runtimeMode === "auto" ? "approval-required" : input.runtimeMode,
           }
         : {}),
-      ...(hasT3Mcp && input.mcpSession !== undefined
+      ...(hasT3Extension && t3 !== undefined
         ? {
-            [T3_MCP_URL_ENV]: input.mcpSession.endpoint,
+            [T3_MCP_URL_ENV]: t3.endpoint,
             [T3_MCP_BROWSER_TOOLS_ENV]:
-              input.mcpSession.capabilities?.has("preview") === true ? "1" : "0",
-            [T3_MCP_BEARER_ENV]: bearerTokenFromAuthorizationHeader(
-              input.mcpSession.authorizationHeader,
-            ),
+              input.mcpSession?.capabilities?.has("preview") === true ? "1" : "0",
+            [T3_MCP_BEARER_ENV]: bearerTokenFromAuthorizationHeader(t3.authorizationHeader),
           }
+        : {}),
+      ...(hasT3Extension && input.mcpSession !== undefined && t3 === undefined
+        ? { [T3_MCP_OFF_ENV]: "1" }
         : {}),
     },
   };

@@ -180,7 +180,7 @@ function exposesSecret(
         );
       return flag ? [flag[1] ?? args[i + 1]] : credentialUrl.test(value) ? [value] : [];
     }),
-    session.authorizationHeader.replace(/^Bearer /, ""),
+    session.t3?.authorizationHeader.replace(/^Bearer /, ""),
     env.CLAUDE_CODE_SESSION_ID,
     ...(session.tools?.servers.flatMap((s) =>
       s.transport.type === "http"

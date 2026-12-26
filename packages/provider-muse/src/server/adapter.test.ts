@@ -121,12 +121,14 @@ describe("MuseAdapter", () => {
     Effect.gen(function* () {
       const sessions = yield* McpProviderSessions.McpProviderSessions;
       const baseConfig = {
-        environmentId: EnvironmentId.make("test-environment"),
+        t3: {
+          environmentId: EnvironmentId.make("test-environment"),
+          providerSessionId: "test-session",
+          endpoint: "http://127.0.0.1:43210/mcp",
+          authorizationHeader: "Bearer thread-scoped-test-token",
+        },
         threadId: THREAD_ID,
-        providerSessionId: "test-session",
         providerInstanceId: INSTANCE_ID,
-        endpoint: "http://127.0.0.1:43210/mcp",
-        authorizationHeader: "Bearer thread-scoped-test-token",
         browserToolsAvailable: true,
       };
       for (const nativeId of [undefined, "saved-native-session"]) {

@@ -151,7 +151,9 @@ export const prepareClaudeStdio = Effect.fn("ClaudeAdapter.prepareStdio")(
   }) {
     const { session, options, routes, directory, unit } = input;
     const { cwd, env, settings = {}, mcpServers } = options;
+    const { t3 } = session;
     if (
+      !t3 ||
       !cwd ||
       !env ||
       !mcpServers ||
@@ -260,8 +262,8 @@ export const prepareClaudeStdio = Effect.fn("ClaudeAdapter.prepareStdio")(
       servers[name] = {
         type: "http",
         timeout: toolMs,
-        url: session.endpoint + "/up/" + id,
-        headers: { Authorization: session.authorizationHeader },
+        url: t3.endpoint + "/up/" + id,
+        headers: { Authorization: t3.authorizationHeader },
       };
     }
     for (const [id, route] of owned) routes.set(id, route);

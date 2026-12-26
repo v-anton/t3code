@@ -663,12 +663,14 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         const endpoint = "http://127.0.0.1:43126/mcp";
         const threadId = ThreadId.make("thread-antigravity-process-environment");
         yield* (yield* McpProviderSessions.McpProviderSessions).set({
-          environmentId: EnvironmentId.make("environment-antigravity-process-environment"),
+          t3: {
+            environmentId: EnvironmentId.make("environment-antigravity-process-environment"),
+            providerSessionId: "mcp-session-antigravity-process-environment",
+            endpoint,
+            authorizationHeader: "Bearer antigravity-thread-token",
+          },
           threadId,
-          providerSessionId: "mcp-session-antigravity-process-environment",
           providerInstanceId: h.instance.instanceId,
-          endpoint,
-          authorizationHeader: "Bearer antigravity-thread-token",
           browserToolsAvailable: false,
         });
         // Running from source, the fallback entrypoint is this process's script.

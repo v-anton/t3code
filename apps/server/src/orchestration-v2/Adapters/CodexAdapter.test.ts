@@ -1159,12 +1159,14 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       let toolName = "delegate_task";
       const open = Effect.fnUntraced(function* (scenario: string) {
         yield* sessions.set({
-          environmentId: EnvironmentId.make("test"),
+          t3: {
+            environmentId: EnvironmentId.make("test"),
+            providerSessionId: `provider-session-${scenario}`,
+            endpoint: "http://127.0.0.1:43123/mcp",
+            authorizationHeader: "Bearer test",
+          },
           threadId: ThreadId.make(`thread-${scenario}`),
-          providerSessionId: `provider-session-${scenario}`,
           providerInstanceId: CODEX_DEFAULT_INSTANCE_ID,
-          endpoint: "http://127.0.0.1:43123/mcp",
-          authorizationHeader: "Bearer test",
           browserToolsAvailable: true,
         });
         return yield* openCodexHarness({
@@ -1865,12 +1867,14 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       const scenario = "launch-mcp-servers";
       let relayed: ReadonlyArray<string> | undefined;
       yield* (yield* McpProviderSessions.McpProviderSessions).set({
-        environmentId: EnvironmentId.make("environment-codex-mcp"),
+        t3: {
+          environmentId: EnvironmentId.make("environment-codex-mcp"),
+          providerSessionId: `provider-session-${scenario}`,
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer secret-codex-token",
+        },
         threadId: ThreadId.make(`thread-${scenario}`),
-        providerSessionId: `provider-session-${scenario}`,
         providerInstanceId: ProviderInstanceId.make("codex"),
-        endpoint: "http://127.0.0.1:43123/mcp",
-        authorizationHeader: "Bearer secret-codex-token",
         browserToolsAvailable: true,
         relayCommands: (session) =>
           Effect.sync(() => {
@@ -2688,12 +2692,14 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
           },
         });
         yield* (yield* McpProviderSessions.McpProviderSessions).set({
-          environmentId: EnvironmentId.make("test"),
+          t3: {
+            environmentId: EnvironmentId.make("test"),
+            providerSessionId: "context-session",
+            endpoint: "http://127.0.0.1:43123/mcp",
+            authorizationHeader: "Bearer test",
+          },
           threadId: thread.threadId,
-          providerSessionId: "context-session",
           providerInstanceId: ProviderInstanceId.make("codex"),
-          endpoint: "http://127.0.0.1:43123/mcp",
-          authorizationHeader: "Bearer test",
           browserToolsAvailable: true,
         });
         const { terminal } = yield* thread.turn("work", { modelSelection });
@@ -7580,12 +7586,14 @@ describe("CodexAdapter native goals", () => {
           },
         });
         yield* (yield* McpProviderSessions.McpProviderSessions).set({
-          environmentId: EnvironmentId.make("test"),
+          t3: {
+            environmentId: EnvironmentId.make("test"),
+            providerSessionId: "wake-session",
+            endpoint: "http://127.0.0.1:43123/mcp",
+            authorizationHeader: "Bearer test",
+          },
           threadId: thread.threadId,
-          providerSessionId: "wake-session",
           providerInstanceId: ProviderInstanceId.make("codex"),
-          endpoint: "http://127.0.0.1:43123/mcp",
-          authorizationHeader: "Bearer test",
           browserToolsAvailable: true,
           hasPendingWake: Deferred.succeed(lookupStarted, undefined).pipe(
             Effect.andThen(Deferred.await(lookupAnswered)),

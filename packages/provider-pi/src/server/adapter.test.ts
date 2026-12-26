@@ -745,12 +745,14 @@ describe("PiAdapter", () => {
     "injects the T3 MCP extension and bearer when a session exists",
     Effect.gen(function* () {
       yield* (yield* McpProviderSessions.McpProviderSessions).set({
-        environmentId: EnvironmentId.make("environment-pi-mcp"),
+        t3: {
+          environmentId: EnvironmentId.make("environment-pi-mcp"),
+          providerSessionId: "mcp-session-pi",
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer secret-pi-token",
+        },
         threadId: THREAD_ID,
-        providerSessionId: "mcp-session-pi",
         providerInstanceId: PI_INSTANCE_ID,
-        endpoint: "http://127.0.0.1:43123/mcp",
-        authorizationHeader: "Bearer secret-pi-token",
         browserToolsAvailable: true,
       });
       const { fake } = yield* openPiSession();

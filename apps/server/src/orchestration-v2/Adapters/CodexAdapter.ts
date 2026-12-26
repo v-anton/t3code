@@ -1965,22 +1965,23 @@ function codexThreadRuntimeParams(input: {
   readonly config: Readonly<Record<string, Schema.Json>>;
 } {
   const { mcpSession, threadId } = input;
+  const t3 = mcpSession?.t3;
   const t3Server =
-    mcpSession === undefined
+    t3 === undefined
       ? undefined
       : {
-          url: mcpSession.endpoint,
+          url: t3.endpoint,
           tool_timeout_sec: CODEX_T3_MCP_TOOL_TIMEOUT_SEC,
-          http_headers: { Authorization: mcpSession.authorizationHeader },
+          http_headers: { Authorization: t3.authorizationHeader },
         };
   const tools = mcpSession?.tools ?? McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS;
-  const mcpServerConfig: Record<string, Schema.Json> =
-    t3Server === undefined
+  const mcpServerConfig: Record<string, Schema.Json> = {
+    // Override only T3's servers so launch-argument MCP servers survive;
+    // the user's servers go in the same way, one key each.
+    ...codexUserMcpServers(tools.servers, threadId, input.mcpServerNames),
+    ...(t3Server === undefined
       ? {}
       : {
-          // Override only T3's servers so launch-argument MCP servers survive;
-          // the user's servers go in the same way, one key each.
-          ...codexUserMcpServers(tools.servers, threadId, input.mcpServerNames),
           [`mcp_servers.${CODEX_T3_MCP_SERVER}`]: {
             ...t3Server,
             disabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
@@ -1996,7 +1997,8 @@ function codexThreadRuntimeParams(input: {
             enabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
             omit_tools_from: ["code_mode", "deferred"],
           },
-        };
+        }),
+  };
   return {
     ...(input.runtimePolicy?.cwd == null ? {} : { cwd: input.runtimePolicy.cwd }),
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
@@ -9541,7 +9543,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               codexInput,
               runtimePolicy: turnInput.runtimePolicy,
               modelSelection: turnInput.modelSelection,
-              hasT3Mcp: mcpSession !== undefined,
+              hasT3Mcp: mcpSession?.t3 !== undefined,
               agentFeedback: turnInput.agentFeedback ?? "off",
               browserToolsAvailable: mcpSession?.browserToolsAvailable ?? true,
               deviceToolsAvailable: mcpSession?.capabilities?.has("device") ?? false,
@@ -10235,7 +10237,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                           response.thread.id,
                           mcpServerNames,
                           backgroundCompaction,
-                          mcpSession !== undefined,
+                          mcpSession?.t3 !== undefined,
                         );
                       }),
                     ),
@@ -11789,7 +11791,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 response.thread.id,
                 mcpServerNames,
                 forkBackgroundCompaction,
-                mcpSession !== undefined,
+                mcpSession?.t3 !== undefined,
               );
               let forkedThread = response.thread;
               if (boundary.rollbackTurnCount > 0) {

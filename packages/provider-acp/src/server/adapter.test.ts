@@ -11,12 +11,14 @@ describe("acpMcpContext", () => {
     const endpoint = "http://127.0.0.1:3773/mcp";
     const context = acpMcpContext(
       {
-        environmentId: EnvironmentId.make("environment"),
+        t3: {
+          environmentId: EnvironmentId.make("environment"),
+          providerSessionId: "session",
+          endpoint,
+          authorizationHeader: "Bearer session",
+        },
         threadId: ThreadId.make("thread"),
-        providerSessionId: "session",
         providerInstanceId: ProviderInstanceId.make("fx"),
-        endpoint,
-        authorizationHeader: "Bearer session",
         browserToolsAvailable: false,
         tools: {
           servers: [

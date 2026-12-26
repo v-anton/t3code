@@ -309,12 +309,14 @@ describe("HtmlRender", () => {
       const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
       const threadId = ThreadId.make("thread-html-render");
       const session = {
-        environmentId: EnvironmentId.make("html-render-environment"),
+        t3: {
+          environmentId: EnvironmentId.make("html-render-environment"),
+          providerSessionId: "first-credential",
+          endpoint: "http://localhost:8311/mcp",
+          authorizationHeader: "Bearer first-token",
+        },
         threadId,
-        providerSessionId: "first-credential",
         providerInstanceId: ProviderInstanceId.make("claude"),
-        endpoint: "http://localhost:8311/mcp",
-        authorizationHeader: "Bearer first-token",
         browserToolsAvailable: false,
       };
       yield* mcpSessions.set(session);
@@ -367,9 +369,12 @@ describe("HtmlRender", () => {
       yield* htmlRender.publish({ localImages: true, threadId, ...page });
       yield* mcpSessions.set({
         ...session,
-        providerSessionId: "replacement-credential",
+        t3: {
+          ...session.t3!,
+          providerSessionId: "replacement-credential",
+          authorizationHeader: "Bearer replacement-token",
+        },
         providerInstanceId: ProviderInstanceId.make("antigravity"),
-        authorizationHeader: "Bearer replacement-token",
       });
       const replacement = yield* htmlRender.publish({ localImages: true, threadId, ...page });
       expect(yield* mcpSessions.takeHtmlRender(threadId, page)).toEqual(replacement);

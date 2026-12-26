@@ -10,6 +10,7 @@ import {
   ThreadId,
   type ProviderSessionId,
 } from "@t3tools/contracts/baseSchemas";
+import type { CapabilityProfile } from "@t3tools/contracts/capabilityProfile";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   type OrchestrationV2AppThread,
@@ -1751,7 +1752,7 @@ it.effect("ProviderSessionManagerV2 cleans up an open interrupted mid-handshake"
         .pipe(Effect.forkScoped);
       yield* Deferred.await(handshakeStarted);
       const issued = (yield* Ref.get(mcpConfigs)).at(-1);
-      const token = issued?.authorizationHeader.replace(/^Bearer\s+/, "");
+      const token = issued?.t3?.authorizationHeader.replace(/^Bearer\s+/, "");
       assert.isDefined(token);
       assert.isDefined(yield* registry.resolve(token!));
 
@@ -1765,7 +1766,7 @@ it.effect("ProviderSessionManagerV2 cleans up an open interrupted mid-handshake"
       yield* Ref.set(holdHandshake, false);
       yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
       const replacement = (yield* Ref.get(mcpConfigs)).at(-1);
-      const replacementToken = replacement?.authorizationHeader.replace(/^Bearer\s+/, "");
+      const replacementToken = replacement?.t3?.authorizationHeader.replace(/^Bearer\s+/, "");
       assert.isDefined(replacementToken);
       assert.notEqual(replacementToken, token);
       const projection = yield* projectionStore.getThreadProjection(threadId);
@@ -2548,8 +2549,8 @@ it.effect(
         assert.isDefined(captured);
         assert.equal(captured?.threadId, threadId);
         assert.equal(captured?.providerInstanceId, modelSelection.instanceId);
-        assert.equal(captured?.endpoint, "http://127.0.0.1:43123/mcp");
-        const token = captured?.authorizationHeader.replace(/^Bearer\s+/, "");
+        assert.equal(captured?.t3?.endpoint, "http://127.0.0.1:43123/mcp");
+        const token = captured?.t3?.authorizationHeader.replace(/^Bearer\s+/, "");
         assert.isDefined(token);
         const resolved = yield* registry.resolve(token!);
         assert.equal(resolved?.thread.threadId, threadId);
@@ -2657,7 +2658,7 @@ it.effect(
         const captured = (yield* Ref.get(mcpConfigs))[0];
         assert.isDefined(captured);
         assert.equal(captured?.browserToolsAvailable, false);
-        const token = captured?.authorizationHeader.replace(/^Bearer\s+/, "");
+        const token = captured?.t3?.authorizationHeader.replace(/^Bearer\s+/, "");
         const resolved = yield* registry.resolve(token!);
         assert.deepEqual(
           resolved?.capabilities,
@@ -2693,6 +2694,134 @@ it.effect("ProviderSessionManagerV2 honors a project browser-access opt-out", ()
   }),
 );
 
+it.effect.each([
+  { source: "thread", process: "shared" },
+  { source: "thread", process: "exclusive" },
+  { source: "provider", process: "exclusive" },
+  { source: "organization", process: "shared" },
+] as const)(
+  "ProviderSessionManagerV2 gives an agent in its $process process no T3 server or credential once the $source turns T3 tools off",
+  ({ source, process }) =>
+    Effect.gen(function* () {
+      const off = { preset: "off" } as const;
+      const state = yield* Ref.make(emptyState);
+      const mcpConfigs = yield* Ref.make<
+        ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
+      >([]);
+      const instance = (capabilityProfile?: CapabilityProfile) => ({
+        providerInstances: {
+          [modelSelection.instanceId]: {
+            driver: CODEX_DRIVER,
+            ...(capabilityProfile ? { capabilityProfile } : {}),
+          },
+        },
+      });
+      const layerSettings = ServerSettings.layerTest(
+        {
+          ...instance(),
+          mcpServers: {
+            docs: {
+              enabled: true,
+              transport: { type: "stdio", command: "docs-mcp", args: [], env: [] },
+            },
+          },
+          disabledAgentMcpServers: ["noisy"],
+        },
+        source === "organization"
+          ? {
+              organization: "Example Corp",
+              lockedSettings: [],
+              limits: { capabilityProfile: off },
+            }
+          : undefined,
+      );
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const registry = yield* McpSessionRegistry.McpSessionRegistry;
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        const settings = yield* ServerSettings.ServerSettingsService;
+        const threadId = ThreadId.make("thread-provider-session-manager-t3-off");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        const created = yield* makeThreadCreatedEvent({
+          idAllocator,
+          threadId,
+          now: yield* DateTime.now,
+        });
+        yield* eventSink.write({ events: [created] });
+        const setOff = Effect.fn(function* (isOff: boolean) {
+          if (source === "provider")
+            yield* settings.updateSettings(instance(isOff ? off : undefined));
+          if (source === "thread") {
+            yield* eventSink.write({
+              events: [
+                {
+                  ...created,
+                  id: yield* idAllocator.allocate.event({ threadId }),
+                  type: "thread.metadata-updated",
+                  payload: { ...created.payload, capabilityProfiles: isOff ? [off] : [] },
+                },
+              ],
+            });
+          }
+        });
+        // A shared process reads the thread's config when it loads the thread, not when it starts.
+        const openWith = manager
+          .open({ threadId, providerSessionId, modelSelection, runtimePolicy })
+          .pipe(
+            Effect.andThen(
+              process === "shared"
+                ? mcpSessions.read(threadId)
+                : Effect.map(Ref.get(mcpConfigs), (configs) => configs.at(-1)),
+            ),
+            Effect.map((config) => config!),
+          );
+        const isAdmitted = (config: McpProviderSession.McpProviderSessionConfig) =>
+          registry
+            .resolve(config.t3!.authorizationHeader.replace(/^Bearer\s+/, ""))
+            .pipe(Effect.map((resolved) => resolved !== undefined));
+        const userServers = (config: McpProviderSession.McpProviderSessionConfig) =>
+          config.tools?.servers.map(({ name }) => name);
+
+        const before = source === "organization" ? undefined : yield* openWith;
+        if (before) {
+          assert.isTrue(yield* isAdmitted(before));
+          yield* setOff(true);
+        }
+        const without = yield* openWith;
+        assert.isUndefined(without.t3);
+        assert.isUndefined(without.capabilities);
+        assert.isFalse(without.browserToolsAvailable);
+        assert.deepEqual(userServers(without), ["docs"]);
+        assert.deepEqual(without.tools?.disabledAgentMcpServers, ["noisy"]);
+        if (before === undefined) return;
+
+        assert.isFalse(yield* isAdmitted(before));
+        yield* setOff(false);
+        const after = yield* openWith;
+        assert.isTrue(yield* isAdmitted(after));
+        assert.deepEqual(userServers(after), ["docs"]);
+      }).pipe(
+        Effect.provide(
+          Layer.merge(
+            layerTest({
+              state,
+              idleTimeoutMs: 1_000,
+              mcpConfigs,
+              capabilities: process === "shared" ? CodexCapabilities : ExclusiveCapabilities,
+              serverSettingsLayer: layerSettings,
+            }),
+            layerSettings,
+          ),
+        ),
+      );
+    }),
+);
+
 it.effect("ProviderSessionManagerV2 terminal detach revokes the thread's MCP credential", () =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);
@@ -2717,7 +2846,7 @@ it.effect("ProviderSessionManagerV2 terminal detach revokes the thread's MCP cre
       });
       yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
       const issued = (yield* Ref.get(mcpConfigs)).at(-1);
-      const token = issued?.authorizationHeader.replace(/^Bearer\s+/, "");
+      const token = issued?.t3?.authorizationHeader.replace(/^Bearer\s+/, "");
       assert.isDefined(yield* registry.resolve(token!));
 
       yield* manager.detach({

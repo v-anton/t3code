@@ -462,15 +462,19 @@ function mcpServers(session: McpProviderSession.McpProviderSessionConfig): McpSe
             tools: ["*"],
           },
     ]),
-    [
-      T3_MCP_SERVER,
-      {
-        type: "http",
-        url: session.endpoint,
-        headers: { Authorization: session.authorizationHeader },
-        tools: ["*"],
-      },
-    ],
+    ...(session.t3 === undefined
+      ? []
+      : [
+          [
+            T3_MCP_SERVER,
+            {
+              type: "http",
+              url: session.t3.endpoint,
+              headers: { Authorization: session.t3.authorizationHeader },
+              tools: ["*"],
+            },
+          ] satisfies [string, McpServers[string]],
+        ]),
   ]);
 }
 
@@ -493,8 +497,8 @@ const sessionConfigKey = ({ cwd, trusted, extraRoots, systemMessage, mcp, user }
     extraRoots,
     systemMessage,
     user,
-    mcp?.endpoint,
-    mcp?.authorizationHeader,
+    mcp?.t3?.endpoint,
+    mcp?.t3?.authorizationHeader,
     mcp?.tools?.fingerprint,
     mcp?.tools?.servers,
     mcp?.tools?.disabledAgentMcpServers,
@@ -2253,6 +2257,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
           Effect.map((settings) => settings.agentFeedback.mode),
           Effect.orElseSucceed(() => "off" as const),
         );
+        const hasT3Mcp = mcp?.t3 !== undefined;
         const config: SessionConfig = {
           cwd: threadCwd,
           trusted: policy.runtimeMode === "full-access",
@@ -2263,14 +2268,15 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
           ),
           systemMessage: [
             t3OrchestrationSystemPrompt(
-              mcp !== undefined,
+              hasT3Mcp,
               mcp?.capabilities?.has("device") === true,
               mcp?.capabilities?.has("preview") === true,
             ),
-            mcp === undefined ? undefined : BACKGROUND_WAIT_INSTRUCTIONS,
+            hasT3Mcp ? BACKGROUND_WAIT_INSTRUCTIONS : undefined,
             buildRuntimeInstructions({
               harness: "GitHub Copilot CLI",
-              agentFeedback: mcp === undefined ? "off" : agentFeedback,
+              agentFeedback: hasT3Mcp ? agentFeedback : "off",
+              pullRequestLinking: hasT3Mcp,
               runtimePolicy: policy,
             }),
           ]

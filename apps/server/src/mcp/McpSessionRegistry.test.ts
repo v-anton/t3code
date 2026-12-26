@@ -47,8 +47,8 @@ it.effect("stores only a token hash, resolves the bearer token, and revokes by t
       providerInstanceId: ProviderInstanceId.make("codex"),
       capabilities: new Set(["preview"]),
     });
-    expect(issued.config.endpoint).toBe("http://127.0.0.1:43123/mcp");
-    const token = issued.config.authorizationHeader.replace(/^Bearer\s+/, "");
+    expect(issued.config.t3.endpoint).toBe("http://127.0.0.1:43123/mcp");
+    const token = issued.config.t3.authorizationHeader.replace(/^Bearer\s+/, "");
     expect(token.length).toBeGreaterThan(20);
 
     const resolved = yield* registry.resolve(token);
@@ -84,7 +84,7 @@ it.effect("always grants pull-requests and gates browser and device access indep
     });
     const capabilitiesOf = (issued: typeof withPreview) =>
       registry
-        .resolve(issued.config.authorizationHeader.replace(/^Bearer\s+/, ""))
+        .resolve(issued.config.t3.authorizationHeader.replace(/^Bearer\s+/, ""))
         .pipe(Effect.map((scope) => [...(scope?.capabilities ?? [])].sort()));
 
     expect(yield* capabilitiesOf(withPreview)).toEqual([
@@ -128,7 +128,7 @@ it.effect("builds MCP endpoints from the bound server host", () =>
         providerInstanceId: ProviderInstanceId.make("codex"),
         capabilities: new Set(["preview"]),
       });
-      expect(issued.config.endpoint).toBe(expectedEndpoint);
+      expect(issued.config.t3.endpoint).toBe(expectedEndpoint);
     }
   }),
 );
@@ -142,7 +142,7 @@ it.effect("expires credentials once their session stops showing signs of life", 
       providerInstanceId: ProviderInstanceId.make("claude"),
       capabilities: new Set(["preview"]),
     });
-    const token = issued.config.authorizationHeader.replace(/^Bearer\s+/, "");
+    const token = issued.config.t3.authorizationHeader.replace(/^Bearer\s+/, "");
     timestamp += 101;
     expect(yield* registry.resolve(token)).toBeUndefined();
     // Once a request found it expired, clocks moving back don't bring it back; a provider turn does.
@@ -163,7 +163,9 @@ it.effect("a backward wall clock step neither extends nor revives credentials", 
           providerInstanceId: ProviderInstanceId.make("codex"),
           capabilities: new Set(["preview"]),
         })
-        .pipe(Effect.map((issued) => issued.config.authorizationHeader.replace(/^Bearer\s+/, "")));
+        .pipe(
+          Effect.map((issued) => issued.config.t3.authorizationHeader.replace(/^Bearer\s+/, "")),
+        );
 
     yield* TestClock.setTime(10_000);
     const extended = yield* issueToken("thread-extended");
@@ -191,7 +193,7 @@ it.effect("does not keep credentials of other threads alive", () =>
       providerInstanceId: ProviderInstanceId.make("codex"),
       capabilities: new Set(["preview"]),
     });
-    const token = issued.config.authorizationHeader.replace(/^Bearer\s+/, "");
+    const token = issued.config.t3.authorizationHeader.replace(/^Bearer\s+/, "");
 
     timestamp += 99;
     yield* registry.touch(ThreadId.make("thread-unrelated"));
@@ -211,7 +213,7 @@ it.effect("only a trusted touch restores an expired token with its original scop
       providerInstanceId: ProviderInstanceId.make("claude"),
       capabilities: new Set(["preview"]),
     });
-    const token = issued.config.authorizationHeader.replace(/^Bearer\s+/, "");
+    const token = issued.config.t3.authorizationHeader.replace(/^Bearer\s+/, "");
     const scope = yield* registry.resolve(token);
     expect(scope).toBeDefined();
 
@@ -225,8 +227,8 @@ it.effect("only a trusted touch restores an expired token with its original scop
     });
     yield* registry.touch(otherThreadId);
     expect(
-      (yield* registry.resolve(other.config.authorizationHeader.replace(/^Bearer\s+/, "")))?.thread
-        .threadId,
+      (yield* registry.resolve(other.config.t3.authorizationHeader.replace(/^Bearer\s+/, "")))
+        ?.thread.threadId,
     ).toBe(otherThreadId);
     expect(yield* registry.resolve("unknown-token")).toBeUndefined();
     expect(yield* registry.resolve(token)).toBeUndefined();
@@ -250,11 +252,11 @@ it.effect.each(["provider-session", "thread", "all"] as const)(
         providerInstanceId: ProviderInstanceId.make("codex"),
         capabilities: new Set(["preview"]),
       });
-      const token = issued.config.authorizationHeader.replace(/^Bearer\s+/, "");
+      const token = issued.config.t3.authorizationHeader.replace(/^Bearer\s+/, "");
 
       timestamp += 101;
       yield* {
-        "provider-session": registry.revokeProviderSession(issued.config.providerSessionId),
+        "provider-session": registry.revokeProviderSession(issued.config.t3.providerSessionId),
         thread: registry.revokeThread(threadId),
         all: registry.revokeAll,
       }[revocation];

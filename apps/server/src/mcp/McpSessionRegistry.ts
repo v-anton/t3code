@@ -25,7 +25,9 @@ export interface McpCredentialRequest {
 }
 
 export interface McpIssuedCredential {
-  readonly config: McpProviderSession.McpProviderSessionConfig;
+  readonly config: McpProviderSession.McpProviderSessionConfig & {
+    readonly t3: McpProviderSession.T3McpConnection;
+  };
 }
 
 export interface McpSessionRegistryShape {
@@ -158,12 +160,14 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
       });
       return {
         config: {
-          environmentId,
+          t3: {
+            environmentId,
+            providerSessionId,
+            endpoint,
+            authorizationHeader: `Bearer ${rawToken}`,
+          },
           threadId: scope.thread.threadId,
-          providerSessionId,
           providerInstanceId: scope.thread.providerInstanceId,
-          endpoint,
-          authorizationHeader: `Bearer ${rawToken}`,
           browserToolsAvailable: scope.capabilities.has("preview"),
           capabilities: scope.capabilities,
         },

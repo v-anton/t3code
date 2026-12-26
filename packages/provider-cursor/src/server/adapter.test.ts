@@ -129,12 +129,14 @@ const seedMcpSession = Effect.fn("CursorTest.seedMcpSession")(function* (
 ) {
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   yield* mcpSessions.set({
-    environmentId: EnvironmentId.make(`env-${threadId}`),
+    t3: {
+      environmentId: EnvironmentId.make(`env-${threadId}`),
+      providerSessionId: `session-${threadId}`,
+      endpoint: "http://127.0.0.1:43123/mcp",
+      authorizationHeader: "Bearer synthetic-cursor-token",
+    },
     threadId,
-    providerSessionId: `session-${threadId}`,
     providerInstanceId: CURSOR_INSTANCE,
-    endpoint: "http://127.0.0.1:43123/mcp",
-    authorizationHeader: "Bearer synthetic-cursor-token",
     browserToolsAvailable: options.browserToolsAvailable ?? true,
     ...(options.capabilities === undefined
       ? {}
@@ -1963,12 +1965,14 @@ describe("CursorAdapter", () => {
   it("injects thread-scoped MCP credentials without logging them", () => {
     const threadId = ThreadId.make("thread-cursor-mcp");
     const mcpSession = {
-      environmentId: EnvironmentId.make("environment-cursor-mcp"),
+      t3: {
+        environmentId: EnvironmentId.make("environment-cursor-mcp"),
+        providerSessionId: "mcp-session-cursor",
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: "Bearer secret-cursor-mcp-token",
+      },
       threadId,
-      providerSessionId: "mcp-session-cursor",
       providerInstanceId: CURSOR_INSTANCE,
-      endpoint: "http://127.0.0.1:43123/mcp",
-      authorizationHeader: "Bearer secret-cursor-mcp-token",
       browserToolsAvailable: true,
     };
     assert.deepEqual(cursorMcpServers(mcpSession), {

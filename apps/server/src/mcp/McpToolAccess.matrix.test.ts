@@ -185,7 +185,7 @@ const openSession = Effect.fnUntraced(function* (
   const { config } = yield* registry.issue({ threadId, providerInstanceId });
   const headers: Record<string, string> = {
     accept: "application/json, text/event-stream",
-    authorization: config.authorizationHeader,
+    authorization: config.t3.authorizationHeader,
     ...(exposure === undefined ? {} : { "t3-tool-exposure": exposure }),
   };
   const post = (method: string, params: object) =>

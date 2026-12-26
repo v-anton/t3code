@@ -438,7 +438,8 @@ const make = Effect.gen(function* () {
     set: Effect.fn("McpProviderSessions.set")(function (config) {
       return Ref.update(store, (current) => {
         const replaced =
-          current.sessions.get(config.threadId)?.providerSessionId !== config.providerSessionId;
+          current.sessions.get(config.threadId)?.t3?.providerSessionId !==
+          config.t3?.providerSessionId;
         const sessions = new Map(current.sessions).set(config.threadId, config);
         if (!replaced) {
           return { ...current, sessions };
@@ -529,7 +530,7 @@ const make = Effect.gen(function* () {
             // A handler finishing after session replacement must not populate the new session.
             if (
               activeSession !== undefined &&
-              activeSession.providerSessionId !== providerSessionId
+              activeSession.t3?.providerSessionId !== providerSessionId
             ) {
               return current;
             }

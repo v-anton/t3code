@@ -88,9 +88,10 @@ const make = Effect.gen(function* () {
 
   return CommandRelay.of({
     relay: Effect.fn("CommandRelay.relay")(function* (session, host) {
-      const { tools } = session;
-      const routes = yield* gateway.stdio(session.threadId, session.providerSessionId);
-      if (!tools || !routes) return session;
+      const { t3, tools } = session;
+      if (!t3 || !tools) return session;
+      const routes = yield* gateway.stdio(session.threadId, t3.providerSessionId);
+      if (!routes) return session;
       const servers = yield* Effect.forEach(
         tools.servers,
         Effect.fnUntraced(function* ({ name, transport, eager }) {
@@ -125,10 +126,8 @@ const make = Effect.gen(function* () {
             name,
             transport: {
               type: "http",
-              url: `${session.endpoint}/up/${id}`,
-              headers: [
-                { name: "Authorization", value: session.authorizationHeader, sensitive: true },
-              ],
+              url: `${t3.endpoint}/up/${id}`,
+              headers: [{ name: "Authorization", value: t3.authorizationHeader, sensitive: true }],
             },
           } satisfies ResolvedMcpServer;
         }),

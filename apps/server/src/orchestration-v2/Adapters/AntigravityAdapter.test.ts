@@ -1383,12 +1383,14 @@ describe("AntigravityAdapter html_render pages", () => {
       const instanceId = ProviderInstanceId.make("antigravity-html-render-test");
       const threadId = ThreadId.make("thread-antigravity-html-render");
       yield* mcpSessions.set({
-        environmentId: EnvironmentId.make("env-antigravity-html-render"),
+        t3: {
+          environmentId: EnvironmentId.make("env-antigravity-html-render"),
+          providerSessionId: ProviderSessionId.make("provider-session-antigravity-html-render"),
+          endpoint: "http://127.0.0.1:3773/mcp",
+          authorizationHeader: "Bearer antigravity-html-render-token",
+        },
         threadId,
-        providerSessionId: ProviderSessionId.make("provider-session-antigravity-html-render"),
         providerInstanceId: instanceId,
-        endpoint: "http://127.0.0.1:3773/mcp",
-        authorizationHeader: "Bearer antigravity-html-render-token",
         browserToolsAvailable: true,
       });
       const page = (name: string) => ({
@@ -3343,18 +3345,78 @@ describe("AntigravityAdapter workspace change", () => {
   );
 });
 
-describe("AntigravityAdapter session system prompt", () => {
+describe("AntigravityAdapter T3 instructions", () => {
+  const openWithTools = Effect.fn("openWithTools")(function* (t3Tools: "on" | "off") {
+    const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+    const instanceId = ProviderInstanceId.make("antigravity-t3-tools-test");
+    const threadId = ThreadId.make("thread-antigravity-t3-tools");
+    yield* mcpSessions.set({
+      ...(t3Tools === "off"
+        ? {}
+        : {
+            t3: {
+              environmentId: EnvironmentId.make("env-antigravity-t3-tools"),
+              providerSessionId: ProviderSessionId.make("provider-session-antigravity-t3-tools"),
+              endpoint: "http://127.0.0.1:3773/mcp",
+              authorizationHeader: "Bearer antigravity-t3-tools-token",
+            },
+          }),
+      threadId,
+      providerInstanceId: instanceId,
+      browserToolsAvailable: false,
+      tools: {
+        servers: [
+          {
+            name: "docs",
+            transport: { type: "http", url: "https://docs.example/mcp", headers: [] },
+          },
+        ],
+        disabledSkills: [],
+        disabledAgentMcpServers: [],
+        fingerprint: "docs",
+      },
+    });
+    const inputs: Array<Parameters<AntigravityAdapterOptions["makeRuntime"]>[0]> = [];
+    const agy = yield* openAgyHarness({
+      agentVersion: "1.5.1",
+      instanceId,
+      threadId,
+      runtime: (_index, input) => {
+        inputs.push(input);
+        return {};
+      },
+    });
+    yield* agy.thread.turn("open a PR");
+    return { input: inputs[0]!, sent: encodeJson(agy.controller().prompts()[0]?.prompt) };
+  });
+
   it.effect(
     "carries PR linking once per turn on 1.5.1, which does not advertise a system prompt append",
     () =>
       Effect.gen(function* () {
-        const agy = yield* openAgyHarness({ agentVersion: "1.5.1" });
-        yield* agy.thread.turn("open a PR");
-        const sent = encodeJson(agy.controller().prompts()[0]?.prompt);
+        const { input, sent } = yield* openWithTools("on");
         assert.include(sent, "through the Antigravity harness, as gemini-test-low");
         assert.include(sent, "<pull_request_linking>");
-        assert.isUndefined(agy.controller().attachedInput().sessionMeta?.(agyInit("1.5.1")));
+        assert.isDefined(input.sessionSystemPromptAppend);
+        assert.deepEqual(input.eagerMcpServers, ["t3-code"]);
       }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("sends the user's servers alone and no T3 instructions with T3 tools off", () =>
+    Effect.gen(function* () {
+      const { input, sent } = yield* openWithTools("off");
+      assert.deepEqual(
+        input.httpMcpServers?.map(({ name }) => name),
+        ["docs"],
+      );
+      assert.deepEqual(input.processEnvironment, {
+        T3CODE_THREAD_ID: "thread-antigravity-t3-tools",
+      });
+      assert.isUndefined(input.sessionSystemPromptAppend);
+      assert.isUndefined(input.eagerMcpServers);
+      assert.include(sent, "through the Antigravity harness, as gemini-test-low");
+      assert.notMatch(sent, /pull_request_linking|T3 Code orchestration|T3_ACP_MCP/);
+    }).pipe(Effect.provide(layerSession)),
   );
 });
 

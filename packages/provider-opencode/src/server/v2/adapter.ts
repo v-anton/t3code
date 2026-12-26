@@ -5787,10 +5787,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       const directory = state.directory;
       const name = yield* mcpServerNameFor(turnInput.threadId);
       // An external server may not reach T3's MCP endpoint, as with 1.x.
+      const t3 = mcpSession?.t3;
       const wanted =
-        mcpSession === undefined || connection.external
+        t3 === undefined || connection.external
           ? undefined
-          : { name, directory, credential: mcpSession.authorizationHeader };
+          : { name, directory, credential: t3.authorizationHeader };
       if (
         state.mcp !== undefined &&
         (wanted === undefined ||
@@ -5805,7 +5806,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         const mcp: NonNullable<ThreadState["mcp"]> = (state.mcp ??= wanted);
         if (mcp.start === undefined || mcp.start.fiber.pollUnsafe() !== undefined) {
           mcp.start = {
-            fiber: yield* startT3Mcp(mcp, mcpSession!.endpoint).pipe(
+            fiber: yield* startT3Mcp(mcp, t3!.endpoint).pipe(
               // Longer than OpenCode tries, so that it is not cut short.
               Effect.timeout("1 minute"),
               Effect.catchCause((cause) =>
@@ -5843,6 +5844,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       const instructions = [
         buildRuntimeInstructions({
           agentFeedback: mcpAvailable ? (turnInput.agentFeedback ?? "off") : "off",
+          pullRequestLinking: t3 !== undefined,
           harness: "OpenCode",
           model: turnInput.modelSelection.model,
           reasoningEffort: variant,

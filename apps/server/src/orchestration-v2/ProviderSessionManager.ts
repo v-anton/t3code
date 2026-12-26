@@ -79,6 +79,8 @@ import {
 } from "../mcp/mcpEnvironmentReferences.ts";
 import { readLoginShellVariables } from "../os-jank.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { t3ToolsOffBy } from "@t3tools/shared/capabilityProfile";
+import { capabilityCeilingOf } from "./CapabilityLimit.ts";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as AgentPullRequestEnds from "./AgentPullRequestEnds.ts";
@@ -129,6 +131,7 @@ const isOwnBusyTurn = (turnKey: string, own: OwnBusyTurns) =>
     );
   });
 const UNLOAD_THREAD_TIMEOUT_MS = 10 * 1000;
+const T3_TOOLS_SWITCHED = "T3 tools were turned on or off.";
 // Providers can announce a retry and never resume. Longer than any adapter's own stall handling.
 const PROVIDER_RETRY_STALL_TIMEOUT = Duration.minutes(15);
 type ProviderErrorItem = Extract<OrchestrationV2TurnItem, { readonly type: "error" }>;
@@ -849,14 +852,15 @@ export const layerWithOptions = (
         managedCapabilityDenial(serverSettings.value.managedPolicy, "mcpGateway") === undefined;
       const routeThroughGateway = Effect.fn("ProviderSessionManagerV2.routeThroughGateway")(
         function* (credential: McpProviderSessionConfig, tools: McpProviderSessionTools) {
-          if (Option.isNone(mcpGateway)) return tools;
+          const { t3 } = credential;
+          if (Option.isNone(mcpGateway) || t3 === undefined) return tools;
           return yield* mcpGateway.value.route({
             enabled: mcpGatewayEnabled,
             providerInstanceId: credential.providerInstanceId,
             threadId: credential.threadId,
-            credentialId: credential.providerSessionId,
-            endpoint: credential.endpoint,
-            authorizationHeader: credential.authorizationHeader,
+            credentialId: t3.providerSessionId,
+            endpoint: t3.endpoint,
+            authorizationHeader: t3.authorizationHeader,
             tools,
           });
         },
@@ -898,6 +902,26 @@ export const layerWithOptions = (
             : {}),
         };
       };
+      /** Unreadable settings keep what the agent has: every call of a T3 tool is refused meanwhile. */
+      const t3ToolsAreOff = Effect.fn("ProviderSessionManagerV2.t3ToolsAreOff")(function* (
+        threadId: ThreadId,
+        providerInstanceId: ProviderInstanceId,
+      ) {
+        if (Option.isNone(serverSettings)) return false;
+        const { getSettings, managedPolicy } = serverSettings.value;
+        return yield* Effect.all([getSettings, projectionStore.getThread(threadId)]).pipe(
+          Effect.map(([settings, { capabilityProfiles }]) => {
+            const thread = { capabilityProfiles, providerInstanceId };
+            return t3ToolsOffBy(capabilityCeilingOf(thread, settings, managedPolicy)) !== undefined;
+          }),
+          Effect.catch(() =>
+            Effect.map(
+              mcpSessions.read(threadId),
+              (session) => session !== undefined && session.t3 === undefined,
+            ),
+          ),
+        );
+      });
       /** Serialize prepares per thread so concurrent rotations cannot revoke each other's credentials. */
       const prepareMcpSession = (
         threadId: ThreadId,
@@ -935,19 +959,19 @@ export const layerWithOptions = (
               Effect.map((thread) => thread.lineage.relationshipToParent === "subagent"),
               Effect.orElseSucceed(() => false),
             );
+            const t3Off = yield* t3ToolsAreOff(threadId, providerInstanceId);
             const existing = yield* mcpSessions.read(threadId);
-            if (existing !== undefined) {
+            if (existing?.t3 !== undefined && !t3Off) {
+              const credentialId = existing.t3.providerSessionId;
               // Reserve before async validation so release cannot revoke between validation and reservation.
-              reserveMcpCredential(threadId, existing.providerSessionId);
-              const rawToken = existing.authorizationHeader.replace(/^Bearer\s+/, "");
+              reserveMcpCredential(threadId, credentialId);
+              const rawToken = existing.t3.authorizationHeader.replace(/^Bearer\s+/, "");
               // Interrupted resolution must release the reservation before the caller learns of it.
               const resolved = yield* mcpSessionRegistry
                 .resolve(rawToken)
                 .pipe(
                   Effect.onInterrupt(() =>
-                    Effect.sync(() =>
-                      dropMcpCredentialReservation(threadId, existing.providerSessionId),
-                    ),
+                    Effect.sync(() => dropMcpCredentialReservation(threadId, credentialId)),
                   ),
                 );
               if (
@@ -975,14 +999,12 @@ export const layerWithOptions = (
                   });
                 }).pipe(
                   Effect.onInterrupt(() =>
-                    Effect.sync(() =>
-                      dropMcpCredentialReservation(threadId, existing.providerSessionId),
-                    ),
+                    Effect.sync(() => dropMcpCredentialReservation(threadId, credentialId)),
                   ),
                 );
-                return { mcpCredentialId: existing.providerSessionId, issued: false };
+                return { mcpCredentialId: credentialId, issued: false };
               }
-              dropMcpCredentialReservation(threadId, existing.providerSessionId);
+              dropMcpCredentialReservation(threadId, credentialId);
             }
             // The old bearer's gateway routes end with it, before routing the new one can be
             // interrupted, so its open relays don't outlive the revocation.
@@ -994,6 +1016,66 @@ export const layerWithOptions = (
                 ),
                 Effect.uninterruptible,
               );
+            const hasPendingWake = Effect.gen(function* () {
+              // Before the watches: a command gone from here has already ended its watch.
+              const agentEnds = [...(agentPullRequestEnds.byThread.get(threadId)?.values() ?? [])];
+              const { thread, subagents } = yield* projectionStore.getThreadRecords(
+                threadId,
+                ["subagents"],
+                { subagentStatuses: ACTIVE_SUBAGENT_STATUSES },
+              );
+              const runIds = subagents.flatMap((task) =>
+                task.origin === "app_owned" && task.runId !== null ? [task.runId] : [],
+              );
+              if (runIds.length > 0) {
+                const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
+                  runIds,
+                });
+                if (delegatedTaskWillWake({ thread, runs, subagents })) return true;
+              }
+              if (thread.archivedAt !== null || thread.deletedAt !== null) return false;
+              const watches = threadPullRequestsOf(thread).flatMap((link) =>
+                link.watch !== undefined &&
+                pullRequestWatchWillWake(link) &&
+                !agentEnds.some((end) => AgentPullRequestEnds.endsPullRequest(end, link.number))
+                  ? [link.watch]
+                  : [],
+              );
+              if (watches.length === 0) return false;
+              const { runs, providerThreads } = yield* projectionStore.getThreadRecords(
+                threadId,
+                ["runs", "providerThreads"],
+                {
+                  latestStartedRunOnly: true,
+                  providerThreadIds:
+                    thread.activeProviderThreadId === null ? [] : [thread.activeProviderThreadId],
+                },
+              );
+              // A goal can span several runs, so its own start decides when the provider reports it.
+              const goalStartedAt = providerThreads[0]?.goal?.startedAt;
+              const runStartedAt = runs[0]?.startedAt;
+              const since =
+                goalStartedAt !== undefined
+                  ? Date.parse(goalStartedAt)
+                  : runStartedAt == null
+                    ? undefined
+                    : DateTime.toEpochMillis(runStartedAt);
+              return (
+                since !== undefined && watches.some((watch) => watchRequestedSince(watch, since))
+              );
+            }).pipe(Effect.orElseSucceed(() => false));
+            if (t3Off) {
+              yield* mcpSessions.set({
+                threadId,
+                providerInstanceId,
+                browserToolsAvailable: false,
+                subagent,
+                mcpProject,
+                tools,
+                hasPendingWake,
+              });
+              return { mcpCredentialId: undefined, issued: false };
+            }
             const credential = yield* mcpSessionRegistry.issue({
               threadId,
               providerInstanceId,
@@ -1007,59 +1089,11 @@ export const layerWithOptions = (
               mcpProject,
               ...gatewayHooks(threadId, routedFingerprint),
               tools: yield* routeThroughGateway(credential.config, tools),
-              hasPendingWake: Effect.gen(function* () {
-                // Before the watches: a command gone from here has already ended its watch.
-                const agentEnds = [
-                  ...(agentPullRequestEnds.byThread.get(threadId)?.values() ?? []),
-                ];
-                const { thread, subagents } = yield* projectionStore.getThreadRecords(
-                  threadId,
-                  ["subagents"],
-                  { subagentStatuses: ACTIVE_SUBAGENT_STATUSES },
-                );
-                const runIds = subagents.flatMap((task) =>
-                  task.origin === "app_owned" && task.runId !== null ? [task.runId] : [],
-                );
-                if (runIds.length > 0) {
-                  const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
-                    runIds,
-                  });
-                  if (delegatedTaskWillWake({ thread, runs, subagents })) return true;
-                }
-                if (thread.archivedAt !== null || thread.deletedAt !== null) return false;
-                const watches = threadPullRequestsOf(thread).flatMap((link) =>
-                  link.watch !== undefined &&
-                  pullRequestWatchWillWake(link) &&
-                  !agentEnds.some((end) => AgentPullRequestEnds.endsPullRequest(end, link.number))
-                    ? [link.watch]
-                    : [],
-                );
-                if (watches.length === 0) return false;
-                const { runs, providerThreads } = yield* projectionStore.getThreadRecords(
-                  threadId,
-                  ["runs", "providerThreads"],
-                  {
-                    latestStartedRunOnly: true,
-                    providerThreadIds:
-                      thread.activeProviderThreadId === null ? [] : [thread.activeProviderThreadId],
-                  },
-                );
-                // A goal can span several runs, so its own start decides when the provider reports it.
-                const goalStartedAt = providerThreads[0]?.goal?.startedAt;
-                const runStartedAt = runs[0]?.startedAt;
-                const since =
-                  goalStartedAt !== undefined
-                    ? Date.parse(goalStartedAt)
-                    : runStartedAt == null
-                      ? undefined
-                      : DateTime.toEpochMillis(runStartedAt);
-                return (
-                  since !== undefined && watches.some((watch) => watchRequestedSince(watch, since))
-                );
-              }).pipe(Effect.orElseSucceed(() => false)),
+              hasPendingWake,
             });
-            reserveMcpCredential(threadId, credential.config.providerSessionId);
-            return { mcpCredentialId: credential.config.providerSessionId, issued: true };
+            const credentialId = credential.config.t3.providerSessionId;
+            reserveMcpCredential(threadId, credentialId);
+            return { mcpCredentialId: credentialId, issued: true };
           }),
         );
       const clearMcpSession = (threadId: ThreadId, mcpCredentialId?: string) =>
@@ -1078,7 +1112,8 @@ export const layerWithOptions = (
               ),
               Effect.tap(() =>
                 Effect.gen(function* () {
-                  if ((yield* mcpSessions.read(threadId))?.providerSessionId === mcpCredentialId) {
+                  const session = yield* mcpSessions.read(threadId);
+                  if (session?.t3?.providerSessionId === mcpCredentialId) {
                     yield* mcpSessions.clear(threadId);
                   }
                 }),
@@ -3966,7 +4001,7 @@ export const layerWithOptions = (
           ),
         );
 
-      return ProviderSessionManagerV2.of({
+      const manager: ProviderSessionManagerV2Shape = {
         shutdown,
         checkCompatible: Effect.fn("ProviderSessionManagerV2.checkCompatible")(function* (input) {
           const live = (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId));
@@ -4037,9 +4072,25 @@ export const layerWithOptions = (
                 !existing.supportsMultipleProviderThreads &&
                 existing.attachedThreadIds.has(input.threadId) &&
                 existing.openedCwd !== cwd;
-              if (
+              // An agent has T3's server or not from its start, so a switch takes the next turn to a
+              // new session. The running turn keeps its own: it can still owe a result.
+              const t3ToolsSwitched =
+                existing !== undefined &&
+                existing.attachedThreadIds.has(input.threadId) &&
+                existing.mcpCredentialIdByThread.has(input.threadId) ===
+                  (yield* t3ToolsAreOff(input.threadId, existing.runtime.instanceId));
+              if (t3ToolsSwitched && existing?.supportsMultipleProviderThreads === true) {
+                yield* manager.detach({
+                  providerSessionId: input.providerSessionId,
+                  threadId: input.threadId,
+                  detail: T3_TOOLS_SWITCHED,
+                  revokeMcpCredential: true,
+                });
+                existing = (yield* Ref.get(sessions)).get(key);
+              } else if (
                 existing &&
                 (workspaceChanged ||
+                  t3ToolsSwitched ||
                   (existing.superseded && (yield* Deferred.isDone(existing.superseded))))
               ) {
                 // Pins such as a listening dev server must not keep a new turn on a stale catalog or directory.
@@ -4048,16 +4099,19 @@ export const layerWithOptions = (
                   reason: "manual_shutdown",
                   detail: workspaceChanged
                     ? "The thread's working directory changed."
-                    : `Provider instance ${existing.runtime.instanceId} was reconfigured.`,
+                    : t3ToolsSwitched
+                      ? T3_TOOLS_SWITCHED
+                      : `Provider instance ${existing.runtime.instanceId} was reconfigured.`,
                   keepIfBusyOtherThan: { providerThreadIds: [], throughRunOrdinal: 0 },
                 });
                 existing = (yield* Ref.get(sessions)).get(key);
-                if (workspaceChanged && existing !== undefined) {
+                if ((workspaceChanged || t3ToolsSwitched) && existing !== undefined) {
                   return yield* new ProviderSessionOpenError({
                     instanceId: target.instanceId,
                     providerSessionId: target.providerSessionId,
-                    cause:
-                      "The session is still busy in the previous working directory. Retry when the turn finishes.",
+                    cause: workspaceChanged
+                      ? "The session is still busy in the previous working directory. Retry when the turn finishes."
+                      : "The session is still busy, and its T3 tools were turned on or off. Retry when the turn finishes.",
                   });
                 }
               }
@@ -4658,7 +4712,8 @@ export const layerWithOptions = (
             ),
             Stream.changes,
           ),
-      } satisfies ProviderSessionManagerV2Shape);
+      };
+      return ProviderSessionManagerV2.of(manager);
     }),
   );
 

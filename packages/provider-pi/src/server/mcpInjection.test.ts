@@ -24,12 +24,14 @@ import { PI_T3_MCP_EXTENSION_SOURCE } from "./mcpExtensionSource.ts";
 const threadId = ThreadId.make("thread-pi-t3-mcp");
 
 const mcpSession = {
-  environmentId: EnvironmentId.make("environment-pi-t3-mcp"),
+  t3: {
+    environmentId: EnvironmentId.make("environment-pi-t3-mcp"),
+    providerSessionId: "mcp-session-pi",
+    endpoint: "http://127.0.0.1:43123/mcp",
+    authorizationHeader: "Bearer secret-pi-token",
+  },
   threadId,
-  providerSessionId: "mcp-session-pi",
   providerInstanceId: ProviderInstanceId.make("pi"),
-  endpoint: "http://127.0.0.1:43123/mcp",
-  authorizationHeader: "Bearer secret-pi-token",
   browserToolsAvailable: true,
 };
 

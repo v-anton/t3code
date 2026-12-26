@@ -76,7 +76,7 @@ const policies = (): ReadonlyArray<Policy> => [
   {
     id: "CapabilityProfile",
     title: "Broadest T3 tool profile (JSON)",
-    help: 'Which of T3 Code\'s own tools agents and MCP clients may use, as the "limits.capabilityProfile" object of a T3 Code policy: "preset" (reviewer, implementer or deployer), "allow" and "deny" lists of tools or toolkits, and "paths".\n\nExample: {"preset": "implementer", "deny": ["devices"]}\n\nIt does not limit an agent\'s shell, its built-in tools or other MCP servers, so it is not a sandbox.\n\nDisabled or Not Configured: no restriction.',
+    help: 'Which of T3 Code\'s own tools agents and MCP clients may use, as the "limits.capabilityProfile" object of a T3 Code policy: "preset" (off, reviewer, implementer or deployer), "allow" and "deny" lists of tools or toolkits, and "paths".\n\nExample: {"preset": "implementer", "deny": ["devices"]}\n\nIt does not limit an agent\'s shell, its built-in tools or other MCP servers, so it is not a sandbox.\n\nDisabled or Not Configured: no restriction.',
     elements: [{ kind: "text", name: "CapabilityProfile", label: "Profile JSON", json: true }],
   },
   {

@@ -19,12 +19,14 @@ it.effect("a healthy server cannot clear a different project’s same-named MCP 
     const b = ThreadId.make("b");
     for (const threadId of [a, b]) {
       yield* sessions.set({
-        environmentId: EnvironmentId.make("env"),
+        t3: {
+          environmentId: EnvironmentId.make("env"),
+          providerSessionId: threadId,
+          endpoint: "http://127.0.0.1/mcp",
+          authorizationHeader: "Bearer token",
+        },
         threadId,
-        providerSessionId: threadId,
         providerInstanceId: instance,
-        endpoint: "http://127.0.0.1/mcp",
-        authorizationHeader: "Bearer token",
         browserToolsAvailable: false,
         mcpProject: { id: ProjectId.make(`project-${threadId}`), servers: new Set([name]) },
         tools: {
@@ -57,12 +59,14 @@ it.effect("a thread's MCP sign-in stays until that thread recovers or is unloade
     });
     const open = (threadId: ThreadId) =>
       sessions.set({
-        environmentId: EnvironmentId.make("env"),
+        t3: {
+          environmentId: EnvironmentId.make("env"),
+          providerSessionId: threadId,
+          endpoint: "http://127.0.0.1/mcp",
+          authorizationHeader: "Bearer token",
+        },
         threadId,
-        providerSessionId: threadId,
         providerInstanceId: instance,
-        endpoint: "http://127.0.0.1/mcp",
-        authorizationHeader: "Bearer token",
         browserToolsAvailable: false,
       });
     const signInThreads = sessions.startupFailures.pipe(
@@ -242,12 +246,14 @@ describe("McpProviderSessions tool results", () => {
     Effect.gen(function* () {
       const sessions = yield* McpProviderSessions.McpProviderSessions;
       yield* sessions.set({
-        environmentId: EnvironmentId.make("env-tool-results"),
+        t3: {
+          environmentId: EnvironmentId.make("env-tool-results"),
+          providerSessionId: "session-2",
+          endpoint: "http://127.0.0.1/mcp",
+          authorizationHeader: "Bearer token",
+        },
         threadId,
-        providerSessionId: "session-2",
         providerInstanceId: ProviderInstanceId.make("codex"),
-        endpoint: "http://127.0.0.1/mcp",
-        authorizationHeader: "Bearer token",
         browserToolsAvailable: false,
       });
       // A handler finishing for replaced session-1 must not populate session-2.
@@ -298,12 +304,14 @@ describe("McpProviderSessions approval requests", () => {
   const threadId = ThreadId.make("thread-approval-requests");
   const pushHooks = { branch: "tools", files: [".husky/pre-push"], commands: [] };
   const makeSession = (providerSessionId: string) => ({
-    environmentId: EnvironmentId.make("env-approval-requests"),
+    t3: {
+      environmentId: EnvironmentId.make("env-approval-requests"),
+      providerSessionId,
+      endpoint: "http://127.0.0.1/mcp",
+      authorizationHeader: "Bearer token",
+    },
     threadId,
-    providerSessionId,
     providerInstanceId: ProviderInstanceId.make("codex"),
-    endpoint: "http://127.0.0.1/mcp",
-    authorizationHeader: "Bearer token",
     browserToolsAvailable: false,
   });
 

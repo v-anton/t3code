@@ -1078,15 +1078,18 @@ describe("AcpRegistryAdapter", () => {
       ) {
         const instanceId = ProviderInstanceId.make("acp-registry-mcp-transport");
         const threadId = ThreadId.make("thread-acp-registry-mcp-transport");
-        const baseSession = {
-          environmentId: EnvironmentId.make("environment-acp-registry-mcp-transport"),
+        const sessionWith = (authorizationHeader: string) => ({
+          t3: {
+            environmentId: EnvironmentId.make("environment-acp-registry-mcp-transport"),
+            providerSessionId: "mcp-session-acp-registry-mcp-transport",
+            endpoint,
+            authorizationHeader,
+          },
           threadId,
-          providerSessionId: "mcp-session-acp-registry-mcp-transport",
           providerInstanceId: instanceId,
-          endpoint,
           browserToolsAvailable: false,
-        };
-        yield* mcpSessions.set({ ...baseSession, authorizationHeader: "Bearer opened-token" });
+        });
+        yield* mcpSessions.set(sessionWith("Bearer opened-token"));
         let loadActivation: FakeAcpRuntimeAttachment | undefined;
         const reg = yield* openRegistryHarness({
           settings,
@@ -1104,7 +1107,7 @@ describe("AcpRegistryAdapter", () => {
           },
         });
         const initial = reg.controller().attachedInput();
-        yield* mcpSessions.set({ ...baseSession, authorizationHeader: "Bearer rotated-token" });
+        yield* mcpSessions.set(sessionWith("Bearer rotated-token"));
         yield* reg.harness.session.resumeThread({
           providerThread: {
             ...reg.thread.currentProviderThread(),
@@ -1191,7 +1194,11 @@ describe("AcpRegistryAdapter", () => {
       Effect.gen(function* () {
         const runtimeBlock = {
           type: "text",
-          text: buildRuntimeInstructions({ harness: "acpRegistry", model: "default" }),
+          text: buildRuntimeInstructions({
+            harness: "acpRegistry",
+            model: "default",
+            pullRequestLinking: false,
+          }),
         };
         const blocks = (n: number) => [
           {
