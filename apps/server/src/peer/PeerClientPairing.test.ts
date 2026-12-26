@@ -52,7 +52,7 @@ const NoTools = Toolkit.make();
 const serveBox = (descriptor: ExecutionEnvironmentDescriptor = box) =>
   servePeer(
     descriptor,
-    McpHttpServer.toolkitRegistration(NoTools, McpToolAccess.toLayer(NoTools, {})),
+    McpHttpServer.toolkitRegistration(NoTools, McpToolAccess.toLayer("orchestration", NoTools, {})),
   );
 
 /** The laptop: its links, its own clients, and what answers a client asking to pair with a link. */

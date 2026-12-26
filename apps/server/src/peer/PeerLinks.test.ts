@@ -56,7 +56,7 @@ const ProbeToolkit = Toolkit.make(
   }),
 );
 
-const probeHandlers = McpToolAccess.toLayer(ProbeToolkit, {
+const probeHandlers = McpToolAccess.toLayer("orchestration", ProbeToolkit, {
   probe: McpToolAccess.reads(() =>
     McpInvocationContext.McpInvocationContext.pipe(
       Effect.map((scope) => {

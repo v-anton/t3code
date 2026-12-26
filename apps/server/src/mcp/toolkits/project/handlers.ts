@@ -767,7 +767,7 @@ const launchesThread = McpToolAccess.startsThreads(
   "stamped",
 );
 
-export const layer = McpToolAccess.toLayer(ProjectToolkit, {
+export const layer = McpToolAccess.toLayer("orchestration", ProjectToolkit, {
   t3_thread_launch: McpToolAccess.afterForwarding(
     launchesThread,
     (input, environmentId, launched) =>

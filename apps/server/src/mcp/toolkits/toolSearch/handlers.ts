@@ -5,7 +5,7 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as McpToolExposure from "../../McpToolExposure.ts";
 import { ToolSearchToolkit } from "./tools.ts";
 
-export const layer = McpToolAccess.toLayer(ToolSearchToolkit, {
+export const layer = McpToolAccess.toLayer("orchestration", ToolSearchToolkit, {
   tool_search: McpToolAccess.readsAsCaller(({ query }) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext.pipe(

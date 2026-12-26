@@ -408,6 +408,12 @@ export class ServerSettingsService extends Context.Service<
 
     readonly getSettings: Effect.Effect<ServerSettings, ServerSettingsError>;
 
+    /**
+     * True while the settings file cannot be read but names a T3 tool profile: the defaults that
+     * stand in for it have none, and a limit must not vanish with a typo. Absent reads false.
+     */
+    readonly hidesCapabilityProfile?: Effect.Effect<boolean, ServerSettingsError>;
+
     readonly updateSettings: (
       patch: ServerSettingsPatch,
       guard?: (current: ServerSettings) => boolean,
@@ -1326,10 +1332,13 @@ const make = Effect.gen(function* () {
     let legacyProviders: Readonly<Record<string, unknown>> | undefined;
     let legacySourceControl: Parameters<typeof migrateLegacySourceControlSettings>[1] = {};
     let parseFailure = Option.none<unknown>();
+    let hidesCapabilityProfile = false;
     let skippedProviderInstances = EMPTY_SKIPPED_PROVIDER_INSTANCES;
 
     if (yield* readConfigExists) {
-      const file = decodeSettingsFile(yield* readRawConfig, managed);
+      const raw = yield* readRawConfig;
+      const file = decodeSettingsFile(raw, managed);
+      hidesCapabilityProfile = file.failure !== undefined && raw.includes("capabilityProfile");
       if (file.legacy !== undefined) {
         legacyProviders = file.legacy.providers;
         legacySourceControl = { bitbucket: file.legacy.bitbucket, github: file.legacy.github };
@@ -1459,7 +1468,12 @@ const make = Effect.gen(function* () {
         yield* secretStore.remove(move.from).pipe(Effect.ignore);
       }
     }
-    return { settings: migrated, parseFailure, skippedProviderInstances };
+    return {
+      settings: migrated,
+      parseFailure,
+      hidesCapabilityProfile,
+      skippedProviderInstances,
+    };
   });
 
   const settingsCache = yield* Cache.makeWith((_key: typeof cacheKey) => loadSettingsFromDisk, {
@@ -1844,6 +1858,7 @@ const make = Effect.gen(function* () {
             yield* Cache.set(settingsCache, cacheKey, {
               settings: next,
               parseFailure: Option.none(),
+              hidesCapabilityProfile: false,
               skippedProviderInstances,
             });
             materialized = { source: next, value: toEffective(materializedExit.value) };
@@ -2012,6 +2027,9 @@ const make = Effect.gen(function* () {
     start,
     ready: Deferred.await(startedDeferred),
     getSettings: getMaterializedSettings,
+    hidesCapabilityProfile: Cache.get(settingsCache, cacheKey).pipe(
+      Effect.map((loaded) => loaded.hidesCapabilityProfile),
+    ),
     updateSettings: (patch, guard) =>
       updateAndPersistSettings(
         patch,

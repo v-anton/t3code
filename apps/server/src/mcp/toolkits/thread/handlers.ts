@@ -185,7 +185,7 @@ const threadGroupsOn = McpInvocationContext.McpInvocationContext.pipe(
   ),
 );
 
-export const layer = McpToolAccess.toLayer(ThreadToolkit, {
+export const layer = McpToolAccess.toLayer("orchestration", ThreadToolkit, {
   run_scheduled_task_now: McpToolAccess.writesEnvironment((input) =>
     Effect.gen(function* () {
       const scheduler = yield* ScheduledTasks.ScheduledTaskService;
@@ -296,6 +296,10 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             .pipe(Effect.mapError(dispatchFailure));
           return { sequence: result.sequence, targetThreadId };
         }),
+      {
+        possible: ["start-work", "other-threads"],
+        of: (input) => (input.action === "fork" ? "start-work" : "other-threads"),
+      },
     ),
   ),
   t3_thread_configure: McpToolAccess.either(
@@ -387,7 +391,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       }),
     ),
   ),
-  t3_submit_output: McpToolAccess.actsAsCaller((input) =>
+  t3_submit_output: McpToolAccess.actsAsCaller("own-thread", (input) =>
     Effect.gen(function* () {
       const { scope, threads } = yield* readCaller();
       if (scope.thread === undefined) return yield* unavailable();

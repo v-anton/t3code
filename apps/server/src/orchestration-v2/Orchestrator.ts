@@ -136,6 +136,7 @@ import { BACKGROUND_WORK_REFUSALS, userFacingDispatchErrorMessage } from "./User
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { ServerActivation, withoutParentSpan } from "../serverActivation.ts";
 import { recordThreadOpen } from "@t3tools/shared/paletteSearch";
+import { mergeCapabilityProfiles } from "@t3tools/shared/capabilityProfile";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import {
   isAttachmentOnlyBootstrapPrompt,
@@ -245,6 +246,13 @@ import {
   runtimeModeCeilingRefusal,
   threadsStartingWork,
 } from "./DispatchModeLimit.ts";
+import {
+  capabilityCeilingOf,
+  CapabilityLimit,
+  type CapabilityLimitValue,
+  targetCapabilityRefusal,
+  underCapabilityLimit,
+} from "./CapabilityLimit.ts";
 import {
   applyToProjection,
   emptyProjection,
@@ -425,6 +433,16 @@ export class OrchestratorThreadAboveModeLimitError extends Schema.TaggedError<Or
   }
 }
 
+/** The profile of the agent that sent the command does not cover what it would do. */
+export class OrchestratorCapabilityRefusedError extends Schema.TaggedError<OrchestratorCapabilityRefusedError>()(
+  "OrchestratorCapabilityRefusedError",
+  { commandId: CommandId, threadId: ThreadId, reason: Schema.String },
+) {
+  override get message(): string {
+    return this.reason;
+  }
+}
+
 export class OrchestratorProviderSelectionBusyError extends Schema.TaggedError<OrchestratorProviderSelectionBusyError>()(
   "OrchestratorProviderSelectionBusyError",
   { commandId: CommandId, threadId: ThreadId },
@@ -509,6 +527,7 @@ export const OrchestratorV2Error = Schema.Union([
   OrchestratorSubagentThreadReadOnlyError,
   OrchestratorThreadMovedError,
   OrchestratorThreadAboveModeLimitError,
+  OrchestratorCapabilityRefusedError,
   OrchestratorProviderSelectionBusyError,
   OrchestratorRuntimeModeAboveCeilingError,
   OrchestratorSteerBlockedByQuestionError,
@@ -847,6 +866,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.tag.set":
     case "thread.group.set":
     case "thread.tool-overrides.set":
+    case "thread.capability-profiles.set":
     case "thread.visit":
     case "thread.mark-unread":
     case "thread.metadata.update":
@@ -5082,6 +5102,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       branch: command.branch,
       worktreePath: command.worktreePath,
       ...(command.toolOverrides === undefined ? {} : { toolOverrides: command.toolOverrides }),
+      ...(command.capabilityProfiles === undefined
+        ? {}
+        : { capabilityProfiles: command.capabilityProfiles }),
       ...(group === undefined ? {} : { group }),
       activeProviderThreadId: null,
       pullRequests:
@@ -5473,6 +5496,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           | "thread.tag.set"
           | "thread.group.set"
           | "thread.tool-overrides.set"
+          | "thread.capability-profiles.set"
           | "thread.active.reorder"
           | "thread.mark-unread"
           | "thread.metadata.update"
@@ -6365,6 +6389,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
         case "thread.tool-overrides.set":
           return { ...thread, toolOverrides: command.toolOverrides };
+        case "thread.capability-profiles.set":
+          return { ...thread, capabilityProfiles: command.capabilityProfiles };
         case "thread.group.set":
           return groupSnoozedUntil === null
             ? { ...thread, group: command.group }
@@ -6907,8 +6933,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return "thread.active-reordered" as const;
         case "thread.tag.set":
           return "thread.tags-updated" as const;
-        // Like a tag, a group is organization and not activity. Older clients decode this event.
+        // Like a tag, a group or a profile is not activity. Older clients decode this event.
         case "thread.group.set":
+        case "thread.capability-profiles.set":
           return "thread.tags-updated" as const;
         case "thread.tool-overrides.set":
           return "thread.tool-overrides-updated" as const;
@@ -7400,6 +7427,78 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  const refuseCapability = Effect.fnUntraced(function* (
+    caller: CapabilityLimitValue,
+    command: OrchestrationV2ServerCommand,
+    threadId: ThreadId,
+    reason: string,
+  ) {
+    if (caller.refused !== undefined) yield* Ref.set(caller.refused, reason);
+    return yield* new OrchestratorCapabilityRefusedError({
+      commandId: command.commandId,
+      threadId,
+      reason,
+    });
+  });
+
+  /** Read under the lock like the mode limit: the user can lift a thread's profile meanwhile. */
+  const refuseOutsideCapabilityLimit = Effect.fn(
+    "orchestrationV2.dispatch.refuseOutsideCapabilityLimit",
+  )(function* (
+    command: OrchestrationV2ServerCommand,
+    threadId: ThreadId,
+    thread: Parameters<typeof capabilityCeilingOf>[0],
+  ) {
+    const caller = yield* CapabilityLimit;
+    if (caller === undefined) return;
+    const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
+    const refusal = targetCapabilityRefusal(
+      caller,
+      threadId,
+      capabilityCeilingOf(thread, settings, managedPolicy),
+    );
+    if (refusal !== undefined) {
+      return yield* refuseCapability(caller, command, threadId, refusal);
+    }
+  });
+
+  /** The planned events under the caller's profile: what they create carries it, what they change stays in it. */
+  const plannedUnderCapabilityLimit = Effect.fn(
+    "orchestrationV2.dispatch.plannedUnderCapabilityLimit",
+  )(function* (
+    command: OrchestrationV2ServerCommand,
+    events: ReadonlyArray<OrchestrationV2DomainEvent>,
+  ) {
+    const caller = yield* CapabilityLimit;
+    if (caller === undefined) return events;
+    const planned = underCapabilityLimit(caller, events);
+    if ("refusal" in planned) {
+      return yield* refuseCapability(caller, command, commandThreadId(command), planned.refusal);
+    }
+    // Another provider instance can have a broader profile, whether a command switches the
+    // thread to it or a run starts on it.
+    for (const event of planned.events) {
+      if (
+        event.type === "thread.model-selection-updated" ||
+        event.type === "thread.provider-switched"
+      ) {
+        yield* refuseOutsideCapabilityLimit(command, event.threadId, event.payload);
+      } else if (event.type === "run.created") {
+        const created = planned.events.find(
+          (other) => other.type === "thread.created" && other.threadId === event.threadId,
+        );
+        const thread =
+          created?.type === "thread.created" ? created.payload : yield* findThread(event.threadId);
+        if (thread === null) continue;
+        yield* refuseOutsideCapabilityLimit(command, event.threadId, {
+          capabilityProfiles: thread.capabilityProfiles,
+          providerInstanceId: event.payload.providerInstanceId,
+        });
+      }
+    }
+    return planned.events;
+  });
+
   const refuseAboveRuntimeModeCeiling = Effect.fn(
     "orchestrationV2.dispatch.refuseAboveRuntimeModeCeiling",
   )(function* (
@@ -7459,6 +7558,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     // Read under the source's lock; validate the modes copied here, not an earlier read.
     yield* refuseAboveDispatchModeLimit(command, command.sourceThreadId, sourceProjection.thread);
+    yield* refuseOutsideCapabilityLimit(command, command.sourceThreadId, sourceProjection.thread);
     const sourceRun = runForSourcePoint(sourceProjection, command.sourcePoint);
     const sourceDeleted = sourceProjection.thread.deletedAt !== null;
     // A live fork still shows its deleted source's responses, so they can be forked from there.
@@ -7628,6 +7728,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     // The source is unlocked; validate the modes copied here, not an earlier read.
     yield* refuseAboveDispatchModeLimit(command, command.sourceThreadId, sourceProjection.thread);
+    yield* refuseOutsideCapabilityLimit(command, command.sourceThreadId, sourceProjection.thread);
     const targetProjection = yield* projectionStore
       .getThreadRecords(command.targetThreadId, ["runs", "contextTransfers"])
       .pipe(
@@ -11972,6 +12073,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }),
         runtimeMode: command.runtimeMode,
         interactionMode: command.interactionMode,
+        ...(command.capabilityProfiles === undefined
+          ? {}
+          : {
+              capabilityProfiles: [
+                ...mergeCapabilityProfiles(
+                  parentProjection.thread.capabilityProfiles ?? [],
+                  command.capabilityProfiles,
+                ),
+              ],
+            }),
         ...(command.workspaceStrategy === undefined ? {} : { branch: null, worktreePath: null }),
       };
       const task: OrchestrationV2Subagent = {
@@ -19437,6 +19548,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.tag.set":
       case "thread.group.set":
       case "thread.tool-overrides.set":
+      case "thread.capability-profiles.set":
       case "thread.mark-unread":
       case "thread.pull-request.link":
       case "thread.pull-request.unlink":
@@ -19958,14 +20070,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
 
     // Recheck under the lock; the user may have raised modes since sender preflight.
-    const limit = yield* DispatchModeLimit;
-    if (limit !== undefined) {
+    if ((yield* DispatchModeLimit) !== undefined || (yield* CapabilityLimit) !== undefined) {
       // Fork and merge-back sources are unlocked; validate the modes copied by their dispatch.
       const threadId = commandThreadId(command);
       const shell = yield* projectionStore
         .getThreadShell(threadId)
         .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
-      if (shell !== null) yield* refuseAboveDispatchModeLimit(command, threadId, shell);
+      if (shell !== null) {
+        yield* refuseAboveDispatchModeLimit(command, threadId, shell);
+        yield* refuseOutsideCapabilityLimit(command, threadId, shell);
+      }
     }
 
     // The run-end release can lag behind a new send; start the queue first so the send waits behind it.
@@ -19989,6 +20103,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     const plan = yield* dispatchOnce(command, cascadeIds, pendingRestartStop).pipe(
       Effect.tap((planned) => refuseAboveRuntimeModeCeiling(command, planned.events)),
+      Effect.flatMap((planned) =>
+        plannedUnderCapabilityLimit(command, planned.events).pipe(
+          Effect.map((events) => ({ ...planned, events })),
+        ),
+      ),
       Effect.filterOrFail(
         (planned) =>
           planned.events.length > 0 ||
@@ -20025,6 +20144,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // would block the retry.
           if (
             cause._tag === "OrchestratorThreadAboveModeLimitError" ||
+            cause._tag === "OrchestratorCapabilityRefusedError" ||
             cause._tag === "OrchestratorRuntimeModeAboveCeilingError" ||
             cause._tag === "OrchestratorSteerBlockedByQuestionError"
           ) {

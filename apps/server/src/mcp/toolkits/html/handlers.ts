@@ -83,7 +83,7 @@ const handlers = {
       };
     }),
   ),
-  html_render: McpToolAccess.actsAsCaller((input) =>
+  html_render: McpToolAccess.actsAsCaller("own-thread", (input) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const { thread } = yield* McpInvocationContext.requireThreadScope(scope, "html_render");
@@ -101,10 +101,10 @@ const handlers = {
   ),
 } satisfies McpToolAccess.Handlers<typeof HtmlToolkit.tools>;
 
-export const layerPreview = McpToolAccess.toLayer(HtmlPreviewToolkit, {
+export const layerPreview = McpToolAccess.toLayer("html", HtmlPreviewToolkit, {
   html_preview: handlers.html_preview,
 });
 
-export const layerRender = McpToolAccess.toLayer(HtmlRenderToolkit, {
+export const layerRender = McpToolAccess.toLayer("html", HtmlRenderToolkit, {
   html_render: handlers.html_render,
 });

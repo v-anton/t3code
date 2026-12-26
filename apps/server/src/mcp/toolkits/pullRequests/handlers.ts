@@ -1865,4 +1865,4 @@ const make = Effect.gen(function* () {
   } satisfies McpToolAccess.Handlers<typeof PullRequestsToolkit.tools>;
 });
 
-export const layer = McpToolAccess.toLayer(PullRequestsToolkit, make);
+export const layer = McpToolAccess.toLayer("pull-requests", PullRequestsToolkit, make);

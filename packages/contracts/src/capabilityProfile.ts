@@ -1,0 +1,72 @@
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+
+import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+
+export const CapabilityPreset = Schema.Literals(["reviewer", "implementer", "deployer"]);
+export type CapabilityPreset = typeof CapabilityPreset.Type;
+
+/** Groups of T3 tools a profile can name. No tool shares a name with one: every tool has a `_`. */
+export const CapabilityToolkit = Schema.Literals([
+  "attachments",
+  "browser",
+  "devices",
+  "environment",
+  "feedback",
+  "html",
+  "issues",
+  "messages",
+  /** Threads, delegated and scheduled tasks, projects, linked environments and workflows. */
+  "orchestration",
+  "pull-requests",
+  "theme",
+  "widgets",
+  "worktrees",
+]);
+export type CapabilityToolkit = typeof CapabilityToolkit.Type;
+
+export const CAPABILITY_PROFILE_MAX_NAMES = 32;
+const CapabilityNames = Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(64))).check(
+  Schema.isMaxLength(CAPABILITY_PROFILE_MAX_NAMES),
+);
+
+/**
+ * Which T3 MCP tools an agent may use. It limits those tools only: the agent's shell, its native
+ * tools, and other MCP servers are out of its reach, so it is not a sandbox.
+ */
+export const CapabilityProfile = Schema.Struct({
+  preset: Schema.optional(CapabilityPreset),
+  allow: Schema.optional(
+    CapabilityNames.annotate({
+      description:
+        "T3 tools or toolkits to add to the preset, or without one the only ones allowed.",
+    }),
+  ),
+  deny: Schema.optional(
+    CapabilityNames.annotate({ description: "T3 tools or toolkits to refuse. Beats allow." }),
+  ),
+  paths: Schema.optional(
+    Schema.Literal("workspace").annotate({
+      description: "T3 tools open files only inside the thread's worktree or project folder.",
+    }),
+  ),
+});
+export type CapabilityProfile = typeof CapabilityProfile.Type;
+
+/** What an unreadable profile decodes to: it allows nothing, so a limit is never lost to a bad value. */
+export const UNREADABLE_CAPABILITY_PROFILE: CapabilityProfile = { allow: [] };
+
+export const StoredCapabilityProfile = CapabilityProfile.pipe(
+  Schema.catchDecoding(() => Effect.succeedSome(UNREADABLE_CAPABILITY_PROFILE)),
+);
+
+/** A thread inherits every profile above it, and a tool needs all of them to allow it. */
+export const CAPABILITY_PROFILES_MAX = 8;
+export const CapabilityProfiles = Schema.Array(CapabilityProfile).check(
+  Schema.isMaxLength(CAPABILITY_PROFILES_MAX),
+);
+export type CapabilityProfiles = typeof CapabilityProfiles.Type;
+
+export const StoredCapabilityProfiles = Schema.Array(StoredCapabilityProfile).pipe(
+  Schema.catchDecoding(() => Effect.succeedSome([UNREADABLE_CAPABILITY_PROFILE])),
+);

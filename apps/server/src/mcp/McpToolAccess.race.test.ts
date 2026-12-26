@@ -94,7 +94,7 @@ const renameRacingTheUser = (threadId: ThreadId, userRaises: boolean) =>
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const threads = yield* ThreadManagement.ThreadManagementService;
     const raised = yield* Ref.make(false);
-    const handlers = McpToolAccess.toLayer(RenameToolkit, {
+    const handlers = McpToolAccess.toLayer("orchestration", RenameToolkit, {
       rename: McpToolAccess.writesThreads(
         (input) => [input.threadId],
         (input) =>

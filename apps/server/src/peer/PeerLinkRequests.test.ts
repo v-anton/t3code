@@ -81,7 +81,9 @@ const serveBox = servePeer(
   box,
   McpHttpServer.toolkitRegistration(
     NoTools,
-    McpToolAccess.toLayer(NoTools, { noop: McpToolAccess.reads(() => Effect.succeed({})) }),
+    McpToolAccess.toLayer("orchestration", NoTools, {
+      noop: McpToolAccess.reads(() => Effect.succeed({})),
+    }),
   ),
 );
 

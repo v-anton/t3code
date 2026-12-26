@@ -321,7 +321,7 @@ const handlers = {
       };
     }).pipe(Effect.mapError(toolError)),
   ),
-  device_open: McpToolAccess.actsAsCaller((input) =>
+  device_open: McpToolAccess.actsAsCaller("screen", (input) =>
     Effect.gen(function* () {
       const scope = yield* requireDeviceAccess;
       const devices = yield* DeviceService.DeviceService;
@@ -461,7 +461,7 @@ const handlers = {
       };
     }).pipe(Effect.mapError(toolError)),
   ),
-  device_close: McpToolAccess.actsAsCaller((input) =>
+  device_close: McpToolAccess.actsAsCaller("screen", (input) =>
     Effect.gen(function* () {
       const scope = yield* requireDeviceAccess;
       const devices = yield* DeviceService.DeviceService;
@@ -502,8 +502,12 @@ function pngDimensions(png: Uint8Array): { width: number; height: number } {
 
 const { device_screenshot, ...standardHandlers } = handlers;
 
-export const layerStandard = McpToolAccess.toLayer(DeviceStandardToolkit, standardHandlers);
+export const layerStandard = McpToolAccess.toLayer(
+  "devices",
+  DeviceStandardToolkit,
+  standardHandlers,
+);
 
-export const layerScreenshot = McpToolAccess.toLayer(DeviceScreenshotToolkit, {
+export const layerScreenshot = McpToolAccess.toLayer("devices", DeviceScreenshotToolkit, {
   device_screenshot,
 });

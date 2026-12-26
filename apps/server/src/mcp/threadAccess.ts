@@ -23,6 +23,7 @@ import {
   threadLinkCandidates,
   threadLinkRefs,
 } from "@t3tools/shared/threadLinks";
+import type { CapabilityCeiling } from "@t3tools/shared/capabilityProfile";
 import { hasPendingBackgroundSubagent } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -31,6 +32,7 @@ import * as Hex from "effect/encoding/Hex";
 import * as Option from "effect/Option";
 
 import type { OrchestratorV2Error } from "../orchestration-v2/Orchestrator.ts";
+import { targetCapabilityRefusal } from "../orchestration-v2/CapabilityLimit.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
@@ -186,6 +188,8 @@ export const dispatchFailure = (
 export interface CallerLimits {
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
+  /** The caller's T3 tool profile, which a call to a linked environment must carry too. */
+  readonly ceiling: CapabilityCeiling;
 }
 
 export interface Caller {
@@ -209,12 +213,13 @@ export const readCaller = Effect.fn("mcp.readCaller")(function* () {
 export const loadCaller = Effect.fn("mcp.loadCaller")(function* () {
   const scope = yield* McpInvocationContext.McpInvocationContext;
   const threads = yield* ThreadManagement.ThreadManagementService;
+  const ceiling = scope.profiled?.ceiling ?? [];
   if (scope.thread === undefined) {
     return {
       scope,
       threads,
       caller: undefined,
-      limits: McpInvocationContext.clientModeCeiling(scope.client),
+      limits: { ...McpInvocationContext.clientModeCeiling(scope.client), ceiling },
     } satisfies Caller;
   }
   const caller = yield* threads
@@ -230,7 +235,7 @@ export const loadCaller = Effect.fn("mcp.loadCaller")(function* () {
     scope,
     threads,
     caller,
-    limits: { runtimeMode: caller.runtimeMode, interactionMode: caller.interactionMode },
+    limits: { runtimeMode: caller.runtimeMode, interactionMode: caller.interactionMode, ceiling },
   } satisfies Caller;
 });
 
@@ -246,7 +251,7 @@ const refusedByLinkAccess = (
     isRuntimeModeAbove(client.narrowedTo.runtimeMode, client.access));
 
 export const assertTargetWithinLimits = (
-  limits: CallerLimits,
+  limits: McpInvocationContext.ClientModes,
   target: Pick<OrchestrationV2ThreadShell, "id" | "runtimeMode" | "interactionMode">,
   client?: McpInvocationContext.McpClientCaller,
 ) =>
@@ -263,6 +268,20 @@ export const assertTargetWithinLimits = (
         }),
     ),
   );
+
+/** A profiled caller acts on a thread only when the thread's own profile allows no more than its own. */
+export const assertTargetUnderProfile = (
+  { scope: { profiled } }: Pick<Caller, "scope">,
+  target: Pick<OrchestrationV2ThreadShell, "id" | "capabilityProfiles" | "providerInstanceId">,
+) => {
+  const message =
+    profiled === undefined
+      ? undefined
+      : targetCapabilityRefusal(profiled, target.id, profiled.ceilingOf(target));
+  return message === undefined
+    ? Effect.void
+    : Effect.fail(new OrchestratorMcpFailure({ code: "capability_denied", message }));
+};
 
 /** Sends refuse provider-run subagents before any dispatch or claim, so the refusal can name the parent. */
 export const assertSendableThread = (

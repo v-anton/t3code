@@ -71,6 +71,7 @@ export function resolveAttachmentReferences(
 }
 
 export const layer = McpToolAccess.toLayer(
+  "attachments",
   AttachmentToolkit,
   Effect.gen(function* () {
     const sendToThread = yield* ThreadMessageIntake.makeAttachmentSender;
@@ -80,6 +81,7 @@ export const layer = McpToolAccess.toLayer(
       // A pending upload belongs to its caller until a send claims it, so
       // linked callers may stage the uploads their own sends need.
       t3_attachment_prepare_upload: McpToolAccess.writes(
+        "own-thread",
         (input) =>
           Effect.gen(function* () {
             const result = yield* Upload.issueAttachmentUploadUrl(input.upload).pipe(
@@ -99,6 +101,7 @@ export const layer = McpToolAccess.toLayer(
         { linkedCallers: "allowed" },
       ),
       t3_attachment_discard: McpToolAccess.writes(
+        "own-thread",
         (input) =>
           Effect.gen(function* () {
             const scope = yield* McpInvocationContext.McpInvocationContext;

@@ -14,8 +14,9 @@ const toFailure = (error: HomeWidgetError) =>
 
 const linkedCallers = { refused: "change this environment's Home Screen widgets" } as const;
 
-export const layer = McpToolAccess.toLayer(HomeWidgetToolkit, {
+export const layer = McpToolAccess.toLayer("widgets", HomeWidgetToolkit, {
   t3_widget_set: McpToolAccess.writes(
+    "environment",
     ({ id, title, elements }) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
@@ -34,6 +35,7 @@ export const layer = McpToolAccess.toLayer(HomeWidgetToolkit, {
     ),
   ),
   t3_widget_delete: McpToolAccess.writes(
+    "environment",
     ({ id }) =>
       HomeWidgets.HomeWidgetService.pipe(
         Effect.flatMap((widgets) => widgets.delete(id)),

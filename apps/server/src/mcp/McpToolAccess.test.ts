@@ -305,8 +305,10 @@ const ran = Effect.succeed({ ran: "ran" });
 const probeHandlers: McpToolAccess.Handlers<typeof ProbeToolkit.tools> = {
   reads: McpToolAccess.reads(() => ran),
   reads_as_caller: McpToolAccess.readsAsCaller(() => ran),
-  acts_as_caller: McpToolAccess.actsAsCaller(() => ran),
-  writes: McpToolAccess.writes(() => ran, { linkedCallers: { refused: "drive the probe" } }),
+  acts_as_caller: McpToolAccess.actsAsCaller("own-thread", () => ran),
+  writes: McpToolAccess.writes("environment", () => ran, {
+    linkedCallers: { refused: "drive the probe" },
+  }),
   writes_with_capability: McpToolAccess.writesWithCapability(() => ran),
   writes_threads: McpToolAccess.writesThreads(
     (input) => [input.threadId],
@@ -320,18 +322,18 @@ const probeHandlers: McpToolAccess.Handlers<typeof ProbeToolkit.tools> = {
   writes_environment: McpToolAccess.writesEnvironment(() => ran),
   writes_owner_work: McpToolAccess.writesOwnerWork("drive owner work", () => ran),
 };
-const layerProbeHandlers = McpToolAccess.toLayer(ProbeToolkit, probeHandlers);
+const layerProbeHandlers = McpToolAccess.toLayer("orchestration", ProbeToolkit, probeHandlers);
 
 const unchecked = () => ran;
 
 // `@ts-expect-error` fails the build if one ever compiles. Never called.
 export const refusedAtCompileTime = () => {
-  McpToolAccess.toLayer(ProbeToolkit, {
+  McpToolAccess.toLayer("orchestration", ProbeToolkit, {
     ...probeHandlers,
     // @ts-expect-error a handler that skips its declaration
     reads: unchecked,
   });
-  McpToolAccess.toLayer(ProbeToolkit, {
+  McpToolAccess.toLayer("orchestration", ProbeToolkit, {
     ...probeHandlers,
     // @ts-expect-error a declaration's fields copied onto an unchecked handler
     reads: Object.assign(
@@ -561,7 +563,7 @@ it.layer(probeServer())("local tool access", (it) => {
       const built = yield* HistoryToolkit.pipe(
         Effect.provide(
           McpToolAccess.HandlersLayer.layer(
-            McpToolAccess.toLayer(HistoryToolkit, {
+            McpToolAccess.toLayer("orchestration", HistoryToolkit, {
               reads: McpToolAccess.readsHistory(() =>
                 Effect.gen(function* () {
                   mostRunning = Math.max(mostRunning, ++running);
@@ -642,9 +644,9 @@ const makeLinkedProbeServer = () => {
   );
   return McpHttpServer.toolkitRegistration(
     LinkedProbeToolkit,
-    McpToolAccess.toLayer(LinkedProbeToolkit, {
+    McpToolAccess.toLayer("orchestration", LinkedProbeToolkit, {
       reads: McpToolAccess.reads(ranHere),
-      writes: McpToolAccess.writes(ranHere),
+      writes: McpToolAccess.writes("environment", ranHere),
       writes_with_capability: McpToolAccess.writesWithCapability(ranHere),
       writes_threads: McpToolAccess.writesThreads((input) => [input.threadId], ranHere),
       starts_threads: McpToolAccess.startsThreads((input) => input, ranHere, "stamped"),
@@ -734,7 +736,7 @@ it.effect("refuses to build a thread-bound tool that outside clients would be of
     const CallerToolkit = Toolkit.make(Tool.make("reads_as_caller", probe));
     const built = yield* Layer.build(
       McpToolAccess.HandlersLayer.layer(
-        McpToolAccess.toLayer(CallerToolkit, {
+        McpToolAccess.toLayer("orchestration", CallerToolkit, {
           reads_as_caller: McpToolAccess.readsAsCaller(() => ran),
         }),
       ),

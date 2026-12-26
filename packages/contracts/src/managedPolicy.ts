@@ -2,6 +2,7 @@ import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
 import { CliArgsString, isNonBlank, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { CapabilityProfile } from "./capabilityProfile.ts";
 import { ProviderDriverKind, ProviderInstanceEnvironmentVariableName } from "./providerInstance.ts";
 import { isRuntimeModeAbove, RuntimeMode } from "./providerPolicy.ts";
 
@@ -89,6 +90,8 @@ export const ManagedPolicyLimits = Schema.Struct({
   linkedEnvironments: Schema.optionalKey(Schema.Boolean),
   /** `false` leaves MCP sign-in and command server startup to the agents. */
   mcpGateway: Schema.optionalKey(Schema.Boolean),
+  /** Limits the T3 tools of every agent and MCP client here. A profile that cannot be read stops the server. */
+  capabilityProfile: Schema.optionalKey(CapabilityProfile),
   providers: Schema.optionalKey(ManagedProviderLimits),
   updates: Schema.optionalKey(ManagedUpdatesPolicy),
 });
@@ -107,6 +110,7 @@ export const ManagedPolicySummaryLimits = Schema.Struct({
   worktreeLayoutCommands: Schema.optionalKey(Schema.Boolean),
   linkedEnvironments: Schema.optionalKey(Schema.Boolean),
   mcpGateway: Schema.optionalKey(Schema.Boolean),
+  capabilityProfile: Schema.optionalKey(CapabilityProfile),
   providers: Schema.optionalKey(
     Schema.Struct({
       /** Absent means every driver is allowed. */
