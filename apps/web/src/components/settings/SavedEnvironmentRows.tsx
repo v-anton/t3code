@@ -60,7 +60,11 @@ import {
 } from "~/versionSkew";
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import { useT3ConnectTurnOn } from "~/cloud/useT3ConnectTurnOn";
-import { accessSettingTarget, tunnelOffQuestion } from "@t3tools/client-runtime/access-settings";
+import {
+  accessSettingTarget,
+  HOLD_PHONE_ALERTS_DESCRIPTION,
+  tunnelOffQuestion,
+} from "@t3tools/client-runtime/access-settings";
 import { requestConfirmDialog } from "~/confirmDialog";
 import { useAccessSettingsEnvironment } from "./AccessSettingsSection";
 import { useCloudLinkController } from "~/cloud/useCloudLinkController";
@@ -714,6 +718,8 @@ function ConfiguredCloudLinkRow({
     accessSettings?.connection.throughTunnel === true
       ? (accessSettingTarget("tunnel", accessSettings)?.blocked.off ?? null)
       : null;
+  const holdAlerts =
+    accessSettings === undefined ? null : accessSettingTarget("alerts", accessSettings);
   // Turning on needs relay configuration permission; turning off works from anywhere.
   const showSwitch = turnOn.kind !== "on-host" || managedTunnelActive;
   const [isUpdating, setIsUpdating] = useState(false);
@@ -935,6 +941,26 @@ function ConfiguredCloudLinkRow({
                 onCheckedChange={(enabled) => void updatePublishAgentActivity(enabled)}
               />
             )
+          }
+        />
+      )}
+      {holdAlerts === null ? null : (
+        <SettingsRow
+          title={setting("hold-phone-alerts").title}
+          description={messages(HOLD_PHONE_ALERTS_DESCRIPTION)}
+          managed={connectDenial}
+          control={
+            <CloudLinkSwitch
+              ariaLabel={setting("hold-phone-alerts").title}
+              checked={holdAlerts.on}
+              disabled={holdAlerts.blocked.on !== null}
+              disabledReason={
+                holdAlerts.blocked.on === null ? null : messages(holdAlerts.blocked.on)
+              }
+              onCheckedChange={(enabled) =>
+                updateEnvironmentSettings({ holdPhoneAlertsWhileActive: enabled })
+              }
+            />
           }
         />
       )}

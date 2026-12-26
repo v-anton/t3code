@@ -2,6 +2,7 @@ import {
   AuthRelayConfigureScope,
   AuthRelayReadScope,
   AuthRelayWriteScope,
+  AuthSettingsWriteScope,
 } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -44,7 +45,13 @@ import type { SwitchTarget } from "./scopedSwitch.ts";
 import { type AtomCommand, type AtomCommandResult, runAtomCommand } from "./state/runtime.ts";
 import { cloudChangeReplacesLink, isManagedTunnelActive } from "./t3ConnectState.ts";
 
-export type AccessSettingId = "approval" | "tunnel" | "preview" | "activity" | "webhooks";
+export type AccessSettingId =
+  | "approval"
+  | "tunnel"
+  | "preview"
+  | "activity"
+  | "alerts"
+  | "webhooks";
 
 /** The switches of Sharing & access in their order, with one line that says what each is for. */
 export const ACCESS_SETTINGS: ReadonlyArray<{
@@ -73,11 +80,32 @@ export const ACCESS_SETTINGS: ReadonlyArray<{
     description: msg("Send it to your phones"),
   },
   {
+    id: "alerts",
+    label: msg("Hold phone alerts while I'm active"),
+    description: msg("Send them if you leave"),
+  },
+  {
     id: "webhooks",
     label: msg("Hold webhooks"),
     description: msg("Deliver them when it's back"),
   },
 ];
+
+/** The "alerts" switch in full, for a row or footer with room for more than one line. */
+export const HOLD_PHONE_ALERTS_DESCRIPTION = msg(
+  "Your phone stays quiet while you use T3 Code on web or desktop. It alerts you if you leave something unanswered.",
+);
+
+const SERVER_SETTING_PATCHES: Partial<
+  Record<AccessSettingId, (on: boolean) => ServerSettingsPatch>
+> = {
+  approval: (on) => ({ requireConnectDeviceApproval: on }),
+  preview: (on) => ({ enablePreviewTunnel: on }),
+  alerts: (on) => ({ holdPhoneAlertsWhileActive: on }),
+};
+
+/** Saved with the environment's T3 Connect link, so only a signed-in client can change it. */
+export const isCloudLinkSetting = (id: AccessSettingId): boolean => !(id in SERVER_SETTING_PATCHES);
 
 /** What the access settings of one environment are read from. */
 export interface AccessSettingsEnvironment {
@@ -116,7 +144,7 @@ const pendingAccessChangesAtom = Atom.make<ReadonlyArray<PendingAccessChange>>([
 
 /** What a switch is read from, by identity: it is replaced when the environment reports again. */
 const settingSource = (id: AccessSettingId, { config, link }: AccessSettingsEnvironment): unknown =>
-  id === "approval" || id === "preview" ? (config?.settings ?? null) : link;
+  isCloudLinkSetting(id) ? link : (config?.settings ?? null);
 
 function withPendingChanges(
   entry: AccessSettingsEnvironment,
@@ -233,7 +261,8 @@ const HOST_ONLY = msg("Turn it on at the computer");
 
 /**
  * An environment's value for a switch, or null where the switch means nothing: an older server
- * without the setting, no tunnel to approve devices or hold webhooks for, or no answer yet.
+ * without the setting, no tunnel to approve devices or hold webhooks for, no published activity to
+ * alert a phone about, or no answer yet.
  */
 export function accessSettingTarget(
   id: AccessSettingId,
@@ -318,6 +347,14 @@ function reportedTarget(
           off: denied ?? relay,
         },
       };
+    case "alerts":
+      return publish && config?.environment.capabilities.holdPhoneAlertsSetting === true
+        ? both(
+            config.settings.holdPhoneAlertsWhileActive,
+            policyLock(config.managedPolicy, "connect", "holdPhoneAlertsWhileActive") ??
+              (scopes.includes(AuthSettingsWriteScope) ? null : NOT_YOURS),
+          )
+        : null;
     case "webhooks":
       return tunnel && link.holdWebhooksWhileOffline !== undefined
         ? both(link.holdWebhooksWhileOffline, denied ?? relay)
@@ -471,9 +508,9 @@ export function createAccessSettingWriter(app: {
     on: boolean,
     resolve: M,
   ) =>
-    id === "approval" || id === "preview"
-      ? writeNow(id, environment, on, resolve)
-      : withFreshLink(environment.environmentId, () => writeNow(id, environment, on, resolve));
+    isCloudLinkSetting(id)
+      ? withFreshLink(environment.environmentId, () => writeNow(id, environment, on, resolve))
+      : writeNow(id, environment, on, resolve);
   const writeNow = async (
     id: AccessSettingId,
     { environmentId, label }: Pick<AccessEnvironment, "environmentId" | "label">,
@@ -485,19 +522,12 @@ export function createAccessSettingWriter(app: {
     const target = accessSettingTarget(id, current);
     const blocked = on ? target?.blocked.on : target?.blocked.off;
     if (blocked != null) return { refused: blocked };
-    if (id === "approval" || id === "preview") {
+    const patch = SERVER_SETTING_PATCHES[id]?.(on);
+    if (patch !== undefined) {
       return runAtomCommand(
         registry,
         app.updateSettings,
-        {
-          environmentId,
-          input: {
-            patch:
-              id === "approval"
-                ? { requireConnectDeviceApproval: on }
-                : { enablePreviewTunnel: on },
-          },
-        },
+        { environmentId, input: { patch } },
         quiet,
       );
     }

@@ -249,6 +249,7 @@ function settingsSections(input: {
           title: m(msg("Sharing & access")),
           disabled: input.environmentCount === 0,
           terms: [
+            msg("Hold phone alerts while I'm active"),
             msg({ context: "settings search keyword" })`pair`,
             msg({ context: "settings search keyword" })`pairing link`,
             msg({ context: "settings search keyword" })`QR code`,

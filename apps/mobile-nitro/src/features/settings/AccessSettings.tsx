@@ -7,7 +7,9 @@ import {
   type AccessSettingsEnvironment,
   createAccessSettingsAtom,
   createAccessSettingWriter,
+  HOLD_PHONE_ALERTS_DESCRIPTION,
   isAccessSettingSaving,
+  isCloudLinkSetting,
   tunnelOffQuestion,
   tunnelProblems,
 } from "@t3tools/client-runtime/access-settings";
@@ -81,6 +83,7 @@ const ICONS: Record<AccessSettingId, string> = {
   tunnel: "globe",
   preview: "desktopcomputer",
   activity: "bell.badge",
+  alerts: "moon",
   webhooks: "tray.and.arrow.down",
 };
 
@@ -103,12 +106,19 @@ export function AccessSettingsSection(props: {
     props.environments.some(({ environmentId }) => environmentId === environment.environmentId),
   );
   return (
-    <GroupedSection separated title={m(msg("Settings"))}>
+    <GroupedSection
+      separated
+      title={m(msg("Settings"))}
+      footer={
+        accessSettingPresence("alerts", settings) === "shown"
+          ? m(HOLD_PHONE_ALERTS_DESCRIPTION)
+          : undefined
+      }
+    >
       {ACCESS_SETTINGS.map(({ id, label, description }) => {
-        const account = id === "tunnel" || id === "activity" || id === "webhooks";
         const presence = accessSettingPresence(id, settings);
         if (presence === "hidden") return null;
-        if (account && !signedIn) {
+        if (isCloudLinkSetting(id) && !signedIn) {
           return id === "tunnel" ? (
             <MatrixListRow
               key={id}
