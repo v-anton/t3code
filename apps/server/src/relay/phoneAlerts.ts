@@ -1,5 +1,6 @@
 import { ForwardCompatibleArray, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { RelayAgentAwarenessPhase } from "@t3tools/contracts/relay";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -17,6 +18,8 @@ export interface PhoneAlert {
   readonly phase: RelayAgentAwarenessPhase;
   /** The request or run behind the state. */
   readonly sourceId: string | null;
+  /** From when the owner could see it, in epoch ms. A restart forgets who saw what before it. */
+  since: number;
   /** The relay rejects an id it already applied, so a retry that reuses it cannot alert twice. */
   proofId: string;
   /**
@@ -64,11 +67,13 @@ export const makePhoneAlerts = Effect.fnUntraced(function* (
     Effect.map(Option.getOrElse((): typeof SavedPhoneAlerts.Type => [])),
     Effect.orElseSucceed((): typeof SavedPhoneAlerts.Type => []),
   );
+  const loadedAt = yield* Clock.currentTimeMillis;
   const requests = new Map<ThreadId, PhoneAlert>();
   const results = new Map<ThreadId, PhoneAlert>();
   for (const { threadId, ...alert } of saved) {
     (isWaitingPhase(alert.phase) ? requests : results).set(threadId, {
       ...alert,
+      since: loadedAt,
       sentUpdatedAt: null,
     });
   }

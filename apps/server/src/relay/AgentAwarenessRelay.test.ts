@@ -1520,6 +1520,14 @@ const makeHost = Effect.fnUntraced(function* ({
       }),
     ),
     answer: change({ pendingRuntimeRequest: null }),
+    startBackgroundWork: change({
+      pendingBackgroundTasks: [{ kind: "subagent", taskId: "task", description: "Subagent" }],
+    }),
+    /** Leaves the thread's own time alone, as when a watched pull request's checks finish. */
+    endBackgroundWork: Effect.suspend(() => {
+      current = { ...current, pendingBackgroundTasks: [] };
+      return server.relay.publishThread(THREAD_ID);
+    }),
     /** A subagent asks, which leaves the thread's own times alone. */
     askFromSubagent: changeChild(),
     answerSubagent: changeChild({ pendingRuntimeRequest: null }),
@@ -1624,6 +1632,73 @@ describe("phone alerts while the owner is present", () => {
         Effect.all([finish, wait(2), open, wait(10), leave, wait(30)]),
       alerts: [],
       sent: [null],
+    },
+    {
+      name: "opening a thread while a subagent works on does not count as reading its result",
+      run: ({ finish, wait, startBackgroundWork, open, endBackgroundWork, leave }) =>
+        Effect.all([
+          finish,
+          wait(2),
+          startBackgroundWork,
+          open,
+          wait(60),
+          endBackgroundWork,
+          wait(10),
+          leave,
+          wait(30),
+        ]),
+      alerts: ["completed"],
+      sent: ["completed"],
+    },
+    {
+      name: "opening a side chat while a subagent works on does not count as reading its result",
+      sideChat: true,
+      run: ({ finish, wait, startBackgroundWork, open, endBackgroundWork, leave }) =>
+        Effect.all([
+          finish,
+          wait(2),
+          startBackgroundWork,
+          open,
+          wait(60),
+          endBackgroundWork,
+          wait(10),
+          leave,
+          wait(30),
+        ]),
+      alerts: ["completed"],
+      sent: ["completed"],
+    },
+    {
+      name: "a held result alerts once after a pull request's checks ran again",
+      run: ({ finish, wait, startBackgroundWork, endBackgroundWork, leave }) =>
+        Effect.all([
+          finish,
+          wait(10),
+          startBackgroundWork,
+          wait(180),
+          endBackgroundWork,
+          wait(10),
+          leave,
+          wait(30),
+        ]),
+      alerts: ["completed"],
+      sent: ["running", "completed"],
+    },
+    {
+      name: "a result already read stays silent after a pull request's checks ran again",
+      run: ({ finish, wait, open, startBackgroundWork, endBackgroundWork, leave }) =>
+        Effect.all([
+          finish,
+          wait(10),
+          open,
+          startBackgroundWork,
+          leave,
+          wait(60),
+          endBackgroundWork,
+          wait(30),
+        ]),
+      alerts: [],
+      sent: ["running", null],
     },
     {
       name: "a result shown to an owner who keeps working stays silent and clears the card",
@@ -1800,6 +1875,13 @@ describe("phone alerts while the owner is present", () => {
     {
       name: "a restart keeps a held result, and alerts if no client returns",
       run: ({ finish, wait, restart }) => Effect.all([finish, wait(10), restart, wait(60)]),
+      alerts: ["completed"],
+      sent: ["completed"],
+    },
+    {
+      name: "input from before a restart does not read the result it held",
+      run: ({ walkAway, wait, finish, show, restart }) =>
+        Effect.all([walkAway, wait(60), finish, show, wait(5), restart, walkAway, show, wait(170)]),
       alerts: ["completed"],
       sent: ["completed"],
     },

@@ -17,6 +17,7 @@ import {
 import {
   type SubagentRequestAwareness,
   projectThreadAwarenessV2,
+  resolveThreadAwarenessPhaseV2,
   subagentUserWait,
   turnItemCanChangeUserWait,
 } from "@t3tools/shared/agentAwareness";
@@ -532,6 +533,9 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
   // the sweep owes one a re-publish, and until that publish succeeds, so a failed one is retried.
   // A held alert takes its thread out, so a card that still says running then is due as well.
   const heartbeatDueByWorkingThread = new Map<ThreadId, boolean>();
+  // Threads that background work kept running after their run ended. Their result shows only once
+  // that work ends, and no stored time says when that was.
+  const workingPastRun = new Set<ThreadId>();
   // Android keys alerts by phase and time. Keep each child's first alert time
   // even when a sibling's newer request temporarily takes over the parent row.
   const subagentRequests = new Map<ThreadId, WaitingChild>();
@@ -667,6 +671,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     cachedRelayClient = undefined;
     publishConfirmDeadlines.clear();
     heartbeatDueByWorkingThread.clear();
+    workingPastRun.clear();
     yield* Ref.set(publishedStateByThreadRef, new Map());
   });
 
@@ -807,6 +812,12 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     const result =
       recorded?.sourceId === Option.getOrNull(thread)?.latestRunId ? recorded : undefined;
     if (result === undefined) results.delete(threadId);
+    if (threadShell !== null && resolveThreadAwarenessPhaseV2(threadShell, null) === "running") {
+      // A result once shown stays the same result, as when a pull request's checks run again.
+      const notYetShown = result === undefined || result.status === "confirming";
+      if (threadShell.latestRunCompletedAt !== null && notYetShown) workingPastRun.add(threadId);
+      else workingPastRun.delete(threadId);
+    }
     const untoldResult = result !== undefined && isUntold(result) ? result : undefined;
     const isSettled = threadShell?.settledOverride === "settled";
     if (
@@ -1034,14 +1045,17 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     if (!isRequest && !isResultPhase(state.phase)) return undefined;
     const alerts = isRequest ? requests : results;
     let alert = alerts.get(threadId);
+    const nowMs = yield* Clock.currentTimeMillis;
+    const workedPastRun = !isRequest && workingPastRun.delete(threadId);
     if (alert?.phase !== state.phase) {
-      const nowMs = yield* Clock.currentTimeMillis;
+      const runEndedAt = Option.getOrNull(thread)?.latestRunCompletedAt?.epochMilliseconds;
       const childAlert = snapshot.subagentWait?.child.alert;
       const toldForChild =
         childAlert !== undefined && childAlert.requestId === snapshot.subagentWait?.requestId;
       alert = {
         phase: state.phase,
         sourceId,
+        since: isRequest || workedPastRun || runEndedAt === undefined ? nowMs : runEndedAt,
         proofId: yield* random.uuidV4(),
         status:
           // A result this old only fills the card, as after linking: the relay will not alert.
@@ -1054,14 +1068,14 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
         sentUpdatedAt: toldForChild ? childAlert.updatedAt : state.updatedAt,
       };
       alerts.set(threadId, alert);
+    } else if (workedPastRun) {
+      alert.since = nowMs;
     }
-    const completedAt = Option.getOrNull(thread)?.latestRunCompletedAt;
     if (
       !isRequest &&
       isUntold(alert) &&
-      completedAt != null &&
       (yield* holdEnabled) &&
-      (yield* backgroundPolicy.ownerSawResult(threadId, completedAt))
+      (yield* backgroundPolicy.ownerSawResult(threadId, alert.since))
     ) {
       alert.status = "read";
     }

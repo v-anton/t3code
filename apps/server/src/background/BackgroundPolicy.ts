@@ -60,13 +60,11 @@ export class BackgroundPolicy extends Context.Service<
       view: "deliberate" | "automatic",
     ) => Effect.Effect<void>;
     /**
-     * The owner saw the result a thread completed with. An automatic view counts only with later
-     * input in the same session, since nobody may be at that window. False when in doubt.
+     * The owner saw the result a thread has shown since that epoch millisecond. An automatic view
+     * counts only with later input in the same session, since nobody may be at that window. False
+     * when in doubt.
      */
-    readonly ownerSawResult: (
-      threadId: ThreadId,
-      completedAt: DateTime.Utc,
-    ) => Effect.Effect<boolean>;
+    readonly ownerSawResult: (threadId: ThreadId, sinceMs: number) => Effect.Effect<boolean>;
   }
 >()("t3/background/BackgroundPolicy") {}
 
@@ -458,18 +456,17 @@ export const make = Effect.fn("background.policy.make")(function* () {
       setNewest(viewedAt, threadId, nowMs, MAX_VIEWED_THREADS);
     });
 
-  const ownerSawResult: BackgroundPolicy["Service"]["ownerSawResult"] = (threadId, completedAt) =>
+  const ownerSawResult: BackgroundPolicy["Service"]["ownerSawResult"] = (threadId, sinceMs) =>
     Effect.map(Clock.currentTimeMillis, (nowMs) => {
-      const completedAtMs = DateTime.toEpochMillis(completedAt);
       // A time ahead of the clock is from before the clock was set back.
       const isBetween = (atMs: number | undefined, fromMs: number) =>
         atMs !== undefined && atMs >= fromMs && atMs <= nowMs;
       return (
-        isBetween(deliberatelyViewedAt.get(threadId), completedAtMs) ||
+        isBetween(deliberatelyViewedAt.get(threadId), sinceMs) ||
         [...ownerSessions.values()].some(
           ({ lastInputAt, viewedAt }) =>
-            isBetween(viewedAt.get(threadId), completedAtMs) &&
-            isBetween(lastInputAt, completedAtMs + INPUT_DELAY_MARGIN_MS),
+            isBetween(viewedAt.get(threadId), sinceMs) &&
+            isBetween(lastInputAt, sinceMs + INPUT_DELAY_MARGIN_MS),
         )
       );
     });

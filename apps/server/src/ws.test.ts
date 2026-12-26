@@ -5027,7 +5027,7 @@ it.effect("a thread counts as seen by its owner before the owner's command reach
             }
             seenAtDispatch[command.threadId] = yield* policy.ownerSawResult(
               command.threadId,
-              completedAt,
+              completedAt.epochMilliseconds,
             );
             return { sequence: 1, storedEvents: [] };
           }),

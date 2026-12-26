@@ -255,7 +255,7 @@ describe("BackgroundPolicy", () => {
         const policy = yield* BackgroundPolicy.BackgroundPolicy;
         const session = { ...owner, owner: isOwner };
         const threadId = ThreadId.make("thread");
-        const completedAt = yield* DateTime.now;
+        const completedAtMs = yield* Clock.currentTimeMillis;
         yield* TestClock.adjust("30 seconds");
         yield* policy.recordThreadView(session, threadId, "automatic");
         yield* policy.reportClientActivity(
@@ -264,7 +264,7 @@ describe("BackgroundPolicy", () => {
           makeReport({ lastInputAgeMs: 5_000, ...report }),
         );
         assert.equal(yield* policy.ownerPresent, present);
-        assert.equal(yield* policy.ownerSawResult(threadId, completedAt), !notOwnersInput);
+        assert.equal(yield* policy.ownerSawResult(threadId, completedAtMs), !notOwnersInput);
       }).pipe(Effect.provide(layerFor(nominalHostPower))),
   );
 
