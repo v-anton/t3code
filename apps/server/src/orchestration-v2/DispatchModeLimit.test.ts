@@ -544,6 +544,91 @@ it.layer(layerWithProfiles)("CapabilityLimit", (it) => {
     }),
   );
 
+  it.effect("changes no queue where a message waits for a provider outside its profile", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("thread:mixed-queue");
+      const onReviewer = { instanceId: reviewerInstanceId, model: "gpt-5" };
+      yield* orchestrator.dispatch(threadCreate(threadId, { modelSelection: onReviewer }));
+      yield* orchestrator.dispatch(sendMessage(threadId, "mixed-running"));
+      const limited = under({ preset: "reviewer" }, "provider");
+      const waiting = (id: string) => ({
+        ...sendMessage(threadId, `mixed-${id}`),
+        dispatchMode: { type: "queue_after_active" as const },
+      });
+      const queue = Effect.map(
+        orchestrator.getThreadRecords(threadId, ["runs", "messages"]),
+        ({ runs, messages }) =>
+          runs
+            .filter(({ status }) => status === "queued")
+            .toSorted((a, b) => (a.queuePosition ?? a.ordinal) - (b.queuePosition ?? b.ordinal))
+            .map((run) => ({
+              id: run.id,
+              text: messages.find(({ id }) => id === run.userMessageId)?.text,
+            })),
+      );
+      yield* orchestrator.dispatch(waiting("agents")).pipe(limited);
+      yield* orchestrator.dispatch({
+        ...waiting("users"),
+        modelSelection: { instanceId, model: "gpt-5" },
+      });
+      const before = yield* queue;
+      const [agents, users] = before;
+      const { runs } = yield* orchestrator.getThreadRecords(threadId, ["runs"]);
+      const active = runs.find(({ status }) => status !== "queued");
+      if (agents === undefined || users === undefined || active === undefined) {
+        return assert.fail("the thread should have one active and two queued runs");
+      }
+      const common = (id: string) => ({ threadId, commandId: CommandId.make(`mixed:${id}`) });
+      const moveLast = {
+        type: "queued-run.reorder",
+        runId: agents.id,
+        beforeRunId: null,
+        ...common("move"),
+      } as const;
+      const edit = { type: "queued-run.edit", runId: agents.id, text: "Edited" } as const;
+      const refused = [
+        // Behind the user's message this one, which names no model, would run on that provider.
+        moveLast,
+        { ...edit, ...common("edit") },
+        { type: "queued-run.cancel", runId: users.id, ...common("cancel") },
+        {
+          type: "queued-message.promote-to-steer",
+          queuedRunId: users.id,
+          targetRunId: active.id,
+          ...common("steer"),
+        },
+        waiting("agents-again"),
+      ] as const satisfies ReadonlyArray<OrchestrationV2ServerCommand>;
+      for (const command of refused) {
+        const error = yield* orchestrator.dispatch(command).pipe(limited, Effect.flip);
+        assert.equal(error._tag, "OrchestratorCapabilityRefusedError", command.type);
+      }
+      assert.deepEqual(yield* queue, before);
+
+      yield* orchestrator.dispatch({
+        type: "queued-run.cancel",
+        runId: users.id,
+        ...common("user-cancels"),
+      });
+      yield* orchestrator.dispatch(waiting("agents-again")).pipe(limited);
+      yield* orchestrator.dispatch(moveLast).pipe(limited);
+      const elsewhere = yield* orchestrator
+        .dispatch({
+          ...edit,
+          ...common("edit-elsewhere"),
+          modelSelection: { instanceId, model: "gpt-5" },
+        })
+        .pipe(limited, Effect.flip);
+      assert.equal(elsewhere._tag, "OrchestratorCapabilityRefusedError");
+      yield* orchestrator.dispatch({ ...edit, ...common("edit") }).pipe(limited);
+      assert.deepEqual(
+        (yield* queue).map(({ text }) => text),
+        ["mixed-agents-again", "Edited"],
+      );
+    }),
+  );
+
   it.effect("keeps the threads of a caller kept to its workspace in that workspace", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;

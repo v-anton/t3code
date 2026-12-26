@@ -24,6 +24,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
   assertStartedProfiles,
+  assertQueueUnderProfile,
   assertTargetUnderProfile,
   dispatchFailure,
   newCommandId,
@@ -495,59 +496,69 @@ export const layer = McpToolAccess.toLayer("orchestration", ThreadToolkit, {
         );
       }),
     ),
-    writesThread((input) =>
-      Effect.gen(function* () {
-        const runId = yield* required(input.queuedRunId, "queuedRunId");
-        switch (input.action) {
-          case "edit": {
-            const text = yield* required(input.text, "text");
-            const { threads, projection } = yield* readThread(input.threadId);
-            // An agent must not turn a person's queued message into a provider sign-out.
-            const command = yield* ThreadMessageIntake.withQueuedAttachmentsOnSignOutText({
-              type: "queued-run.edit",
-              commandId: yield* newCommandId(),
-              threadId: projection.thread.id,
-              runId,
-              text,
-            }).pipe(
-              Effect.mapError((error) =>
-                error._tag === "EnvironmentAuthorizationError"
-                  ? new OrchestratorMcpFailure({
-                      code: "invalid_request",
-                      message: "A queued message cannot be edited into a provider sign-out.",
-                    })
-                  : dispatchFailure(error),
-              ),
-            );
-            const result = yield* threads.dispatch(command).pipe(Effect.mapError(dispatchFailure));
-            return { sequence: result.sequence };
+    McpToolAccess.withFacts(
+      writesThread((input) =>
+        Effect.gen(function* () {
+          const runId = yield* required(input.queuedRunId, "queuedRunId");
+          switch (input.action) {
+            case "edit": {
+              const text = yield* required(input.text, "text");
+              const { threads, projection } = yield* readThread(input.threadId);
+              // An agent must not turn a person's queued message into a provider sign-out.
+              const command = yield* ThreadMessageIntake.withQueuedAttachmentsOnSignOutText({
+                type: "queued-run.edit",
+                commandId: yield* newCommandId(),
+                threadId: projection.thread.id,
+                runId,
+                text,
+              }).pipe(
+                Effect.mapError((error) =>
+                  error._tag === "EnvironmentAuthorizationError"
+                    ? new OrchestratorMcpFailure({
+                        code: "invalid_request",
+                        message: "A queued message cannot be edited into a provider sign-out.",
+                      })
+                    : dispatchFailure(error),
+                ),
+              );
+              const result = yield* threads
+                .dispatch(command)
+                .pipe(Effect.mapError(dispatchFailure));
+              return { sequence: result.sequence };
+            }
+            case "reorder": {
+              const beforeRunId = yield* required(input.beforeRunId, "beforeRunId");
+              return yield* dispatch(input.threadId, (common) => ({
+                ...common,
+                type: "queued-run.reorder",
+                runId,
+                beforeRunId,
+              }));
+            }
+            case "promote_to_steer": {
+              const targetRunId = yield* required(input.targetRunId, "targetRunId");
+              return yield* dispatch(input.threadId, (common) => ({
+                ...common,
+                type: "queued-message.promote-to-steer",
+                queuedRunId: runId,
+                targetRunId,
+              }));
+            }
+            default:
+              return yield* dispatch(input.threadId, (common) => ({
+                ...common,
+                type: "queued-run.cancel",
+                runId,
+              }));
           }
-          case "reorder": {
-            const beforeRunId = yield* required(input.beforeRunId, "beforeRunId");
-            return yield* dispatch(input.threadId, (common) => ({
-              ...common,
-              type: "queued-run.reorder",
-              runId,
-              beforeRunId,
-            }));
-          }
-          case "promote_to_steer": {
-            const targetRunId = yield* required(input.targetRunId, "targetRunId");
-            return yield* dispatch(input.threadId, (common) => ({
-              ...common,
-              type: "queued-message.promote-to-steer",
-              queuedRunId: runId,
-              targetRunId,
-            }));
-          }
-          default:
-            return yield* dispatch(input.threadId, (common) => ({
-              ...common,
-              type: "queued-run.cancel",
-              runId,
-            }));
-        }
-      }),
+        }),
+      ),
+      ({ threadId }) =>
+        Effect.gen(function* () {
+          const { projection, ...context } = yield* readThread(threadId);
+          yield* assertQueueUnderProfile(context, projection.thread.id);
+          return {};
+        }),
     ),
   ),
   t3_thread_organize: McpToolAccess.withFacts(

@@ -3249,7 +3249,10 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             threads: [{ target: { driverKind: driver, model } }],
             clientRequestId: "create-retry",
           };
+          const repeats = service.repeatsRequest(scope, "create_threads", request.clientRequestId);
+          assert.isFalse(yield* repeats);
           const first = yield* service.createThreads(scope, request);
+          assert.isTrue(yield* repeats);
           const child = first.threads[0]!;
           const selection = parentEnabled
             ? { instanceId: codexInstanceId, model: "gpt-5.4" }
@@ -3979,7 +3982,10 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
               freshSession: true,
               clientRequestId: "nightly",
             });
+          const repeats = mcp.repeatsRequest(supervisedClient, "schedule_task", "nightly");
+          assert.isFalse(yield* repeats);
           yield* create("Check the build");
+          assert.isTrue(yield* repeats);
           const error = yield* create("Something else").pipe(Effect.flip);
           assert.equal(error.code, "runtime_mode_escalation_denied");
           assert.equal(yield* Ref.get(upserted), 1);

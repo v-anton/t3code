@@ -187,6 +187,7 @@ import {
   assertSendableThread,
   DEFAULT_WAIT_TIMEOUT_MS,
   MAX_WAIT_TIMEOUT_MS,
+  assertQueueUnderProfile,
   assertTargetUnderProfile,
   assertTargetWithinLimits,
   isLiveCallerShell,
@@ -275,6 +276,12 @@ export interface OrchestratorMcpServiceShape {
     scope: McpInvocationScope,
     scheduledTaskId: ScheduledTask["id"],
   ) => Effect.Effect<void, OrchestratorMcpFailure>;
+  /** Whether this caller used the request id before, so `createThreads` or `scheduleTask` replays it. */
+  readonly repeatsRequest: (
+    scope: McpInvocationScope,
+    tool: "create_threads" | "schedule_task",
+    clientRequestId: string,
+  ) => Effect.Effect<boolean, OrchestratorMcpFailure>;
   /** Whether `interruptThread` may stop this thread and every task under it. */
   readonly assertStoppable: (
     scope: McpInvocationScope,
@@ -2996,6 +3003,23 @@ const make = Effect.gen(function* () {
     }
   });
 
+  const findScheduledTask = (scheduledTaskId: ScheduledTask["id"]) =>
+    scheduledTasks.list().pipe(
+      Effect.map(({ tasks }) => tasks.find((candidate) => candidate.id === scheduledTaskId)),
+      Effect.mapError((error) =>
+        failure("orchestration_error", `Could not load scheduled task: ${error.message}`),
+      ),
+    );
+
+  // Scoped by provider session, so two callers reusing one clientRequestId cannot share a task row.
+  const scheduleCommandId = (scope: McpInvocationScope, requestKey: string) =>
+    stableCommandId({ scope, requestKey, operation: "schedule-task" });
+
+  const scheduledTaskMadeBy = (scope: McpInvocationScope, requestKey: string) =>
+    findScheduledTask(
+      ScheduledTaskService.scheduledTaskIdForCommand(scheduleCommandId(scope, requestKey)),
+    );
+
   /**
    * A scheduled task the caller may change: one whose runs execute at modes no
    * broader than the caller's own, so editing its prompt cannot run work above
@@ -3008,14 +3032,7 @@ const make = Effect.gen(function* () {
       readonly interactionMode: ProviderInteractionMode;
     },
   ): Effect.fn.Return<ScheduledTask, OrchestratorMcpFailure> {
-    const { tasks } = yield* scheduledTasks
-      .list()
-      .pipe(
-        Effect.mapError((error) =>
-          failure("orchestration_error", `Could not load scheduled task: ${error.message}`),
-        ),
-      );
-    const task = tasks.find((candidate) => candidate.id === scheduledTaskId);
+    const task = yield* findScheduledTask(scheduledTaskId);
     if (task === undefined) {
       return yield* failure("task_not_found", `Scheduled task ${scheduledTaskId} was not found.`);
     }
@@ -3045,16 +3062,10 @@ const make = Effect.gen(function* () {
       const derivedTitle = promptTitle(input.prompt);
       const title =
         firstLineTitle(input.title) ?? (derivedTitle.length > 0 ? derivedTitle : "Scheduled task");
-      // Scope the idempotency key by provider session so two callers
-      // reusing the same clientRequestId cannot collide on one task row.
       const commandId =
         input.clientRequestId === undefined
           ? undefined
-          : stableCommandId({
-              scope,
-              requestKey: input.clientRequestId,
-              operation: "schedule-task",
-            });
+          : scheduleCommandId(scope, input.clientRequestId);
       const createdFrom = callerThread(scope);
       const upsertInput: ScheduledTaskUpsertInput = {
         title,
@@ -3080,16 +3091,8 @@ const make = Effect.gen(function* () {
       };
       // A replayed key rewrites the task it created, which its user may since have raised or
       // rebound: that is an edit of the task as it now stands.
-      if (commandId !== undefined) {
-        const replayedId = ScheduledTaskService.scheduledTaskIdForCommand(commandId);
-        const { tasks } = yield* scheduledTasks
-          .list()
-          .pipe(
-            Effect.mapError((error) =>
-              failure("orchestration_error", `Could not load scheduled task: ${error.message}`),
-            ),
-          );
-        const replayed = tasks.find((candidate) => candidate.id === replayedId);
+      if (input.clientRequestId !== undefined) {
+        const replayed = yield* scheduledTaskMadeBy(scope, input.clientRequestId);
         if (replayed !== undefined) yield* requireScheduledTaskWithinLimits(replayed, limits);
       }
       const { task } = yield* scheduledTasks
@@ -3595,6 +3598,17 @@ const make = Effect.gen(function* () {
         },
       };
     }),
+    repeatsRequest: Effect.fn("OrchestratorMcpService.repeatsRequest")(
+      function* (scope, tool, requestKey) {
+        if (tool === "create_threads") {
+          const first = yield* threadManagement
+            .getThreadShell(stableThreadId({ scope, requestKey, index: 0 }))
+            .pipe(Effect.mapError(threadManagementFailure));
+          return first !== null;
+        }
+        return (yield* scheduledTaskMadeBy(scope, requestKey)) !== undefined;
+      },
+    ),
     assertStartable: Effect.fn("OrchestratorMcpService.assertStartable")(function* (scope, input) {
       const { parent } = yield* loadThreadCaller(scope, "This tool");
       if (PeerForwarding.remoteTarget(scope, input.target?.environmentId) === undefined) {
@@ -3856,6 +3870,7 @@ const make = Effect.gen(function* () {
         }
         const { thread } = yield* loadThreadRecords(scope.thread.threadId, []);
         yield* assertStoppable(scope, thread, task.childThreadId);
+        yield* assertQueueUnderProfile({ scope, threads: threadManagement }, task.childThreadId);
         return {};
       },
     ),
@@ -3880,6 +3895,7 @@ const make = Effect.gen(function* () {
       const key = yield* requestKey(input.clientRequestId);
       const parentProjection = yield* loadThreadRecords(scope.thread.threadId, []);
       yield* assertStoppable(scope, parentProjection.thread, childThreadId);
+      yield* assertQueueUnderProfile({ scope, threads: threadManagement }, childThreadId);
       const parentTask = (yield* loadTasks(scope.thread.threadId, [input.taskId])).find(
         (task) => task.id === input.taskId && task.origin === "app_owned",
       );

@@ -66,6 +66,7 @@ import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as SpawnGroup from "../../spawnGroup.ts";
 import * as ToolFailures from "../../ToolFailures.ts";
 import {
+  assertFirstRequest,
   assertStartedProfiles,
   launchCommandId,
   loadCaller,
@@ -804,6 +805,16 @@ export const layer = McpToolAccess.toLayer("orchestration", ProjectToolkit, {
     McpToolAccess.withFacts(launchesThread, (input) =>
       Effect.gen(function* () {
         const context = yield* readCaller();
+        if (input.clientRequestId !== undefined) {
+          const madeId = yield* launchCommandId(
+            context.scope.requestNamespace,
+            input.clientRequestId,
+          );
+          const made = yield* context.threads
+            .getThreadShell(ThreadId.make(madeId))
+            .pipe(Effect.mapError(unavailable));
+          yield* assertFirstRequest(made !== null);
+        }
         const requested = yield* requestedProfiles(input.capabilityProfile);
         yield* assertStartedProfiles(context.scope, requested.capabilityProfiles);
         if (input.modelSelection !== undefined)

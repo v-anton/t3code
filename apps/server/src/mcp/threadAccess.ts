@@ -2,7 +2,13 @@ import type {
   ProjectionRecordField,
   ProjectionRecordFilter,
 } from "../orchestration-v2/ProjectionStore.ts";
-import { CommandId, EnvironmentId, ThreadId, type ProjectId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  EnvironmentId,
+  ThreadId,
+  type ProjectId,
+  type RunId,
+} from "@t3tools/contracts/baseSchemas";
 import {
   type CapabilityProfile,
   type CapabilityProfiles,
@@ -43,6 +49,7 @@ import * as Option from "effect/Option";
 
 import type { OrchestratorV2Error } from "../orchestration-v2/Orchestrator.ts";
 import {
+  queueCapabilityRefusal,
   startedThreadProfiles,
   targetCapabilityRefusal,
   targetOutsideWorkspace,
@@ -316,6 +323,49 @@ export const assertTargetUnderProfile = Effect.fn("mcp.assertTargetUnderProfile"
   });
   if (outside !== undefined) return yield* ToolFailures.profileRefusal(outside, "workspace_paths");
 });
+
+/** What a thread refuses under its lock when a call changes its queue, or cancels `runId` if that waits there. */
+export const assertQueueUnderProfile = Effect.fnUntraced(function* (
+  { scope: { profiled }, threads }: Pick<Caller, "scope" | "threads">,
+  threadId: ThreadId,
+  runId?: RunId,
+) {
+  if (profiled === undefined) return;
+  const { thread, runs } = yield* threads
+    .getThreadRecords(threadId, ["runs"], { runStatuses: ["queued"] })
+    .pipe(Effect.mapError(unavailable));
+  if (runId !== undefined && !runs.some(({ id }) => id === runId)) return;
+  const refusal = queueCapabilityRefusal(profiled, thread, runs, profiled.ceilingOf);
+  if (refusal !== undefined) return yield* ToolFailures.profileRefusal(refusal);
+});
+
+const undecided = (message: string) =>
+  new OrchestratorMcpFailure({ code: "orchestration_error", message });
+
+/** Only the thread's lock decides whether a message has to wait. */
+export const sendsUnderProfile = Effect.fnUntraced(function* ({
+  threadId,
+}: {
+  readonly threadId?: ThreadId | undefined;
+}) {
+  const { projection, ...context } = yield* readThread(threadId);
+  yield* assertQueueUnderProfile(context, projection.thread.id).pipe(
+    Effect.mapError(({ message }) =>
+      undecided(`this message may have to wait, and then it is refused. ${message}`),
+    ),
+  );
+  return {};
+});
+
+/** A repeated request acts on what the first one made, which its user may have changed since. */
+export const assertFirstRequest = (made: boolean) =>
+  made
+    ? Effect.fail(
+        undecided(
+          "this clientRequestId was used before, so the call answers for what it made then.",
+        ),
+      )
+    : Effect.void;
 
 export const requestedProfiles = Effect.fnUntraced(function* (
   profile: CapabilityProfile | undefined,

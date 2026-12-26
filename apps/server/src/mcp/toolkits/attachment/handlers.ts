@@ -23,6 +23,7 @@ import {
   dispatchFailure,
   newCommandId,
   readThread,
+  sendsUnderProfile,
   unavailable,
 } from "../../threadAccess.ts";
 import { AttachmentToolkit } from "./tools.ts";
@@ -119,75 +120,78 @@ export const layer = McpToolAccess.toLayer(
           }),
         { linkedCallers: "allowed" },
       ),
-      t3_thread_send_attachments: McpToolAccess.writesThreads(
-        (input) => [input.threadId],
-        (input) =>
-          Effect.gen(function* () {
-            const { caller, projection, scope } = yield* readThread(
-              input.threadId,
-              ["messages"],
-              input.attachments.every(Claims.attachmentIsPendingUpload)
-                ? { messageIds: [] }
-                : undefined,
-            );
-            yield* assertSendableThread(projection.thread, caller?.id);
-            if (projection.thread.archivedAt !== null)
-              return yield* new OrchestratorMcpFailure({
-                code: "invalid_request",
-                message: "Unarchive the target thread before sending attachments.",
-              });
-            const attachments = yield* resolveAttachmentReferences(
-              input.attachments,
-              projection.messages.flatMap((message) => message.attachments),
-            );
-            const { commandId, messageId } = yield* attachmentSendIds(
-              scope,
-              projection.thread.id,
-              input,
-            );
-            const result = yield* sendToThread({
-              retryable: input.clientRequestId !== undefined,
-              projectId: projection.thread.projectId,
-              threadId: projection.thread.id,
-              commandId,
-              messageId,
-              ...(caller === undefined ? {} : { senderThreadId: caller.id }),
-              // A linked environment's agent has no thread here; the link names it.
-              ...(caller === undefined && scope.client?.senderThread !== undefined
-                ? { linkedSender: scope.client.senderThread }
-                : {}),
-              text: input.message ?? "",
-              attachments,
-              mode: "auto",
-              createdBy: "agent",
-              creationSource: "mcp",
-            }).pipe(
-              Effect.mapError((error) => {
-                switch (error._tag) {
-                  case "AttachmentSendConflictError":
-                    return new OrchestratorMcpFailure({
-                      code: "invalid_request",
-                      message: error.message,
-                    });
-                  case "AttachmentClaimError":
-                    return new OrchestratorMcpFailure({
-                      code: "orchestration_error",
-                      message: error.message,
-                    });
-                  default:
-                    return isThreadManagementError(error)
-                      ? threadManagementFailure(error)
-                      : dispatchFailure(error);
-                }
-              }),
-            );
-            return {
-              threadId: projection.thread.id,
-              messageId,
-              runId: result.run.id,
-              status: result.run.status,
-            };
-          }),
+      t3_thread_send_attachments: McpToolAccess.withFacts(
+        McpToolAccess.writesThreads(
+          (input) => [input.threadId],
+          (input) =>
+            Effect.gen(function* () {
+              const { caller, projection, scope } = yield* readThread(
+                input.threadId,
+                ["messages"],
+                input.attachments.every(Claims.attachmentIsPendingUpload)
+                  ? { messageIds: [] }
+                  : undefined,
+              );
+              yield* assertSendableThread(projection.thread, caller?.id);
+              if (projection.thread.archivedAt !== null)
+                return yield* new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message: "Unarchive the target thread before sending attachments.",
+                });
+              const attachments = yield* resolveAttachmentReferences(
+                input.attachments,
+                projection.messages.flatMap((message) => message.attachments),
+              );
+              const { commandId, messageId } = yield* attachmentSendIds(
+                scope,
+                projection.thread.id,
+                input,
+              );
+              const result = yield* sendToThread({
+                retryable: input.clientRequestId !== undefined,
+                projectId: projection.thread.projectId,
+                threadId: projection.thread.id,
+                commandId,
+                messageId,
+                ...(caller === undefined ? {} : { senderThreadId: caller.id }),
+                // A linked environment's agent has no thread here; the link names it.
+                ...(caller === undefined && scope.client?.senderThread !== undefined
+                  ? { linkedSender: scope.client.senderThread }
+                  : {}),
+                text: input.message ?? "",
+                attachments,
+                mode: "auto",
+                createdBy: "agent",
+                creationSource: "mcp",
+              }).pipe(
+                Effect.mapError((error) => {
+                  switch (error._tag) {
+                    case "AttachmentSendConflictError":
+                      return new OrchestratorMcpFailure({
+                        code: "invalid_request",
+                        message: error.message,
+                      });
+                    case "AttachmentClaimError":
+                      return new OrchestratorMcpFailure({
+                        code: "orchestration_error",
+                        message: error.message,
+                      });
+                    default:
+                      return isThreadManagementError(error)
+                        ? threadManagementFailure(error)
+                        : dispatchFailure(error);
+                  }
+                }),
+              );
+              return {
+                threadId: projection.thread.id,
+                messageId,
+                runId: result.run.id,
+                status: result.run.status,
+              };
+            }),
+        ),
+        sendsUnderProfile,
       ),
     };
   }),

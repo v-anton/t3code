@@ -9,7 +9,12 @@ import * as PeerLinks from "../../../peer/PeerLinks.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
 import { assertNotLinked } from "../../linkOrigin.ts";
-import { readCaller } from "../../threadAccess.ts";
+import {
+  assertFirstRequest,
+  assertQueueUnderProfile,
+  readCaller,
+  sendsUnderProfile,
+} from "../../threadAccess.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as ToolFailures from "../../ToolFailures.ts";
@@ -29,6 +34,17 @@ const editsScheduledTask = Effect.fnUntraced(function* (scheduledTaskId: Schedul
   const scope = yield* McpInvocationContext.McpInvocationContext;
   const service = yield* OrchestratorMcpService.OrchestratorMcpService;
   yield* service.assertScheduledTaskEditable(scope, scheduledTaskId);
+  return {};
+});
+
+const firstRequest = Effect.fnUntraced(function* (
+  tool: "create_threads" | "schedule_task",
+  clientRequestId: string | undefined,
+) {
+  if (clientRequestId === undefined) return {};
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+  yield* assertFirstRequest(yield* service.repeatsRequest(scope, tool, clientRequestId));
   return {};
 });
 
@@ -139,23 +155,26 @@ const handlers = {
   ),
   schedule_task: McpToolAccess.either(
     (input) => input.scheduledTaskId === undefined,
-    McpToolAccess.startsThreads(
-      () => ({}),
-      ({ prompt, schedule, ...input }) =>
-        Effect.gen(function* () {
-          if (prompt === undefined || schedule === undefined) {
-            return yield* new OrchestratorMcpFailure({
-              code: "invalid_request",
-              message: "A new scheduled task needs `prompt` and `schedule`.",
-            });
-          }
-          const scope = yield* McpInvocationContext.McpInvocationContext;
-          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-          return yield* service.scheduleTask(scope, { ...input, prompt, schedule });
-        }),
-      // A scheduled run starts long after its caller, with nothing to carry the link.
-      { refused: "schedule tasks in this environment" },
-      "environment",
+    McpToolAccess.withFacts(
+      McpToolAccess.startsThreads(
+        () => ({}),
+        ({ prompt, schedule, ...input }) =>
+          Effect.gen(function* () {
+            if (prompt === undefined || schedule === undefined) {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: "A new scheduled task needs `prompt` and `schedule`.",
+              });
+            }
+            const scope = yield* McpInvocationContext.McpInvocationContext;
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+            return yield* service.scheduleTask(scope, { ...input, prompt, schedule });
+          }),
+        // A scheduled run starts long after its caller, with nothing to carry the link.
+        { refused: "schedule tasks in this environment" },
+        "environment",
+      ),
+      ({ clientRequestId }) => firstRequest("schedule_task", clientRequestId),
     ),
     McpToolAccess.withFacts(
       McpToolAccess.writes(
@@ -222,10 +241,11 @@ const handlers = {
         return yield* service.createThreads(scope, input);
       }),
     ),
-    ({ threads }) =>
+    ({ threads, clientRequestId }) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        yield* firstRequest("create_threads", clientRequestId);
         for (const thread of threads) yield* service.assertStartable(scope, thread);
         return {};
       }),
@@ -271,14 +291,17 @@ const handlers = {
       }),
   ),
   t3_thread_send: McpToolAccess.afterForwarding(
-    McpToolAccess.writesThreads(
-      (input) => [input.threadId],
-      (input) =>
-        Effect.gen(function* () {
-          const scope = yield* McpInvocationContext.McpInvocationContext;
-          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-          return yield* service.sendToThread(scope, input);
-        }),
+    McpToolAccess.withFacts(
+      McpToolAccess.writesThreads(
+        (input) => [input.threadId],
+        (input) =>
+          Effect.gen(function* () {
+            const scope = yield* McpInvocationContext.McpInvocationContext;
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+            return yield* service.sendToThread(scope, input);
+          }),
+      ),
+      sendsUnderProfile,
     ),
     // There the thread's parent is here, so only this side can make a follow-up a task.
     (input, environmentId, sent) =>
@@ -388,11 +411,12 @@ const handlers = {
           return yield* service.interruptThread(scope, input);
         }),
     ),
-    ({ threadId, stop }) =>
+    ({ threadId, runId, stop }) =>
       Effect.gen(function* () {
-        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const context = yield* readCaller();
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-        if (stop === true) yield* service.assertStoppable(scope, threadId);
+        if (stop === true) yield* service.assertStoppable(context.scope, threadId);
+        else if (runId !== undefined) yield* assertQueueUnderProfile(context, threadId, runId);
         return {};
       }),
   ),

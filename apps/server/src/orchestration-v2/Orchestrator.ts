@@ -247,8 +247,9 @@ import {
   threadsStartingWork,
 } from "./DispatchModeLimit.ts";
 import {
-  capabilityCeilingOf,
   CapabilityLimit,
+  capabilityCeilingOf,
+  queueCapabilityRefusal,
   refusalUnderCapabilityLimit,
   underCapabilityLimit,
 } from "./CapabilityLimit.ts";
@@ -931,6 +932,20 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
       return command.targetThreadId;
   }
 }
+
+const changesQueue = (command: OrchestrationV2ServerCommand): boolean => {
+  switch (command.type) {
+    case "queue.resume":
+    case "queued-message.promote-to-steer":
+    case "queued-run.start":
+    case "queued-run.reorder":
+    case "queued-run.cancel":
+    case "queued-run.edit":
+      return true;
+    default:
+      return false;
+  }
+};
 
 // Validate before resolving the request: adapters may otherwise coerce unusable answers.
 const decodeUserInputAnswers = Schema.decodeUnknownEffect(
@@ -7464,6 +7479,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
   });
 
+  const refuseQueueOutsideCapabilityLimit = Effect.fn(
+    "orchestrationV2.dispatch.refuseQueueOutsideCapabilityLimit",
+  )(function* (command: OrchestrationV2ServerCommand, threadId: ThreadId) {
+    const caller = yield* CapabilityLimit;
+    if (caller === undefined) return;
+    const { thread, runs } = yield* projectionStore
+      .getThreadRecords(threadId, ["runs"], { runStatuses: ["queued"] })
+      .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+    const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
+    const reason = queueCapabilityRefusal(caller, thread, runs, (target) =>
+      capabilityCeilingOf(target, settings, serverSettings.managedPolicy),
+    );
+    if (reason === undefined) return;
+    if (caller.refused !== undefined) yield* Ref.set(caller.refused, reason);
+    return yield* new OrchestratorCapabilityRefusedError({
+      commandId: command.commandId,
+      threadId,
+      reason,
+    });
+  });
+
   const plannedUnderCapabilityLimit = Effect.fn(
     "orchestrationV2.dispatch.plannedUnderCapabilityLimit",
   )(function* (
@@ -7489,7 +7525,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         event.type === "thread.provider-switched"
       ) {
         yield* refuseOutsideCapabilityLimit(command, event.payload);
-      } else if (event.type === "run.created") {
+      } else if (
+        event.type === "run.created" ||
+        (event.type === "run.updated" && command.type === "queued-run.edit")
+      ) {
         // A thread these events create is not there yet, and has every profile of the caller.
         const thread = yield* findThread(event.threadId);
         if (thread === null) continue;
@@ -7497,6 +7536,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...thread,
           providerInstanceId: event.payload.providerInstanceId,
         });
+        if (event.payload.status === "queued") {
+          yield* refuseQueueOutsideCapabilityLimit(command, event.threadId);
+        }
       }
     }
     return planned.events;
@@ -20104,6 +20146,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           const changed = yield* findThread(changedId);
           if (changed !== null) yield* refuseOutsideCapabilityLimit(command, changed);
         }
+        if (changesQueue(command)) yield* refuseQueueOutsideCapabilityLimit(command, threadId);
       }
     }
 
