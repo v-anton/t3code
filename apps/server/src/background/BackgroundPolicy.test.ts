@@ -1,7 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { HostPowerSnapshot, ClientActivityReportInput } from "@t3tools/contracts/background";
 import { AuthSessionId, RpcClientId } from "@t3tools/contracts/baseSchemas";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
@@ -297,6 +299,31 @@ describe("BackgroundPolicy", () => {
       yield* TestClock.adjust("20 seconds");
       yield* report({ focused: false });
       yield* expectAbsentIn(10);
+    }).pipe(Effect.scoped, Effect.provide(layerFor(nominalHostPower))),
+  );
+
+  // Node timers can fire a millisecond before the wall clock gets there.
+  it.effect("the owner's absence is announced when a timer fires early", () =>
+    Effect.gen(function* () {
+      const policy = yield* BackgroundPolicy.BackgroundPolicy;
+      const clock = yield* Clock.Clock;
+      const announced: Array<readonly [present: boolean, ownerPresent: boolean]> = [];
+      yield* policy.streamOwnerPresent.pipe(
+        Stream.runForEach((present) =>
+          Effect.map(policy.ownerPresent, (now) => announced.push([present, now])),
+        ),
+        Effect.provideService(Clock.Clock, {
+          ...clock,
+          sleep: (duration) =>
+            clock.sleep(Duration.millis(Math.max(1, Duration.toMillis(duration) - 1))),
+        }),
+        Effect.forkScoped,
+      );
+      yield* TestClock.adjust("31 seconds");
+      assert.deepStrictEqual(announced, [
+        [true, true],
+        [false, false],
+      ]);
     }).pipe(Effect.scoped, Effect.provide(layerFor(nominalHostPower))),
   );
 });

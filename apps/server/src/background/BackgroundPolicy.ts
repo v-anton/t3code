@@ -144,6 +144,12 @@ function isOwnerAttending(lease: ClientActivityLease, now: DateTime.Utc): boolea
   );
 }
 
+// A timer can fire a millisecond before the clock gets there, and `ownerPresent` reads the clock.
+const sleepUntil = (epochMs: number): Effect.Effect<void> =>
+  Effect.flatMap(Clock.currentTimeMillis, (now) =>
+    now < epochMs ? Effect.andThen(Effect.sleep(epochMs - now), sleepUntil(epochMs)) : Effect.void,
+  );
+
 interface LeaseState {
   readonly leases: ReadonlyMap<string, ClientActivityLease>;
   /** Epoch milliseconds the owner counts as present until, unless a report moves it. */
@@ -389,13 +395,7 @@ export const make = Effect.fn("background.policy.make")(function* () {
     Stream.changes,
     Stream.switchMap((until) =>
       Stream.fromEffect(ownerPresent).pipe(
-        Stream.concat(
-          Stream.fromEffect(
-            Effect.flatMap(Clock.currentTimeMillis, (now) => Effect.sleep(until - now)).pipe(
-              Effect.andThen(ownerPresent),
-            ),
-          ),
-        ),
+        Stream.concat(Stream.fromEffect(Effect.as(sleepUntil(until), false))),
       ),
     ),
     Stream.changes,
