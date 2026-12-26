@@ -658,11 +658,13 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
         providerSessionId: ProviderSessionId.make("session-helper"),
         mcpSession: {
           threadId,
-          environmentId: EnvironmentId.make("env"),
+          t3: {
+            environmentId: EnvironmentId.make("env"),
+            providerSessionId: "credential",
+            endpoint,
+            authorizationHeader,
+          },
           providerInstanceId: instance,
-          providerSessionId: "credential",
-          endpoint,
-          authorizationHeader,
           browserToolsAvailable: false,
           tools: {
             servers: [{ name: "files", transport: { type: "stdio", command, args, env: [] } }],

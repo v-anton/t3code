@@ -80,10 +80,12 @@ const withoutPresentation = ({
   displayName: _displayName,
   accentColor: _accentColor,
   usageAccess: _usageAccess,
+  capabilityProfile: _capabilityProfile,
   ...runtime
 }: ProviderInstanceConfig) => runtime;
 
-// Labels and the usage access grant must not stop the instance's sessions; drivers read the grant live.
+// Labels, the usage access grant and the T3 tool profile must not stop the instance's sessions:
+// the last two are read live.
 const runtimeEqual = (a: ProviderInstanceConfig, b: ProviderInstanceConfig): boolean =>
   Equal.equals(withoutPresentation(a), withoutPresentation(b));
 

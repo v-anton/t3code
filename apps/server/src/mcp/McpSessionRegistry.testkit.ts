@@ -10,12 +10,14 @@ export const layer = Layer.succeed(
     issue: ({ threadId, providerInstanceId }) =>
       Effect.succeed({
         config: {
-          environmentId: EnvironmentId.make("environment:mcp-test"),
+          t3: {
+            environmentId: EnvironmentId.make("environment:mcp-test"),
+            providerSessionId: `mcp-test:${threadId}`,
+            endpoint: "http://127.0.0.1/mcp",
+            authorizationHeader: `Bearer mcp-test:${threadId}`,
+          },
           threadId,
-          providerSessionId: `mcp-test:${threadId}`,
           providerInstanceId,
-          endpoint: "http://127.0.0.1/mcp",
-          authorizationHeader: `Bearer mcp-test:${threadId}`,
           browserToolsAvailable: true,
         },
       }),

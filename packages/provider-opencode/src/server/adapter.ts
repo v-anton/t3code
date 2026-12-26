@@ -1342,7 +1342,8 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
         });
 
         const mcpSession = yield* mcpSessions.read(input.threadId);
-        const hasT3Mcp = mcpSession !== undefined && !connection.external;
+        const t3 = mcpSession?.t3;
+        const hasT3Mcp = t3 !== undefined && !connection.external;
         const orchestrationSystemPrompt = t3OrchestrationSystemPrompt(
           hasT3Mcp,
           mcpSession?.capabilities?.has("device") === true,
@@ -1354,8 +1355,8 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
               name: "t3-code",
               config: {
                 type: "remote",
-                url: mcpSession.endpoint,
-                headers: { Authorization: mcpSession.authorizationHeader },
+                url: t3.endpoint,
+                headers: { Authorization: t3.authorizationHeader },
                 oauth: false,
               },
             }),
@@ -4086,6 +4087,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
               model: turn.modelSelection.model,
               reasoningEffort: variant,
               agentFeedback: hasT3Mcp ? turn.agentFeedback : "off",
+              pullRequestLinking: t3 !== undefined,
               runtimePolicy: turn.runtimePolicy,
             }),
           ]

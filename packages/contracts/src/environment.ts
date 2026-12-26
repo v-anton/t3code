@@ -222,6 +222,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** Server's `/mcp` holds a call to the T3 tool profiles in `T3-Capability-Profile`. Without it,
       another environment sends no call for an agent that a profile limits. */
   mcpCapabilityProfileHeader: Schema.optionalKey(Schema.Boolean),
+  /** Accepts the `off` T3 tool profile. An older server refuses it, or stores a custom limit. */
+  t3ToolsOff: Schema.optionalKey(Schema.Boolean),
   /** Work a linked environment starts here stays within its link
       (`linkOrigin`). Another environment links to this one only when it is
       set, since without it that work could change the user's own threads. */

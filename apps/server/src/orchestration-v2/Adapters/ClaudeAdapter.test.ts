@@ -473,12 +473,14 @@ const makeMcpSession = (
   threadId: ThreadId,
   overrides: Partial<McpProviderSession.McpProviderSessionConfig> = {},
 ): McpProviderSession.McpProviderSessionConfig => ({
-  environmentId: EnvironmentId.make(`environment-${threadId}`),
+  t3: {
+    environmentId: EnvironmentId.make(`environment-${threadId}`),
+    providerSessionId: `mcp-session-${threadId}`,
+    endpoint: "http://127.0.0.1:43123/mcp",
+    authorizationHeader: "Bearer secret-claude-token",
+  },
   threadId,
-  providerSessionId: `mcp-session-${threadId}`,
   providerInstanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
-  endpoint: "http://127.0.0.1:43123/mcp",
-  authorizationHeader: "Bearer secret-claude-token",
   browserToolsAvailable: true,
   ...overrides,
 });
@@ -942,7 +944,10 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
       queryPolicy,
       ClaudeAdapter.claudeMcpQueryOverrides({
         mcpSession: makeMcpSession(threadId, {
-          authorizationHeader: "Bearer rotated-claude-token",
+          t3: {
+            ...makeMcpSession(threadId).t3!,
+            authorizationHeader: "Bearer rotated-claude-token",
+          },
         }),
         readOnlySandbox: false,
       }),

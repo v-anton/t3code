@@ -187,12 +187,14 @@ const serve = Effect.gen(function* () {
             issue: ({ threadId, providerInstanceId }) =>
               Effect.succeed({
                 config: {
-                  environmentId,
+                  t3: {
+                    environmentId,
+                    providerSessionId: "provider-session",
+                    endpoint: "http://127.0.0.1/mcp",
+                    authorizationHeader: `Bearer ${threadToken}`,
+                  },
                   threadId,
-                  providerSessionId: "provider-session",
                   providerInstanceId,
-                  endpoint: "http://127.0.0.1/mcp",
-                  authorizationHeader: `Bearer ${threadToken}`,
                   browserToolsAvailable: false,
                 },
               }),

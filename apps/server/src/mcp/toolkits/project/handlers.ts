@@ -24,7 +24,10 @@ import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import { ELSEWHERE } from "../../../orchestration-v2/CapabilityLimit.ts";
-import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
+import {
+  OrchestratorCapabilityRefusedError,
+  OrchestratorRuntimeModeAboveCeilingError,
+} from "../../../orchestration-v2/Orchestrator.ts";
 import { outputRequestProblem } from "../../../orchestration-v2/runOutput.ts";
 import { runOutcome } from "../../../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
@@ -77,7 +80,9 @@ import {
 import { ThreadToolkit } from "../thread/tools.ts";
 import { type ProjectListRow, ProjectToolkit } from "./tools.ts";
 
-const isAboveCeilingError = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
+const isLimitError = Schema.is(
+  Schema.Union([OrchestratorRuntimeModeAboveCeilingError, OrchestratorCapabilityRefusedError]),
+);
 
 function projectFailure(error: Project.ProjectServiceError) {
   if (error._tag === "ProjectOperationError") return unavailable();
@@ -760,8 +765,8 @@ const launchesThread = McpToolAccess.startsThreads(
               message: error.message,
             });
           }
-          // The administrator's ceiling refuses the mode; say so rather than "unavailable".
-          if (error._tag === "ThreadLaunchError" && isAboveCeilingError(error.cause)) {
+          // A limit the user or an administrator set; say so rather than "unavailable".
+          if (error._tag === "ThreadLaunchError" && isLimitError(error.cause)) {
             return new OrchestratorMcpFailure({
               code: "invalid_request",
               message: error.cause.message,

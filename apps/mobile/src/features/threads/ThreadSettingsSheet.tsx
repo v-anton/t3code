@@ -1,8 +1,7 @@
 import {
   type CapabilityProfileOption,
-  capabilityProfileOptions,
   capabilityProfilesForChoice,
-  supportsCapabilityProfiles,
+  threadCapabilityProfileOptions,
   T3_TOOLS_HELP,
   T3_TOOLS_LABEL,
 } from "@t3tools/client-runtime/capability-profile-choices";
@@ -1390,15 +1389,24 @@ export function ExistingThreadSettingsRouteScreen({
       errorDisplayMessage(squashAtomCommandFailure(result), m) ?? gt`Try again.`,
     );
   };
-  const t3Tools =
-    selectedThreadCreation === null &&
-    supportsCapabilityProfiles(selectedEnvironmentRuntime?.serverConfig)
-      ? {
-          options: capabilityProfileOptions(selectedThread.capabilityProfiles, "thread", m),
-          disabled: !canOperate,
-          onSelect: (id: string) => void selectT3Tools(id),
-        }
-      : undefined;
+  const t3ToolsOptions =
+    selectedThreadCreation === null
+      ? threadCapabilityProfileOptions(
+          selectedEnvironmentRuntime?.serverConfig,
+          {
+            capabilityProfiles: selectedThread.capabilityProfiles,
+            providerInstanceId: modelSelection.instanceId,
+          },
+          m,
+        )
+      : null;
+  const t3Tools = t3ToolsOptions
+    ? {
+        options: t3ToolsOptions,
+        disabled: !canOperate,
+        onSelect: (id: string) => void selectT3Tools(id),
+      }
+    : undefined;
 
   return (
     <ThreadSettingsPickerScreen

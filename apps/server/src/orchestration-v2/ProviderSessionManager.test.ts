@@ -10,6 +10,7 @@ import {
   ThreadId,
   type ProviderSessionId,
 } from "@t3tools/contracts/baseSchemas";
+import type { CapabilityProfile } from "@t3tools/contracts/capabilityProfile";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   type OrchestrationV2AppThread,
@@ -40,10 +41,13 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpServer from "effect/http/HttpServer";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { applyOrchestrationV2ProjectionEvent } from "../../../../packages/client-runtime/src/state/orchestrationV2Projection.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as ServerConfig from "../config.ts";
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
@@ -54,6 +58,8 @@ import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as McpClientOAuth from "../mcp/McpClientOAuth.ts";
+import * as McpGateway from "../mcp/McpGateway.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -739,6 +745,7 @@ function layerTest(input: {
   readonly runtime?: Partial<ProviderAdapter.ProviderAdapterSessionRuntime>;
   readonly retired?: Deferred.Deferred<void>;
   readonly superseded?: Deferred.Deferred<void>;
+  readonly otherInstanceId?: ProviderInstanceId;
   readonly releaseRecorded?: Deferred.Deferred<void>;
   readonly pauseReleaseStatusWrite?: {
     readonly paused: Deferred.Deferred<void>;
@@ -818,11 +825,14 @@ function layerTest(input: {
       ...(input.runtime && { runtime: input.runtime }),
     }).pipe(
       Effect.map((adapter) =>
-        ProviderAdapterRegistry.layerSingle({
-          ...adapter,
-          ...(input.retired && { retired: Deferred.await(input.retired) }),
-          ...(input.superseded && { superseded: Deferred.await(input.superseded) }),
-        }),
+        ProviderAdapterRegistry.layerFromAdapters([
+          {
+            ...adapter,
+            ...(input.retired && { retired: Deferred.await(input.retired) }),
+            ...(input.superseded && { superseded: Deferred.await(input.superseded) }),
+          },
+          ...(input.otherInstanceId ? [{ ...adapter, instanceId: input.otherInstanceId }] : []),
+        ]),
       ),
     ),
   );
@@ -939,6 +949,14 @@ const layerPausingMcpRegistry = (pause: {
       });
     }),
   ).pipe(Layer.provide(layerTestMcpRegistry));
+
+const layerMcpGateway = McpGateway.layer.pipe(
+  Layer.provide(ProjectionStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory))),
+  Layer.provide(McpClientOAuth.layer),
+  Layer.provide(ServerSecretStore.layer),
+  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-session-manager-gateway-" })),
+  Layer.provide(Layer.mergeAll(FetchHttpClient.layer, NodeServices.layer, NodeCrypto.layer)),
+);
 
 const seedBrowserAccessProject = (projectId: ProjectId) =>
   Effect.gen(function* () {
@@ -1751,7 +1769,7 @@ it.effect("ProviderSessionManagerV2 cleans up an open interrupted mid-handshake"
         .pipe(Effect.forkScoped);
       yield* Deferred.await(handshakeStarted);
       const issued = (yield* Ref.get(mcpConfigs)).at(-1);
-      const token = issued?.authorizationHeader.replace(/^Bearer\s+/, "");
+      const token = issued?.t3?.authorizationHeader.replace(/^Bearer\s+/, "");
       assert.isDefined(token);
       assert.isDefined(yield* registry.resolve(token!));
 
@@ -1765,7 +1783,7 @@ it.effect("ProviderSessionManagerV2 cleans up an open interrupted mid-handshake"
       yield* Ref.set(holdHandshake, false);
       yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
       const replacement = (yield* Ref.get(mcpConfigs)).at(-1);
-      const replacementToken = replacement?.authorizationHeader.replace(/^Bearer\s+/, "");
+      const replacementToken = replacement?.t3?.authorizationHeader.replace(/^Bearer\s+/, "");
       assert.isDefined(replacementToken);
       assert.notEqual(replacementToken, token);
       const projection = yield* projectionStore.getThreadProjection(threadId);
@@ -2548,8 +2566,8 @@ it.effect(
         assert.isDefined(captured);
         assert.equal(captured?.threadId, threadId);
         assert.equal(captured?.providerInstanceId, modelSelection.instanceId);
-        assert.equal(captured?.endpoint, "http://127.0.0.1:43123/mcp");
-        const token = captured?.authorizationHeader.replace(/^Bearer\s+/, "");
+        assert.equal(captured?.t3?.endpoint, "http://127.0.0.1:43123/mcp");
+        const token = captured?.t3?.authorizationHeader.replace(/^Bearer\s+/, "");
         assert.isDefined(token);
         const resolved = yield* registry.resolve(token!);
         assert.equal(resolved?.thread.threadId, threadId);
@@ -2657,7 +2675,7 @@ it.effect(
         const captured = (yield* Ref.get(mcpConfigs))[0];
         assert.isDefined(captured);
         assert.equal(captured?.browserToolsAvailable, false);
-        const token = captured?.authorizationHeader.replace(/^Bearer\s+/, "");
+        const token = captured?.t3?.authorizationHeader.replace(/^Bearer\s+/, "");
         const resolved = yield* registry.resolve(token!);
         assert.deepEqual(
           resolved?.capabilities,
@@ -2693,6 +2711,218 @@ it.effect("ProviderSessionManagerV2 honors a project browser-access opt-out", ()
   }),
 );
 
+it.effect.each([
+  { source: "thread", process: "shared", detached: false },
+  { source: "thread", process: "shared", detached: true },
+  { source: "thread", process: "exclusive", detached: false },
+  { source: "provider", process: "exclusive", detached: false },
+  { source: "organization", process: "shared", detached: false },
+] as const)(
+  "ProviderSessionManagerV2 gives an agent in its $process process (detached: $detached) no T3 server or credential once the $source turns T3 tools off",
+  ({ source, process, detached }) =>
+    Effect.gen(function* () {
+      const off = { preset: "off" } as const;
+      const state = yield* Ref.make(emptyState);
+      const mcpConfigs = yield* Ref.make<
+        ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
+      >([]);
+      const instance = (capabilityProfile?: CapabilityProfile) => ({
+        providerInstances: {
+          [modelSelection.instanceId]: {
+            driver: CODEX_DRIVER,
+            ...(capabilityProfile ? { capabilityProfile } : {}),
+          },
+        },
+      });
+      const userServer = {
+        enabled: true,
+        transport: { type: "stdio", command: "user-mcp", args: [], env: [] },
+      } as const;
+      const layerSettings = ServerSettings.layerTest(
+        {
+          ...instance(),
+          mcpServers: { docs: userServer },
+          disabledAgentMcpServers: ["noisy"],
+        },
+        source === "organization"
+          ? {
+              organization: "Example Corp",
+              lockedSettings: [],
+              limits: { capabilityProfile: off },
+            }
+          : undefined,
+      );
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const registry = yield* McpSessionRegistry.McpSessionRegistry;
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        const settings = yield* ServerSettings.ServerSettingsService;
+        const threadId = ThreadId.make("thread-provider-session-manager-t3-off");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        const created = yield* makeThreadCreatedEvent({
+          idAllocator,
+          threadId,
+          now: yield* DateTime.now,
+        });
+        yield* eventSink.write({ events: [created] });
+        const setOff = Effect.fn(function* (isOff: boolean) {
+          if (source === "provider")
+            yield* settings.updateSettings(instance(isOff ? off : undefined));
+          if (source === "thread") {
+            yield* eventSink.write({
+              events: [
+                {
+                  ...created,
+                  id: yield* idAllocator.allocate.event({ threadId }),
+                  type: "thread.metadata-updated",
+                  payload: { ...created.payload, capabilityProfiles: isOff ? [off] : [] },
+                },
+              ],
+            });
+          }
+        });
+        // A shared process reads the thread's config when it loads the thread, not when it starts.
+        const openWith = manager
+          .open({ threadId, providerSessionId, modelSelection, runtimePolicy })
+          .pipe(
+            Effect.andThen(
+              process === "shared"
+                ? mcpSessions.read(threadId)
+                : Effect.map(Ref.get(mcpConfigs), (configs) => configs.at(-1)),
+            ),
+            Effect.map((config) => config!),
+          );
+        const isAdmitted = (config: McpProviderSession.McpProviderSessionConfig) =>
+          registry
+            .resolve(config.t3!.authorizationHeader.replace(/^Bearer\s+/, ""))
+            .pipe(Effect.map((resolved) => resolved !== undefined));
+        const userServers = (config: McpProviderSession.McpProviderSessionConfig) =>
+          config.tools?.servers.map(({ name }) => name);
+
+        const before = source === "organization" ? undefined : yield* openWith;
+        if (before) {
+          assert.isTrue(yield* isAdmitted(before));
+          if (detached) {
+            yield* manager.detach({ providerSessionId, threadId, detail: "Thread moved." });
+          }
+          yield* setOff(true);
+        }
+        const without = yield* openWith;
+        assert.isUndefined(without.t3);
+        assert.isUndefined(without.capabilities);
+        assert.isFalse(without.browserToolsAvailable);
+        assert.deepEqual(userServers(without), ["docs"]);
+        assert.deepEqual(without.tools?.disabledAgentMcpServers, ["noisy"]);
+
+        // A live Claude session asks before each turn whether the user's servers changed.
+        yield* settings.updateSettings({ mcpServers: { docs: userServer, tickets: userServer } });
+        const refreshed = yield* without.refreshGatewayTools!(created.payload);
+        assert.deepEqual(userServers(refreshed!), ["docs", "tickets"]);
+        assert.isUndefined(refreshed!.t3);
+        if (before === undefined) {
+          yield* manager.close(providerSessionId);
+          assert.isUndefined(yield* mcpSessions.read(threadId));
+          return;
+        }
+
+        assert.isFalse(yield* isAdmitted(before));
+        yield* setOff(false);
+        const after = yield* openWith;
+        assert.isTrue(yield* isAdmitted(after));
+        assert.deepEqual(userServers(after), ["docs", "tickets"]);
+      }).pipe(
+        Effect.provide(
+          Layer.merge(
+            layerTest({
+              state,
+              idleTimeoutMs: 1_000,
+              mcpConfigs,
+              capabilities: process === "shared" ? CodexCapabilities : ExclusiveCapabilities,
+              serverSettingsLayer: layerSettings,
+            }).pipe(Layer.provide(layerMcpGateway)),
+            layerSettings,
+          ),
+        ),
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 forgets a session without T3 tools that failed to open or ended after its thread left another provider",
+  () =>
+    Effect.gen(function* () {
+      const otherInstanceId = ProviderInstanceId.make("codex-2");
+      const isOpenBroken = yield* Ref.make(false);
+      const withoutT3Tools = {
+        driver: CODEX_DRIVER,
+        capabilityProfile: { preset: "off" },
+      } as const;
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-left-another-provider");
+        const stayingId = ThreadId.make("thread-stays-on-provider");
+        const sessionOn = (providerInstanceId: ProviderInstanceId, id: ThreadId) =>
+          idAllocator.allocate.providerSession({ providerInstanceId, threadId: id });
+        const shared = yield* sessionOn(modelSelection.instanceId, stayingId);
+        for (const id of [stayingId, threadId]) {
+          yield* eventSink.write({
+            events: [yield* makeThreadCreatedEvent({ idAllocator, threadId: id, now })],
+          });
+          yield* manager.open({
+            threadId: id,
+            providerSessionId: shared,
+            modelSelection,
+            runtimePolicy,
+          });
+        }
+        yield* manager.detach({ providerSessionId: shared, threadId });
+
+        const providerSessionId = yield* sessionOn(otherInstanceId, threadId);
+        const openOther = manager.open({
+          threadId,
+          providerSessionId,
+          modelSelection: { ...modelSelection, instanceId: otherInstanceId },
+          runtimePolicy,
+        });
+        yield* Ref.set(isOpenBroken, true);
+        assert.isTrue(Exit.isFailure(yield* Effect.exit(openOther)));
+        assert.isUndefined(yield* mcpSessions.read(threadId));
+
+        yield* Ref.set(isOpenBroken, false);
+        yield* openOther;
+        assert.equal((yield* mcpSessions.read(threadId))?.providerInstanceId, otherInstanceId);
+        yield* manager.close(providerSessionId);
+        assert.isUndefined(yield* mcpSessions.read(threadId));
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state: yield* Ref.make(emptyState),
+            otherInstanceId,
+            beforeOpen: () =>
+              Ref.get(isOpenBroken).pipe(
+                Effect.flatMap((broken) => (broken ? Effect.die("cannot open") : Effect.void)),
+              ),
+            serverSettingsLayer: ServerSettings.layerTest({
+              providerInstances: {
+                [modelSelection.instanceId]: withoutT3Tools,
+                [otherInstanceId]: withoutT3Tools,
+              },
+            }),
+          }),
+        ),
+      );
+    }),
+);
+
 it.effect("ProviderSessionManagerV2 terminal detach revokes the thread's MCP credential", () =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);
@@ -2717,7 +2947,7 @@ it.effect("ProviderSessionManagerV2 terminal detach revokes the thread's MCP cre
       });
       yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
       const issued = (yield* Ref.get(mcpConfigs)).at(-1);
-      const token = issued?.authorizationHeader.replace(/^Bearer\s+/, "");
+      const token = issued?.t3?.authorizationHeader.replace(/^Bearer\s+/, "");
       assert.isDefined(yield* registry.resolve(token!));
 
       yield* manager.detach({

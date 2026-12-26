@@ -41,7 +41,7 @@ export function ProviderT3ToolsSection({
             <SaveMark status={status} />
           </>
         }
-        description={m(T3_TOOLS_HELP)}
+        description={current?.id === "off" ? current.description : m(T3_TOOLS_HELP)}
         status={setting.managedNote ? <ManagedNotice>{setting.managedNote}</ManagedNotice> : null}
         control={
           <Select

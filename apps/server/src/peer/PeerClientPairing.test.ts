@@ -215,7 +215,9 @@ it.effect("only a full-access link's own session reaches the box's pairing route
         threadId: ThreadId.make("thread:box-link-started"),
         providerInstanceId: ProviderInstanceId.make("codex"),
       });
-      expect(yield* askBox(b, thread.config.authorizationHeader.slice("Bearer ".length))).toBe(401);
+      expect(yield* askBox(b, thread.config.t3.authorizationHeader.slice("Bearer ".length))).toBe(
+        401,
+      );
 
       // The box's own administrator client pairs devices from Connections, not from here.
       const owner = yield* b.auth.issueSession({ scopes: AuthStandardClientScopes });

@@ -9,6 +9,8 @@ import {
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
 
+import { withoutT3ToolDirections } from "./t3ToolDirections.ts";
+
 export function delegatedCompletionText(taskIds: ReadonlyArray<string>): string {
   return taskIds.length === 1
     ? `Delegated task finished. Read the result with task_status ${JSON.stringify({ taskId: taskIds[0] })}`
@@ -50,7 +52,12 @@ export function withMessageReferences<Message extends PromptMessage>(
   message: Message,
   session: ProviderAdapterSessionRuntime,
   opensThread: boolean,
+  t3ToolsOff: boolean,
 ): Message {
+  if (t3ToolsOff) {
+    const writtenByT3 = message.createdBy === "agent" && message.creationSource === "server";
+    return writtenByT3 ? { ...message, text: withoutT3ToolDirections(message.text) } : message;
+  }
   if (session.prefersMessageReferences !== true) return message;
   if ("delegatedCompletion" in message && message.delegatedCompletion !== undefined) {
     return { ...message, text: delegatedCompletionText(message.delegatedCompletion.taskIds) };

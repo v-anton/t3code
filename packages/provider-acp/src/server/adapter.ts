@@ -1223,17 +1223,19 @@ function acpMcpProcessEnvironment(
   self: SelfInvocation,
   callLauncher: string | undefined,
 ): NodeJS.ProcessEnv {
+  const { t3 } = session;
   return {
     // The thread id every process the agent starts inherits, so a tool run
     // from its shell can find its T3 thread. Claude and Codex sessions set
     // the same variable (PortScanner.AGENT_THREAD_ENV; a string literal here
     // because this package cannot reach apps/server).
     T3CODE_THREAD_ID: session.threadId,
-    T3_ACP_MCP_ENDPOINT: session.endpoint,
-    T3_ACP_MCP_AUTHORIZATION: session.authorizationHeader,
-    T3_ACP_MCP_NODE: self.command,
-    ...(self.entrypoint === undefined ? {} : { T3_ACP_MCP_ENTRYPOINT: self.entrypoint }),
-    ...(callLauncher === undefined ? {} : { T3_ACP_MCP_CALL: callLauncher }),
+    // `undefined` clears what this server inherited from an agent of another T3 Code.
+    T3_ACP_MCP_ENDPOINT: t3?.endpoint,
+    T3_ACP_MCP_AUTHORIZATION: t3?.authorizationHeader,
+    T3_ACP_MCP_NODE: t3 && self.command,
+    T3_ACP_MCP_ENTRYPOINT: t3 && self.entrypoint,
+    T3_ACP_MCP_CALL: t3 && callLauncher,
   };
 }
 
@@ -1253,11 +1255,19 @@ export function acpMcpContext(
   // Both lists carry them: an agent that takes T3's server over ACP or HTTP
   // gets only that list, so the user's servers would otherwise be lost.
   const userServers = acpUserMcpServers(session.tools?.servers ?? [], resolveCommand);
+  const { t3 } = session;
+  if (t3 === undefined) {
+    return {
+      servers: userServers,
+      acpServers: userServers,
+      httpServers: mcpOverHttp === true ? userServers : [],
+      processEnvironment: acpMcpProcessEnvironment(session, self, callLauncher),
+    };
+  }
   // The MCP gateway serves servers T3 signed in to at `<endpoint>/up/<name>`, with the session's
   // own bearer. Agents without HTTP MCP drop those, so they reach them through the stdio bridge.
   const sourceServers = session.tools?.servers ?? [];
-  const isRouted = (server: ResolvedMcpServer) =>
-    isGatewayRoutedHttpMcpServer(server, session.endpoint);
+  const isRouted = (server: ResolvedMcpServer) => isGatewayRoutedHttpMcpServer(server, t3.endpoint);
   const bridgedUserServers: ReadonlyArray<EffectAcpSchema.McpServer> = [
     ...acpUserMcpServers(
       sourceServers.filter((server) => !isRouted(server)),
@@ -1273,7 +1283,7 @@ export function acpMcpContext(
           name: "T3_ACP_MCP_ENDPOINT",
           value: server.transport.type === "http" ? server.transport.url : "",
         },
-        { name: "T3_ACP_MCP_AUTHORIZATION", value: session.authorizationHeader },
+        { name: "T3_ACP_MCP_AUTHORIZATION", value: t3.authorizationHeader },
       ],
     })),
   ];
@@ -1286,8 +1296,8 @@ export function acpMcpContext(
         args: [...selfInvocationArgs(self, ["acp-mcp-bridge"])],
         env: [
           { name: "ELECTRON_RUN_AS_NODE", value: "1" },
-          { name: "T3_ACP_MCP_ENDPOINT", value: session.endpoint },
-          { name: "T3_ACP_MCP_AUTHORIZATION", value: session.authorizationHeader },
+          { name: "T3_ACP_MCP_ENDPOINT", value: t3.endpoint },
+          { name: "T3_ACP_MCP_AUTHORIZATION", value: t3.authorizationHeader },
           ...(bridgeToolExposure === undefined
             ? []
             : [{ name: "T3_ACP_MCP_TOOL_EXPOSURE", value: bridgeToolExposure }]),
@@ -1302,9 +1312,9 @@ export function acpMcpContext(
             {
               type: "http",
               name: "t3-code",
-              url: session.endpoint,
+              url: t3.endpoint,
               headers: [
-                { name: "Authorization", value: session.authorizationHeader },
+                { name: "Authorization", value: t3.authorizationHeader },
                 ...(exposure === undefined
                   ? []
                   : [{ name: McpProviderSession.MCP_TOOL_EXPOSURE_HEADER, value: exposure }]),
@@ -1313,8 +1323,8 @@ export function acpMcpContext(
             ...userServers,
           ]
         : [],
-    endpoint: session.endpoint,
-    authorization: session.authorizationHeader,
+    endpoint: t3.endpoint,
+    authorization: t3.authorizationHeader,
     ...(bridgeToolExposure === undefined ? {} : { bridgeToolExposure }),
     processEnvironment: acpMcpProcessEnvironment(session, self, callLauncher),
   };
@@ -7111,7 +7121,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   .filter(
                     (server) =>
                       server.transport.type === "http" &&
-                      !isGatewayRoutedHttpMcpServer(server, session.endpoint),
+                      (session.t3 === undefined ||
+                        !isGatewayRoutedHttpMcpServer(server, session.t3.endpoint)),
                   )
                   .map((server) => server.name);
           const key = names.join("\n");
@@ -7122,8 +7133,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             severity: "warning",
             // The row shows one truncated line, so the names come first.
             title: `MCP servers skipped: ${names.join(", ")}`,
-            description:
-              "This agent does not accept MCP servers that connect over HTTP, so T3 Code left them out of this session. Local command servers and signed-in servers routed through the MCP gateway still work.",
+            description: `This agent does not accept MCP servers that connect over HTTP, so T3 Code left them out of this session. Local command servers ${
+              session?.t3 === undefined
+                ? ""
+                : "and signed-in servers routed through the MCP gateway "
+            }still work.`,
           });
         });
 
@@ -11552,7 +11566,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const toolExposure = mcpToolExposureMode(flavor.deferMcpTools);
           const instructionState = {
             interactionMode: turnInput.runtimePolicy.interactionMode,
-            hasT3Mcp: mcpSession !== undefined,
+            hasT3Mcp: mcpSession?.t3 !== undefined,
             hasDeviceTools: mcpSession?.capabilities?.has("device") === true,
             hasBrowserTools: mcpSession?.capabilities?.has("preview") === true,
             ...(toolExposure === undefined ? {} : { toolExposure }),
@@ -11616,8 +11630,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               thoughtLevel?.type === "select" ? thoughtLevel.currentValue : undefined,
             runtimePolicy: turnInput.runtimePolicy,
             pullRequestLinking:
-              sessionSetup === null ||
-              flavor.sessionCarriesPullRequestLinking?.(sessionSetup.initializeResult) !== true,
+              instructionState.hasT3Mcp &&
+              (sessionSetup === null ||
+                flavor.sessionCarriesPullRequestLinking?.(sessionSetup.initializeResult) !== true),
           });
           const runtimeInstructionsDigest = runtimeInstructionDigest(runtimeInstructions);
           // The agent keeps its own history, so resend only after compaction or when the text changes.

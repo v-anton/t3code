@@ -767,12 +767,14 @@ const setMcpSession = (
   tools?: Parameters<typeof mcp.set>[0]["tools"],
 ) =>
   mcp.set({
-    environmentId: EnvironmentId.make("environment:opencode2-adapter"),
+    t3: {
+      environmentId: EnvironmentId.make("environment:opencode2-adapter"),
+      providerSessionId: "mcp:opencode2-adapter",
+      endpoint: "http://127.0.0.1:3773/mcp",
+      authorizationHeader: "Bearer thread-credential",
+    },
     threadId,
-    providerSessionId: "mcp:opencode2-adapter",
     providerInstanceId: instanceId,
-    endpoint: "http://127.0.0.1:3773/mcp",
-    authorizationHeader: "Bearer thread-credential",
     browserToolsAvailable: false,
     ...(tools ? { tools } : {}),
   });

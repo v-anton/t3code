@@ -283,12 +283,14 @@ const setMcpSession = Effect.fn("setMcpSession")(function* (opts: {
   >[0]["tools"];
 }) {
   yield* (yield* McpProviderSessions.McpProviderSessions).set({
-    environmentId: EnvironmentId.make(`env-${opts.id}`),
+    t3: {
+      environmentId: EnvironmentId.make(`env-${opts.id}`),
+      providerSessionId: `mcp-session-${opts.id}`,
+      endpoint: opts.endpoint ?? "http://127.0.0.1:43123/mcp",
+      authorizationHeader: opts.token ?? `Bearer ${opts.id}-token`,
+    },
     threadId: opts.threadId,
-    providerSessionId: `mcp-session-${opts.id}`,
     providerInstanceId: opts.instanceId,
-    endpoint: opts.endpoint ?? "http://127.0.0.1:43123/mcp",
-    authorizationHeader: opts.token ?? `Bearer ${opts.id}-token`,
     browserToolsAvailable: opts.browserToolsAvailable ?? true,
     ...(opts.capabilities === undefined ? {} : { capabilities: opts.capabilities }),
     ...(opts.tools === undefined ? {} : { tools: opts.tools }),
@@ -1048,6 +1050,7 @@ describe("AcpAdapter", () => {
         assert.notInclude(firstDef.prompt, "## T3 Code browser");
         assert.include(firstDef.prompt, "T3 Code orchestration");
         assert.include(firstDef.prompt, "<runtime_info>");
+        assert.include(firstDef.prompt, "<pull_request_linking>");
         assert.equal(firstDef.configWriteCount, 0);
 
         const secondDef = yield* runTurn("Second default request.");
@@ -5360,12 +5363,14 @@ describe("AcpAdapter", () => {
       const threadId = ThreadId.make("thread-acp-mcp-paths");
       const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
       yield* mcpSessions.set({
-        environmentId: EnvironmentId.make("env-acp-mcp-paths"),
+        t3: {
+          environmentId: EnvironmentId.make("env-acp-mcp-paths"),
+          providerSessionId: "mcp-session-acp-mcp-paths",
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer paths-token",
+        },
         threadId,
-        providerSessionId: "mcp-session-acp-mcp-paths",
         providerInstanceId: instanceId,
-        endpoint: "http://127.0.0.1:43123/mcp",
-        authorizationHeader: "Bearer paths-token",
         browserToolsAvailable: true,
         tools: {
           servers: [

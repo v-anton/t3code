@@ -131,7 +131,7 @@ import {
   extendQueuedApproval,
   type PullRequestWatchWake,
 } from "./pullRequestWatch.ts";
-import { outputRequestProblem } from "./runOutput.ts";
+import { outputLimitProblem, outputRequestProblem } from "./runOutput.ts";
 import { BACKGROUND_WORK_REFUSALS, userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { ServerActivation, withoutParentSpan } from "../serverActivation.ts";
@@ -1347,12 +1347,15 @@ function queuedRunModelSelection(
     : run.modelSelection;
 }
 
-/** The selection the thread will be on once every queued run has started. */
+/** The selection the thread will be on once every queued run, or each one ahead of `beforeRunId`, has started. */
 function queueTailModelSelection(
   projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "messages">,
+  beforeRunId?: RunId,
 ): ModelSelection {
+  const queued = queuedRunsInDeliveryOrder(projection);
+  const end = queued.findIndex((run) => run.id === beforeRunId);
   return (
-    queuedRunsInDeliveryOrder(projection).findLast(
+    (end === -1 ? queued : queued.slice(0, end)).findLast(
       (run) =>
         !followsCurrentConversation(
           projection.messages.find((message) => message.id === run.userMessageId),
@@ -7449,6 +7452,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
   });
 
+  /** With T3 tools off a result could never come back, so a run that owes one is not taken. */
+  const refuseOutputWithoutT3Tools = Effect.fn(
+    "orchestrationV2.dispatch.refuseOutputWithoutT3Tools",
+  )(function* (
+    command: OrchestrationV2ServerCommand,
+    threadId: ThreadId,
+    thread: Parameters<typeof capabilityCeilingOf>[0],
+  ) {
+    const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
+    const reason = outputLimitProblem(capabilityCeilingOf(thread, settings, managedPolicy));
+    if (reason !== null) {
+      return yield* new OrchestratorCapabilityRefusedError({
+        commandId: command.commandId,
+        threadId,
+        reason,
+      });
+    }
+  });
+
   const refuseQueueOutsideCapabilityLimit = Effect.fn(
     "orchestrationV2.dispatch.refuseQueueOutsideCapabilityLimit",
   )(function* (command: OrchestrationV2ServerCommand, threadId: ThreadId, runId?: RunId) {
@@ -9897,6 +9919,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : projection.thread.modelSelection;
     }
     yield* ensureGoalCommandSupported(command, command, modelSelection.instanceId);
+    // A continuation nobody pressed is taken, so the thread shows why its turn could not start.
+    if (
+      command.outputSchema !== undefined ||
+      (command.manualContinuationOfRunId !== undefined && outputSchema !== undefined)
+    ) {
+      yield* refuseOutputWithoutT3Tools(command, command.threadId, {
+        capabilityProfiles: projection.thread.capabilityProfiles,
+        providerInstanceId: modelSelection.instanceId,
+      });
+    }
     // A client send resumes a held queue. Answering a question leaves it paused.
     // Provider failure or usage limits re-hold the queue.
     const worktreeSetupUnresolved = worktreeSetupPending(projection);
@@ -15192,6 +15224,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandId: command.commandId,
         commandType: command.type,
         cause: editProblem,
+      });
+    }
+    if (queuedRun.outputSchema !== undefined) {
+      let { instanceId } = modelSelection;
+      if (command.modelSelection === undefined && followsCurrentConversation(queuedMessage)) {
+        const { thread, runs } = yield* loadProjectionForCommand(command, ["runs"], {
+          runStatuses: ["queued"],
+        });
+        const { messages } = yield* loadProjectionForCommand(command, ["messages"], {
+          messageIds: runs.map((run) => run.userMessageId),
+          messageRoles: ["user"],
+        });
+        ({ instanceId } = queueTailModelSelection({ thread, runs, messages }, queuedRun.id));
+      }
+      yield* refuseOutputWithoutT3Tools(command, command.threadId, {
+        capabilityProfiles: projection.thread.capabilityProfiles,
+        providerInstanceId: instanceId,
       });
     }
     const queuedTurnItem = projection.turnItems.find(

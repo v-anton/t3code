@@ -19,6 +19,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as EventSink from "./EventSink.ts";
@@ -109,6 +110,7 @@ export const layer: Layer.Layer<
   never,
   | EventSink.EventSinkV2
   | McpAppModelContext.McpAppModelContext
+  | McpProviderSessions.McpProviderSessions
   | ProjectionStore.ProjectionStoreV2
   | ProviderSessionManager.ProviderSessionManagerV2
 > = Layer.effect(
@@ -117,6 +119,7 @@ export const layer: Layer.Layer<
     const eventSink = yield* EventSink.EventSinkV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+    const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
     const mcpAppModelContext = yield* McpAppModelContext.McpAppModelContext;
 
     const load = Effect.fn("ProviderTurnControlService.load")(function* (input: {
@@ -431,7 +434,17 @@ export const layer: Layer.Layer<
               cause: "The persisted steering message or target run is missing.",
             });
           }
-          const message = withMessageReferences(storedMessage, loaded.session.value, false);
+          const agent = yield* mcpSessions.read(input.threadId);
+          const t3ToolsOff =
+            agent !== undefined &&
+            (agent.t3 === undefined ||
+              (yield* sessions.t3ToolsAreOff(input.threadId, loaded.session.value.instanceId)));
+          const message = withMessageReferences(
+            storedMessage,
+            loaded.session.value,
+            false,
+            t3ToolsOff,
+          );
           const appContext = yield* McpAppModelContext.forProvider(
             mcpAppModelContext,
             input.threadId,
@@ -454,6 +467,7 @@ export const layer: Layer.Layer<
                   projectComposerContextForProvider({
                     text: message.text,
                     records: message.context?.records ?? [],
+                    t3ToolsOff,
                   }),
                 ),
                 attachments: message.attachments,

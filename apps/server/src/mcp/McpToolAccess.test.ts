@@ -24,6 +24,7 @@ import {
   type ClassifiedTool,
   decideCapability,
   pathLimit,
+  t3ToolsOffBy,
   mergeCapabilityProfiles,
   type ToolEffect,
 } from "@t3tools/shared/capabilityProfile";
@@ -800,7 +801,7 @@ it("a thread counts as inside a profile only when it can do nothing the profile 
     { name: "t3_thread_send", toolkit: "orchestration", effects: [effect] },
   ]);
   const lists = [undefined, [], ["browser"], ["preview_open"], ["no_such_tool"]];
-  const profiles = [undefined, "reviewer", "implementer", "deployer"].flatMap((preset) =>
+  const profiles = [undefined, "off", "reviewer", "implementer", "deployer"].flatMap((preset) =>
     lists.flatMap((allow) =>
       lists.flatMap((deny) =>
         [undefined, "workspace"].map(
@@ -818,6 +819,7 @@ it("a thread counts as inside a profile only when it can do nothing the profile 
     new Set([
       ...calls.flatMap((call, index) => (decideCapability(ceiling, call).allowed ? [index] : [])),
       ...(pathLimit(ceiling) === undefined ? ["any path"] : []),
+      ...(t3ToolsOffBy(ceiling) === undefined ? ["T3 server"] : []),
     ]);
   const limits = profiles.flatMap((profile) =>
     (["thread", "organization"] as const).map((source) => {

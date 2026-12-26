@@ -19,6 +19,7 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
     readonly providerMessage: OrchestrationV2ConversationMessage;
     readonly manualResume: boolean;
     readonly session: ProviderAdapterSessionRuntime;
+    readonly t3ToolsOff: boolean;
   }) {
     const { attempt, providerMessage } = input;
     const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -48,7 +49,7 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
               !item.textOmitted &&
               !isSlashCommandMessage({ role: "user", text: item.text }) &&
               (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer")
-                ? [withMessageReferences(item, input.session, false)]
+                ? [withMessageReferences(item, input.session, false, input.t3ToolsOff)]
                 : [],
             )
             .toSorted((a, b) => a.ordinal - b.ordinal)
@@ -61,6 +62,7 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
           projectComposerContextForProvider({
             text: part.text,
             records: part.context?.records ?? [],
+            t3ToolsOff: input.t3ToolsOff,
           }),
         );
         return part.createdBy === "user" && promptMessages[index - 1]?.createdBy === "agent"

@@ -645,6 +645,7 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
 
   const endpoint = env(piMcpConfig.URL_ENV);
   const token = env(piMcpConfig.TOKEN_ENV);
+  if (env(piMcpConfig.OFF_ENV) !== undefined) return;
   if (endpoint === undefined || token === undefined) {
     pi.on("session_start", async (_event, ctx) => {
       ctx.ui.notify(

@@ -2096,7 +2096,9 @@ export const makeClaudeQueryRunner = (
           : undefined;
       const session = input.mcpSession;
       const routes =
-        session && gateway && (yield* gateway.stdio(input.threadId, session.providerSessionId));
+        session?.t3 &&
+        gateway &&
+        (yield* gateway.stdio(input.threadId, session.t3.providerSessionId));
       const current =
         routes &&
         settings &&
@@ -3145,14 +3147,14 @@ export function makeClaudeQueryOptions(input: {
               : { ENABLE_TOOL_SEARCH: input.toolSearchOverride }),
           },
         } as ClaudeSdkSettings);
-  const browserInstructions =
-    input.mcpServers !== undefined && input.browserToolsAvailable === true;
-  const deviceInstructions = input.mcpServers !== undefined && input.deviceToolsAvailable === true;
+  const hasT3Mcp = input.mcpServers?.[CLAUDE_T3_MCP_SERVER] !== undefined;
+  const browserInstructions = hasT3Mcp && input.browserToolsAvailable === true;
+  const deviceInstructions = hasT3Mcp && input.deviceToolsAvailable === true;
   const environment =
     input.claudeInChrome === true && browserInstructions && input.environment !== undefined
       ? { ...input.environment, CLAUDE_CODE_ENABLE_CFC: "1" }
       : input.environment;
-  const agentFeedback = input.mcpServers === undefined ? "off" : (input.agentFeedback ?? "off");
+  const agentFeedback = hasT3Mcp ? (input.agentFeedback ?? "off") : "off";
   const options: ClaudeAgentSdkQueryOptions = {
     model: compiledSelection.apiModelId,
     // T3 names threads; a supplied title skips Claude's redundant naming request.
@@ -3209,10 +3211,11 @@ export function makeClaudeQueryOptions(input: {
         buildRuntimeInstructions({
           harness: "Claude Code",
           agentFeedback,
+          pullRequestLinking: hasT3Mcp,
           runtimePolicy: { cwd: input.cwd, workspace: input.workspace },
         }) +
           CLAUDE_BACKGROUND_MOVE_INSTRUCTIONS +
-          (input.mcpServers?.[CLAUDE_T3_MCP_SERVER] === undefined
+          (!hasT3Mcp
             ? ""
             : t3CodeOrchestrationInstructions({
                 widgetRouting: input.homeWidgetsAvailable === true,
@@ -3356,6 +3359,15 @@ export function claudeMcpQueryOverrides(input: {
     return input.allowedTools === undefined ? {} : { allowedTools: input.allowedTools };
   }
   const tools = session.tools ?? McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS;
+  const userServers = claudeUserMcpServers(tools.servers);
+  const { t3 } = session;
+  if (t3 === undefined) {
+    return {
+      ...(input.allowedTools === undefined ? {} : { allowedTools: input.allowedTools }),
+      ...(tools.servers.length === 0 ? {} : { mcpServers: userServers }),
+      ...claudeToolSwitchSettings(tools),
+    };
+  }
   const mcpAllowedTools = input.readOnlySandbox
     ? CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS
     : [CLAUDE_T3_MCP_TOOL_WILDCARD];
@@ -3364,12 +3376,12 @@ export function claudeMcpQueryOverrides(input: {
   return {
     allowedTools: Array.from(new Set([...(input.allowedTools ?? []), ...mcpAllowedTools])),
     mcpServers: {
-      ...claudeUserMcpServers(tools.servers),
+      ...userServers,
       [CLAUDE_T3_MCP_SERVER]: {
         type: "http",
-        url: session.endpoint,
+        url: t3.endpoint,
         headers: {
-          Authorization: session.authorizationHeader,
+          Authorization: t3.authorizationHeader,
         },
         timeout: CLAUDE_T3_MCP_TOOL_TIMEOUT_MS,
       },

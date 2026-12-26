@@ -59,6 +59,7 @@ const IMPLEMENTER = [
 ] as const satisfies ReadonlyArray<ToolEffect>;
 
 const PRESET_EFFECTS: Readonly<Record<CapabilityPreset, ReadonlySet<ToolEffect>>> = {
+  off: new Set(),
   reviewer: new Set(REVIEWER),
   implementer: new Set(IMPLEMENTER),
   deployer: new Set<ToolEffect>([...IMPLEMENTER, "external"]),
@@ -91,7 +92,7 @@ const refusedBy = (
   if (effect === "environment" && (source !== "organization" || profile.paths !== undefined)) {
     return "outlives-profile";
   }
-  if (names(profile.allow, tool)) return undefined;
+  if (profile.preset !== "off" && names(profile.allow, tool)) return undefined;
   const allowed =
     profile.preset === undefined
       ? profile.allow === undefined
@@ -144,6 +145,13 @@ const refusalMessage = (limit: CapabilityLimit, tool: string, refusal: LimitRefu
   return `${owner} ${reason}. Do the task without it, or tell the user what you needed: ${WAY_OUT[limit.source]}. Do not look for another way to do the same thing.`;
 };
 
+/** Whose limit turns T3 tools off altogether, outermost first: no T3 server is attached then. */
+export const t3ToolsOffBy = (ceiling: CapabilityCeiling): CapabilitySource | undefined =>
+  ceiling.find(({ profile }) => profile.preset === "off")?.source;
+
+export const t3ToolsOffReason = (source: CapabilitySource) =>
+  `T3 tools are off. ${OWNER[source]} turned them off: ${WAY_OUT[source]}.`;
+
 /**
  * Whether every limit allows the tool. With all of a tool's effects this answers whether any call
  * can pass, for tool lists; with a call's one effect it answers for that call.
@@ -173,6 +181,7 @@ const allowsEverything = (profile: CapabilityProfile) =>
 /** Everything `inner` allows, `outer` allows. Compares names as written, so it can say no too often, never yes. */
 const capabilityProfileWithin = (inner: CapabilityProfile, outer: CapabilityProfile): boolean => {
   if (outer.paths !== undefined && inner.paths !== outer.paths) return false;
+  if (inner.preset === "off" || outer.preset === "off") return inner.preset === "off";
   if (!(outer.deny ?? []).every((name) => inner.deny?.includes(name) === true)) return false;
   if (allowsEverything(outer)) return true;
   if (allowsEverything(inner)) return false;

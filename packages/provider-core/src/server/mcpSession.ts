@@ -59,14 +59,23 @@ export interface McpCommandHost {
   readonly environment: NodeJS.ProcessEnv;
 }
 
-export interface McpProviderSessionConfig {
+/** T3's own MCP server and the credential it admits this session with. */
+export interface T3McpConnection {
   readonly environmentId: EnvironmentId;
-  readonly threadId: ThreadId;
-  readonly subagent?: boolean;
   readonly providerSessionId: string;
-  readonly providerInstanceId: ProviderInstanceId;
   readonly endpoint: string;
   readonly authorizationHeader: string;
+}
+
+export interface McpProviderSessionConfig {
+  readonly threadId: ThreadId;
+  readonly subagent?: boolean;
+  readonly providerInstanceId: ProviderInstanceId;
+  /**
+   * Absent while the user has T3 tools off: attach no T3 server then, and tell the agent nothing
+   * about its tools. The user's own servers and skill switches in `tools` still apply.
+   */
+  readonly t3?: T3McpConnection | undefined;
   /** Omit preview_* instructions when the user withholds agent browser access. */
   readonly browserToolsAvailable: boolean;
   readonly capabilities?: ReadonlySet<string>;

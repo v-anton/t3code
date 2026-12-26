@@ -3,7 +3,8 @@ import * as Schema from "effect/Schema";
 
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
 
-export const CapabilityPreset = Schema.Literals(["reviewer", "implementer", "deployer"]);
+/** `off` is more than a limit: no T3 server is attached and no message describes its tools. */
+export const CapabilityPreset = Schema.Literals(["off", "reviewer", "implementer", "deployer"]);
 export type CapabilityPreset = typeof CapabilityPreset.Type;
 
 /** Groups of T3 tools a profile can name. No tool shares a name with one: every tool has a `_`. */

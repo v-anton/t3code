@@ -1053,12 +1053,14 @@ it.effect("signing into an environment server from Settings clears its startup f
   return withToolsHarness(true, {}, ({ service, mcpSessions }) =>
     Effect.gen(function* () {
       yield* mcpSessions.set({
-        environmentId: EnvironmentId.make("env-test"),
+        t3: {
+          environmentId: EnvironmentId.make("env-test"),
+          providerSessionId: "session-env",
+          endpoint: "http://127.0.0.1/mcp",
+          authorizationHeader: "Bearer test",
+        },
         threadId,
-        providerSessionId: "session-env",
         providerInstanceId: claude,
-        endpoint: "http://127.0.0.1/mcp",
-        authorizationHeader: "Bearer test",
         browserToolsAvailable: false,
         tools: { servers: [logsServer], disabledSkills: [], fingerprint: "fp-env" },
       });
@@ -1099,23 +1101,27 @@ it.effect(
       ({ service, mcpSessions }) =>
         Effect.gen(function* () {
           yield* mcpSessions.set({
-            environmentId: EnvironmentId.make("env-test"),
+            t3: {
+              environmentId: EnvironmentId.make("env-test"),
+              providerSessionId: "session-project",
+              endpoint: "http://127.0.0.1/mcp",
+              authorizationHeader: "Bearer test",
+            },
             threadId,
-            providerSessionId: "session-project",
             providerInstanceId: claude,
-            endpoint: "http://127.0.0.1/mcp",
-            authorizationHeader: "Bearer test",
             browserToolsAvailable: false,
             tools: { servers: [projectLogs], disabledSkills: [], fingerprint: "fp-project" },
             mcpProject: { id: project, servers: new Set(["logs"]) },
           });
           yield* mcpSessions.set({
-            environmentId: EnvironmentId.make("env-test"),
+            t3: {
+              environmentId: EnvironmentId.make("env-test"),
+              providerSessionId: "session-env",
+              endpoint: "http://127.0.0.1/mcp",
+              authorizationHeader: "Bearer test",
+            },
             threadId: otherThreadId,
-            providerSessionId: "session-env",
             providerInstanceId: claude,
-            endpoint: "http://127.0.0.1/mcp",
-            authorizationHeader: "Bearer test",
             browserToolsAvailable: false,
             tools: { servers: [envLogs], disabledSkills: [], fingerprint: "fp-env" },
           });

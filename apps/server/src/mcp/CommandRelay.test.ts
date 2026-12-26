@@ -63,16 +63,24 @@ it.live("starts a server on each client's first call, once a thread has saved it
         [],
       );
       const session: McpProviderSessionConfig = {
-        environmentId: EnvironmentId.make("environment"),
+        t3: {
+          environmentId: EnvironmentId.make("environment"),
+          providerSessionId: thread,
+          endpoint: "http://127.0.0.1:3773/mcp",
+          authorizationHeader: `Bearer ${thread}`,
+        },
         threadId: ThreadId.make(thread),
-        providerSessionId: thread,
         providerInstanceId: ProviderInstanceId.make("codex"),
-        endpoint: "http://127.0.0.1:3773/mcp",
-        authorizationHeader: `Bearer ${thread}`,
         browserToolsAvailable: false,
         tools,
       };
-      yield* gateway.route({ ...session, tools, enabled: true, credentialId: thread });
+      yield* gateway.route({
+        ...session,
+        ...session.t3!,
+        tools,
+        enabled: true,
+        credentialId: thread,
+      });
       const host = {
         agent: "codex",
         cwd,

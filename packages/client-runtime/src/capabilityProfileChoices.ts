@@ -4,7 +4,10 @@ import {
   type CapabilityProfiles,
 } from "@t3tools/contracts/capabilityProfile";
 import type { ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
-import type { ProviderInstanceConfig } from "@t3tools/contracts/providerInstance";
+import type {
+  ProviderInstanceConfig,
+  ProviderInstanceId,
+} from "@t3tools/contracts/providerInstance";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import * as Schema from "effect/Schema";
 import { type M, mSource, msg, type Msg } from "gt-i18n";
@@ -28,6 +31,10 @@ export const T3_TOOLS_HELP = msg(
 const PRESETS: Readonly<
   Record<CapabilityPreset, { readonly label: string | Msg; readonly description: string }>
 > = {
+  off: {
+    label: msg({ context: "limit on an agent's T3 tools" })`Off`,
+    description: msg("The agent gets no T3 tools. Your own MCP servers and skills still work."),
+  },
   reviewer: {
     label: msg({ context: "limit on an agent's T3 tools" })`Reviewer`,
     description: msg("Reads and reports. Cannot start threads, use the browser or change PRs."),
@@ -42,9 +49,14 @@ const PRESETS: Readonly<
   },
 };
 
-export const supportsCapabilityProfiles = (
-  config: Pick<ServerConfig, "environment"> | null | undefined,
-): boolean => config?.environment.capabilities.mcpCapabilityProfileHeader === true;
+const PROVIDER_OFF_DESCRIPTION = msg(
+  "Agents get none of T3 Code's tools and are told nothing about them. They cannot start other agents, link pull requests, use the browser or devices, schedule tasks or return typed workflow results. Your own MCP servers and skills still work, but a server you signed in to through T3 Code needs a sign-in of its own.",
+);
+
+type T3ToolsConfig = Pick<ServerConfig, "environment" | "managedPolicy">;
+
+const supportsCapabilityProfiles = (config: T3ToolsConfig): boolean =>
+  config.environment.capabilities.mcpCapabilityProfileHeader === true;
 
 export function capabilityProfileChoice(
   profiles: ReadonlyArray<CapabilityProfile> | undefined,
@@ -66,12 +78,18 @@ export function capabilityProfilesForChoice(id: string): CapabilityProfiles | un
   return isCapabilityPreset(id) ? [{ preset: id }] : undefined;
 }
 
-export function capabilityProfileOptions(
+function capabilityProfileOptions(
+  config: T3ToolsConfig,
   profiles: ReadonlyArray<CapabilityProfile> | undefined,
   level: "thread" | "provider",
-  resolve: M = mSource,
+  resolve: M,
 ): ReadonlyArray<CapabilityProfileOption> {
   const current = capabilityProfileChoice(profiles);
+  // A server that does not know `off` would store a limit that says something else.
+  const presets = CapabilityPreset.literals.filter(
+    (id) =>
+      id !== "off" || current === "off" || config.environment.capabilities.t3ToolsOff === true,
+  );
   return [
     {
       id: "none",
@@ -80,10 +98,12 @@ export function capabilityProfileOptions(
       selected: current === "none",
       disabled: false,
     },
-    ...CapabilityPreset.literals.map((id) => ({
+    ...presets.map((id) => ({
       id,
       label: resolve(PRESETS[id].label),
-      description: resolve(PRESETS[id].description),
+      description: resolve(
+        id === "off" && level === "provider" ? PROVIDER_OFF_DESCRIPTION : PRESETS[id].description,
+      ),
       selected: current === id,
       disabled: false,
     })),
@@ -100,6 +120,44 @@ export function capabilityProfileOptions(
   ];
 }
 
+/**
+ * The limit on one thread. Null where the server cannot apply one. With T3 tools off for the whole
+ * provider or by an administrator, the thread cannot turn them on, so it shows only that and why.
+ */
+export function threadCapabilityProfileOptions(
+  config: (T3ToolsConfig & Pick<ServerConfig, "settings">) | null | undefined,
+  thread: {
+    readonly capabilityProfiles?: ReadonlyArray<CapabilityProfile> | undefined;
+    readonly providerInstanceId: ProviderInstanceId | undefined;
+  },
+  resolve: M = mSource,
+): ReadonlyArray<CapabilityProfileOption> | null {
+  if (!config || !supportsCapabilityProfiles(config)) return null;
+  const policy = config.managedPolicy;
+  const provider =
+    thread.providerInstanceId === undefined
+      ? undefined
+      : config.settings.providerInstances[thread.providerInstanceId];
+  const turnedOffBy =
+    policy?.limits?.capabilityProfile?.preset === "off"
+      ? msg`Turned off by ${{ organization: policy.organization }}`
+      : provider?.capabilityProfile?.preset === "off"
+        ? msg("Turned off for this provider in Settings → Providers")
+        : undefined;
+  if (turnedOffBy === undefined) {
+    return capabilityProfileOptions(config, thread.capabilityProfiles, "thread", resolve);
+  }
+  return [
+    {
+      id: "off",
+      label: resolve(PRESETS.off.label),
+      description: resolve(turnedOffBy),
+      selected: true,
+      disabled: true,
+    },
+  ];
+}
+
 function managedCapabilityProfileNote(
   policy: ManagedPolicySummary | undefined,
   resolve: M,
@@ -108,6 +166,9 @@ function managedCapabilityProfileNote(
   if (policy === undefined || profile === undefined) return undefined;
   const { organization } = policy;
   const choice = capabilityProfileChoice([profile]);
+  if (profile.preset === "off") {
+    return resolve(msg`${{ organization }} turned T3 tools off here, whatever you choose.`);
+  }
   return choice === "none" || choice === "custom"
     ? resolve(msg`${{ organization }} also limits T3 tools here, whatever you choose.`)
     : resolve(
@@ -116,19 +177,20 @@ function managedCapabilityProfileNote(
 }
 
 export function providerCapabilityProfileSetting(
-  config: Pick<ServerConfig, "environment" | "managedPolicy"> | null | undefined,
+  config: T3ToolsConfig | null | undefined,
   instance: ProviderInstanceConfig,
   resolve: M = mSource,
 ) {
-  if (!supportsCapabilityProfiles(config)) return null;
+  if (!config || !supportsCapabilityProfiles(config)) return null;
   const { capabilityProfile } = instance;
   return {
     options: capabilityProfileOptions(
+      config,
       capabilityProfile === undefined ? [] : [capabilityProfile],
       "provider",
       resolve,
     ),
-    managedNote: managedCapabilityProfileNote(config?.managedPolicy, resolve),
+    managedNote: managedCapabilityProfileNote(config.managedPolicy, resolve),
   };
 }
 

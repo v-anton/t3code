@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
+import { threadCapabilityProfileOptions } from "@t3tools/client-runtime/capability-profile-choices";
+import type { CapabilityProfile } from "@t3tools/contracts/capabilityProfile";
 import type { ContextMenuItem } from "@t3tools/contracts/ipc";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerConfig } from "@t3tools/contracts/server";
 
 import {
   buildSidebarThreadMenuItems,
@@ -84,28 +88,50 @@ describe("buildThreadActionMenuItems", () => {
   });
 
   it("shows the current T3 tools limit, and one with no preset as custom that cannot be picked", () => {
-    const t3Tools = (state: Partial<ThreadActionMenuState>) =>
-      buildThreadActionMenuItems({ ...baseState, ...state }).find((item) => item.id === "t3-tools");
+    const t3Tools = (
+      profiles: ReadonlyArray<CapabilityProfile>,
+      state: Partial<ThreadActionMenuState> = {},
+      providerInstances: Record<string, unknown> = {},
+    ) =>
+      buildThreadActionMenuItems({
+        ...baseState,
+        t3Tools: threadCapabilityProfileOptions(
+          {
+            environment: { capabilities: { mcpCapabilityProfileHeader: true, t3ToolsOff: true } },
+            settings: { providerInstances },
+          } as unknown as ServerConfig,
+          { capabilityProfiles: profiles, providerInstanceId: ProviderInstanceId.make("codex") },
+        ),
+        ...state,
+      }).find((item) => item.id === "t3-tools");
     const states = (item: ContextMenuItem | undefined) =>
       item?.children?.map((child) => [child.id, child.checked, child.disabled === true]);
 
-    expect(t3Tools({})).toBeUndefined();
-    const reviewer = t3Tools({ capabilityProfiles: [{ preset: "reviewer" }] });
+    expect(t3Tools([], { t3Tools: null })).toBeUndefined();
+    const reviewer = t3Tools([{ preset: "reviewer" }]);
     expect(reviewer?.detail).toBe("Reviewer");
     expect(states(reviewer)).toEqual([
       ["t3-tools:none", false, false],
+      ["t3-tools:off", false, false],
       ["t3-tools:reviewer", true, false],
       ["t3-tools:implementer", false, false],
       ["t3-tools:deployer", false, false],
     ]);
-    const inherited = t3Tools({
-      capabilityProfiles: [{ preset: "reviewer" }, { deny: ["browser"] }],
-    });
+    const inherited = t3Tools([{ preset: "reviewer" }, { deny: ["browser"] }]);
     expect(inherited?.detail).toBe("Custom");
     expect(states(inherited)?.filter(([, checked]) => checked)).toEqual([
       ["t3-tools:custom", true, true],
     ]);
-    const readOnly = t3Tools({ canOperate: false, capabilityProfiles: [] });
+    const byProvider = t3Tools([], {}, { codex: { capabilityProfile: { preset: "off" } } });
+    expect(byProvider?.detail).toBe("Off");
+    expect(byProvider?.children).toMatchObject([
+      {
+        id: "t3-tools:off",
+        detail: "Turned off for this provider in Settings → Providers",
+        disabled: true,
+      },
+    ]);
+    const readOnly = t3Tools([], { canOperate: false });
     expect(readOnly?.disabled).toBe(true);
     expect(states(readOnly)?.every(([, , disabled]) => disabled)).toBe(true);
   });

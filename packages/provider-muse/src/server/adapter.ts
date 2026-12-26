@@ -1887,19 +1887,20 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
         return yield* Effect.gen(function* () {
           nativeSessionId = requestedId ?? host.connection.mintCommandId();
           const mcpSession = yield* mcpSessions.read(args.threadId);
-          if (mcpSession && !host.initializeResult.grantedCapabilities.includes("sessionMcp"))
+          const t3 = mcpSession?.t3;
+          if (t3 && !host.initializeResult.grantedCapabilities.includes("sessionMcp"))
             return yield* protocolError(
               "Update Muse Code to a version that supports session MCP servers",
             );
-          const config = mcpSession
+          const config = t3
             ? {
                 mcpServers: {
                   // Muse's required default fails runs if T3 tools are unreachable; make them optional.
                   "t3-code": {
                     transport: "streamableHttp",
                     mode: "optional",
-                    url: mcpSession.endpoint,
-                    headers: { Authorization: mcpSession.authorizationHeader },
+                    url: t3.endpoint,
+                    headers: { Authorization: t3.authorizationHeader },
                   },
                 },
               }
@@ -1970,7 +1971,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
                 createdAt,
                 updatedAt: createdAt,
               };
-          hasT3Mcp = mcpSession !== undefined;
+          hasT3Mcp = t3 !== undefined;
           hasBrowserTools = mcpSession?.capabilities?.has("preview") === true;
           session = {
             ...session,
@@ -2156,6 +2157,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
                     text:
                       buildRuntimeInstructions({
                         agentFeedback: hasT3Mcp ? (turnInput.agentFeedback ?? "off") : "off",
+                        pullRequestLinking: hasT3Mcp,
                         harness: "Muse Code",
                         model: session.model ?? undefined,
                         reasoningEffort: effort,

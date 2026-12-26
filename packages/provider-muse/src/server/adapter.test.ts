@@ -121,12 +121,14 @@ describe("MuseAdapter", () => {
     Effect.gen(function* () {
       const sessions = yield* McpProviderSessions.McpProviderSessions;
       const baseConfig = {
-        environmentId: EnvironmentId.make("test-environment"),
+        t3: {
+          environmentId: EnvironmentId.make("test-environment"),
+          providerSessionId: "test-session",
+          endpoint: "http://127.0.0.1:43210/mcp",
+          authorizationHeader: "Bearer thread-scoped-test-token",
+        },
         threadId: THREAD_ID,
-        providerSessionId: "test-session",
         providerInstanceId: INSTANCE_ID,
-        endpoint: "http://127.0.0.1:43210/mcp",
-        authorizationHeader: "Bearer thread-scoped-test-token",
         browserToolsAvailable: true,
       };
       for (const nativeId of [undefined, "saved-native-session"]) {
@@ -165,6 +167,7 @@ describe("MuseAdapter", () => {
         });
         const turnInputJson = JSON.stringify((yield* fake.takeCall("turn/start")).params.input);
         assert.match(turnInputJson, /t3_feedback/);
+        assert.include(turnInputJson, "<pull_request_linking>");
         assert.equal(turnInputJson.includes("## T3 Code browser"), browser);
       }
     }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),

@@ -754,7 +754,7 @@ it.effect(
           providerInstanceId: ProviderInstanceId.make("claudeAgent"),
           capabilities: new Set(["orchestration"]),
         });
-        const token = issued.config.authorizationHeader.slice("Bearer ".length);
+        const token = issued.config.t3.authorizationHeader.slice("Bearer ".length);
         const AskToolkit = Toolkit.make(
           Tool.make("ask", {
             description: "Asks for approval.",
@@ -871,7 +871,7 @@ it.effect("answers 2026-07-28 discovery and keeps 2025-06-18 as the initialize f
         providerInstanceId: ProviderInstanceId.make("codex"),
         capabilities: new Set(["orchestration"]),
       });
-      const token = issued.config.authorizationHeader.slice("Bearer ".length);
+      const token = issued.config.t3.authorizationHeader.slice("Bearer ".length);
       const ProbeToolkit = Toolkit.make(
         Tool.make("probe", {
           description: "Reports success.",
@@ -1007,7 +1007,7 @@ it.effect("admits provider and OAuth client credentials and points only clients 
         providerInstanceId: ProviderInstanceId.make("codex"),
         capabilities: new Set(["orchestration"]),
       });
-      const providerToken = providerIssued.config.authorizationHeader.slice("Bearer ".length);
+      const providerToken = providerIssued.config.t3.authorizationHeader.slice("Bearer ".length);
       const clientToken = "client-payload.client-signature";
       const clientScope: McpInvocationContext.McpInvocationScope = {
         environmentId,
@@ -1109,7 +1109,7 @@ it.effect("admits provider and OAuth client credentials and points only clients 
       );
       expect((yield* call(clientToken)).status).toBe(200);
       expect(seen.map((scope) => scope.requestNamespace)).toEqual([
-        providerIssued.config.providerSessionId,
+        providerIssued.config.t3.providerSessionId,
         "client:session-1",
       ]);
 
@@ -1187,7 +1187,7 @@ it.effect("accepts case-insensitive MCP bearer schemes and diagnoses rejected cr
         threadId,
         providerInstanceId: ProviderInstanceId.make("codex"),
       });
-      const providerToken = issued.config.authorizationHeader.slice("Bearer ".length);
+      const providerToken = issued.config.t3.authorizationHeader.slice("Bearer ".length);
       const oauth = yield* auth.issueMcpClientSession({
         label: "MCP header test",
         access: "read-only",
@@ -1372,7 +1372,7 @@ it.effect("offers agent feedback tools only while the setting is on, to every cl
         providerInstanceId: ProviderInstanceId.make("codex"),
         capabilities: new Set(["orchestration"]),
       });
-      const agentToken = agentIssued.config.authorizationHeader.slice("Bearer ".length);
+      const agentToken = agentIssued.config.t3.authorizationHeader.slice("Bearer ".length);
       // Any OAuth client can register under the label `t3 feedback` signs in with.
       const cliScope: McpInvocationContext.McpInvocationScope = {
         environmentId,
@@ -1516,7 +1516,7 @@ it.effect(
               capabilities: new Set(["pull-requests"]),
               subagent,
             });
-            return issued.config.authorizationHeader.slice("Bearer ".length);
+            return issued.config.t3.authorizationHeader.slice("Bearer ".length);
           });
         const parentToken = yield* issueFor("parentToken", false);
         const childToken = yield* issueFor("childToken", true);
@@ -1624,7 +1624,7 @@ it.effect("waits on a thread's unanswered forge lookup once, not once per MCP re
         capabilities: new Set(["pull-requests"]),
         subagent: false,
       });
-      const token = issued.config.authorizationHeader.slice("Bearer ".length);
+      const token = issued.config.t3.authorizationHeader.slice("Bearer ".length);
       const serverLayer = McpHttpServer.layerMcpTransport(
         McpHttpServer.layerPullRequestsToolkit,
       ).pipe(
@@ -1900,7 +1900,9 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
             providerInstanceId: ProviderInstanceId.make("copilot"),
             capabilities: new Set(["orchestration", "device"]),
           })
-          .pipe(Effect.map((issued) => issued.config.authorizationHeader.slice("Bearer ".length)));
+          .pipe(
+            Effect.map((issued) => issued.config.t3.authorizationHeader.slice("Bearer ".length)),
+          );
       const deferringToken = yield* issueFor("deferringToken");
       const proxyToken = yield* issueFor("proxyToken");
       const otherToken = yield* issueFor("otherToken");

@@ -61,7 +61,7 @@ vi.mock("../state/session", () => ({
 vi.mock("../state/entities", () => ({
   readEnvironmentServerConfigLoaded: () => true,
   readEnvironmentSupportsAutoSettleOptOut: () => true,
-  readEnvironmentSupportsCapabilityProfiles: () => true,
+  readEnvironmentServerConfig: () => undefined,
   readThreadShell: () => ({
     id: "thread",
     environmentId: "secondary",
@@ -70,6 +70,7 @@ vi.mock("../state/entities", () => ({
     branch: "main",
     worktreePath: null,
     lineage: { relationshipToParent: null },
+    modelSelection: { instanceId: "codex", model: "gpt-5.4" },
     runtime: null,
     latestRun: state.latestRun,
   }),

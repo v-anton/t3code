@@ -1,11 +1,10 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import {
   type CapabilityProfileOption,
-  capabilityProfileOptions,
   capabilityProfilesForChoice,
-  supportsCapabilityProfiles,
   T3_TOOLS_HELP,
   T3_TOOLS_LABEL,
+  threadCapabilityProfileOptions,
 } from "@t3tools/client-runtime/capability-profile-choices";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -775,13 +774,18 @@ function ModelPickerContent() {
     threadTarget?.environmentId ?? null,
     AuthOrchestrationOperateScope,
   );
-  const t3Tools =
-    threadPicks.capabilityProfiles !== null && supportsCapabilityProfiles(threadPicks.config)
-      ? {
-          options: capabilityProfileOptions(threadPicks.capabilityProfiles, "thread", m),
-          disabled: !canOperate,
-        }
-      : null;
+  const t3ToolsOptions =
+    threadPicks.capabilityProfiles === null
+      ? null
+      : threadCapabilityProfileOptions(
+          threadPicks.config,
+          {
+            capabilityProfiles: threadPicks.capabilityProfiles,
+            providerInstanceId: threadPicks.selection?.instanceId,
+          },
+          m,
+        );
+  const t3Tools = t3ToolsOptions && { options: t3ToolsOptions, disabled: !canOperate };
 
   const favorites = resolveModelPreferences(config?.settings ?? DEFAULT_SERVER_SETTINGS).favorites;
   const providers = config?.providers ?? [];
@@ -973,7 +977,7 @@ function ModelPickerContent() {
     currentInVisibleRail ? "1" : "0",
     runtimeMode,
     runtimeModes.map((choice) => choice.mode).join(","),
-    t3Tools?.options.find((option) => option.selected)?.id ?? "",
+    t3Tools?.options.map((option) => `${option.id}${option.selected ? "*" : ""}`).join(",") ?? "",
     t3Tools?.disabled === true ? "1" : "0",
     descriptors
       .map((item) => `${item.id}=${String(getProviderOptionCurrentValue(item, selection) ?? "")}`)

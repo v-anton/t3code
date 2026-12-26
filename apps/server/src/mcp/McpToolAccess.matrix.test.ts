@@ -294,7 +294,7 @@ const openSession = Effect.fnUntraced(function* (
   });
   const headers: Record<string, string> = {
     accept: "application/json, text/event-stream",
-    authorization: authorization ?? config.authorizationHeader,
+    authorization: authorization ?? config.t3.authorizationHeader,
     ...(exposure === undefined ? {} : { "t3-tool-exposure": exposure }),
   };
   const post = (method: string, params: object) =>
@@ -324,7 +324,7 @@ const openSession = Effect.fnUntraced(function* (
       }),
     );
   return {
-    requestNamespace: config.providerSessionId,
+    requestNamespace: config.t3.providerSessionId,
     listed: Effect.map(
       rpc("tools/list", {}),
       ({ result }) => new Map(result!.tools!.map((tool) => [tool.name, tool] as const)),

@@ -27,6 +27,7 @@ import * as Stream from "effect/Stream";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CapabilityLimit } from "./CapabilityLimit.ts";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
+import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -329,6 +330,7 @@ it.layer(layerWithCeiling)("runtime mode ceiling", (it) => {
 });
 
 const reviewerInstanceId = ProviderInstanceId.make("codex-reviewer");
+const offInstanceId = ProviderInstanceId.make("codex-off");
 const layerProfileDatabase = SqlitePersistence.layerMemory;
 const layerWithProfiles = Layer.mergeAll(
   layerProfileDatabase,
@@ -358,6 +360,7 @@ const layerWithProfiles = Layer.mergeAll(
               }) as unknown as ProviderAdapter.ProviderAdapterSessionRuntime,
           ),
       },
+      { ...adapter, instanceId: offInstanceId },
     ]),
     {
       databaseLayer: layerProfileDatabase,
@@ -367,6 +370,10 @@ const layerWithProfiles = Layer.mergeAll(
           [reviewerInstanceId]: {
             driver: ProviderDriverKind.make("codex"),
             capabilityProfile: { preset: "reviewer" },
+          },
+          [offInstanceId]: {
+            driver: ProviderDriverKind.make("codex"),
+            capabilityProfile: { preset: "off" },
           },
         },
       },
@@ -831,6 +838,161 @@ it.layer(layerWithProfiles)("CapabilityLimit", (it) => {
         assert.equal(refused._tag, "OrchestratorCapabilityRefusedError", id);
       }
       yield* orchestrator.dispatch(threadCreate(ThreadId.make("thread:kept"))).pipe(under(kept));
+    }),
+  );
+
+  const typed = (threadId: ThreadId, id: string) => ({
+    ...sendMessage(threadId, id),
+    outputSchema: { type: "object" },
+  });
+  const setProfiles = (threadId: ThreadId, id: string, profile?: CapabilityProfile) =>
+    Effect.flatMap(Orchestrator.OrchestratorV2, (orchestrator) =>
+      orchestrator.dispatch({
+        type: "thread.capability-profiles.set",
+        commandId: CommandId.make(`profiles:${id}`),
+        threadId,
+        capabilityProfiles: profile ? [profile] : [],
+      }),
+    );
+
+  it.effect("takes no message that needs a typed result while T3 tools are off", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const runsOf = (threadId: ThreadId) =>
+        Effect.map(orchestrator.getThreadRecords(threadId, ["runs"]), ({ runs }) => runs);
+      const refusalOf = (command: OrchestrationV2ServerCommand) =>
+        orchestrator.dispatch(command).pipe(
+          Effect.flip,
+          Effect.map((error) => {
+            assert.ok(error._tag === "OrchestratorCapabilityRefusedError");
+            return error.message;
+          }),
+        );
+
+      const threadId = ThreadId.make("thread:typed-off");
+      yield* orchestrator.dispatch(threadCreate(threadId));
+      yield* setProfiles(threadId, "typed-off", { preset: "off" });
+      const byThread = yield* refusalOf(typed(threadId, "typed"));
+      assert.include(byThread, "T3 tools are off");
+      assert.include(byThread, "under T3 tools in the thread's menu or settings");
+      assert.lengthOf(yield* runsOf(threadId), 0);
+
+      // A refusal records no receipt, so the same message goes through once T3 tools are back.
+      yield* setProfiles(threadId, "typed-on");
+      yield* orchestrator.dispatch(typed(threadId, "typed"));
+      const queued = {
+        ...typed(threadId, "queued"),
+        dispatchMode: { type: "queue_after_active" as const },
+      };
+      yield* orchestrator.dispatch(queued);
+      yield* setProfiles(threadId, "queued-off", { preset: "off" });
+      const [, waiting] = yield* runsOf(threadId);
+      yield* refusalOf({
+        type: "queued-run.edit",
+        commandId: CommandId.make("edit:typed-off"),
+        threadId,
+        runId: waiting!.id,
+        text: "Edited",
+      });
+      yield* refusalOf({ ...typed(threadId, "queued-too"), dispatchMode: queued.dispatchMode });
+      yield* orchestrator.dispatch({
+        ...sendMessage(threadId, "untyped"),
+        dispatchMode: queued.dispatchMode,
+      });
+
+      // A queued message runs on the provider that the ones before it leave the thread on.
+      for (const [name, first, next] of [
+        ["behind-off", instanceId, offInstanceId],
+        ["behind-on", offInstanceId, instanceId],
+      ] as const) {
+        const behindId = ThreadId.make(`thread:typed-${name}`);
+        const on = (id: ProviderInstanceId) => ({
+          modelSelection: { instanceId: id, model: "gpt-5" },
+        });
+        yield* orchestrator.dispatch(threadCreate(behindId, on(first)));
+        yield* orchestrator.dispatch(sendMessage(behindId, `running-${name}`));
+        const { dispatchMode } = queued;
+        yield* orchestrator.dispatch({
+          ...sendMessage(behindId, `switches-${name}`),
+          ...on(next),
+          dispatchMode,
+        });
+        const last = { ...typed(behindId, `typed-${name}`), dispatchMode };
+        const edit = (runId: RunId) => ({
+          type: "queued-run.edit" as const,
+          commandId: CommandId.make(`edit:${runId}:${name}`),
+          threadId: behindId,
+          runId,
+          text: "Edited",
+        });
+        if (next === offInstanceId) {
+          yield* refusalOf(last);
+          continue;
+        }
+        yield* orchestrator.dispatch(last);
+        yield* orchestrator.dispatch({
+          ...sendMessage(behindId, `switches-back-${name}`),
+          ...on(first),
+          dispatchMode,
+        });
+        const [, switching, waitingBehind] = yield* runsOf(behindId);
+        yield* orchestrator.dispatch(edit(waitingBehind!.id));
+        yield* orchestrator.dispatch({ ...edit(switching!.id), ...on(first) });
+        yield* refusalOf({ ...edit(waitingBehind!.id), commandId: CommandId.make("edit:behind") });
+      }
+
+      const stoppedId = ThreadId.make("thread:typed-stopped");
+      yield* orchestrator.dispatch(threadCreate(stoppedId));
+      yield* orchestrator.dispatch(typed(stoppedId, "typed-stopped"));
+      yield* orchestrator.dispatch({
+        type: "thread.stop",
+        commandId: CommandId.make("stop:typed-stopped"),
+        threadId: stoppedId,
+      });
+      yield* setProfiles(stoppedId, "typed-stopped", { preset: "off" });
+      const [stopped] = yield* runsOf(stoppedId);
+      yield* refusalOf({
+        ...sendMessage(stoppedId, "continue-typed"),
+        text: "",
+        manualContinuationOfRunId: stopped!.id,
+      });
+      assert.lengthOf(yield* runsOf(stoppedId), 1);
+
+      const providerThreadId = ThreadId.make("thread:typed-provider-off");
+      const byProvider = yield* refusalOf(
+        threadCreate(providerThreadId, {
+          modelSelection: { instanceId: offInstanceId, model: "gpt-5" },
+          initialMessage: {
+            messageId: MessageId.make("message:typed-provider-off"),
+            text: "Review it",
+            attachments: [],
+            outputSchema: { type: "object" },
+          },
+        }),
+      );
+      assert.include(byProvider, "Settings → Providers");
+      assert.isNull(yield* projections.getThreadShell(providerThreadId));
+    }),
+  );
+
+  it.effect("fails a waiting run that needs a typed result once T3 tools are off", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = ThreadId.make("thread:typed-off-late");
+      yield* orchestrator.dispatch(threadCreate(threadId));
+      yield* orchestrator.dispatch(typed(threadId, "typed-late"));
+      yield* setProfiles(threadId, "typed-late", { preset: "off" });
+      yield* worker.drain();
+      const { runs, turnItems } = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        runs.map((run) => run.status),
+        ["failed"],
+      );
+      const failure = turnItems.find((item) => item.type === "error");
+      assert.ok(failure?.type === "error");
+      assert.include(failure.failure.message, "T3 tools are off");
     }),
   );
 

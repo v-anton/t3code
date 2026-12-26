@@ -15,7 +15,10 @@ import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 
 import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
-import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
+import {
+  OrchestratorCapabilityRefusedError,
+  OrchestratorRuntimeModeAboveCeilingError,
+} from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
@@ -49,7 +52,7 @@ const clientLaunchHarness = (input: {
   readonly checkWorktreeBase?: ThreadLaunch.ThreadLaunchService["Service"]["checkWorktreeBase"];
   readonly hostedAppUrl?: string;
   /** The orchestrator refuses the new thread's mode, as under a managed ceiling. */
-  readonly refusedByCeiling?: true;
+  readonly refusedBy?: "ceiling" | "profile";
   /** A thread making the call, instead of a client. */
   readonly callerThread?: OrchestrationV2ThreadShell;
   readonly isScratchProject?: (projectId: ProjectId) => boolean;
@@ -153,20 +156,27 @@ const clientLaunchHarness = (input: {
         checkWorktreeBase: input.checkWorktreeBase ?? (() => Effect.void),
         launch: (launch) => {
           input.launched.push(launch);
-          if (input.refusedByCeiling) {
+          if (input.refusedBy) {
             return Effect.fail(
               new ThreadLaunch.ThreadLaunchError({
                 operation: "create-thread",
                 commandId: launch.commandId,
                 projectId: launch.projectId,
-                cause: new OrchestratorRuntimeModeAboveCeilingError({
-                  commandId: launch.commandId,
-                  threadId: launch.threadId ?? ThreadId.make("thread:refused"),
-                  refused: "mode",
-                  runtimeMode: launch.runtimeMode,
-                  maxRuntimeMode: "approval-required",
-                  organization: "Example Corp",
-                }),
+                cause:
+                  input.refusedBy === "ceiling"
+                    ? new OrchestratorRuntimeModeAboveCeilingError({
+                        commandId: launch.commandId,
+                        threadId: launch.threadId ?? ThreadId.make("thread:refused"),
+                        refused: "mode",
+                        runtimeMode: launch.runtimeMode,
+                        maxRuntimeMode: "approval-required",
+                        organization: "Example Corp",
+                      })
+                    : new OrchestratorCapabilityRefusedError({
+                        commandId: launch.commandId,
+                        threadId: launch.threadId ?? ThreadId.make("thread:refused"),
+                        reason: "T3 tools are off.",
+                      }),
               }),
             );
           }
@@ -303,10 +313,10 @@ it.effect(
           readonly targeted?: false;
           readonly overrideModel?: ModelSelection;
           readonly hostedAppUrl?: string;
-          readonly refusedByCeiling?: true;
+          readonly refusedBy?: "ceiling" | "profile";
         },
       ) {
-        const { targeted, overrideModel, hostedAppUrl, refusedByCeiling, ...input } = params;
+        const { targeted, overrideModel, hostedAppUrl, refusedBy, ...input } = params;
         const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
         return yield* Effect.scoped(
           Effect.gen(function* () {
@@ -316,7 +326,7 @@ it.effect(
               launched,
               ...(overrideModel === undefined ? {} : { overrideModel }),
               ...(hostedAppUrl === undefined ? {} : { hostedAppUrl }),
-              ...(refusedByCeiling === undefined ? {} : { refusedByCeiling }),
+              ...(refusedBy === undefined ? {} : { refusedBy }),
             });
             const result = yield* call(
               "t3_thread_launch",
@@ -414,11 +424,19 @@ it.effect(
       // An administrator's ceiling the orchestrator enforces is named, not reported as unavailable.
       const managed = yield* launchWith("full-access", "full-access", {
         title: "Fix",
-        refusedByCeiling: true,
+        refusedBy: "ceiling",
       });
       expect(managed.result).toMatchObject({
         code: "invalid_request",
         message: "Example Corp limits threads to Supervised.",
+      });
+      const withoutTools = yield* launchWith("full-access", "full-access", {
+        title: "Fix",
+        refusedBy: "profile",
+      });
+      expect(withoutTools.result).toMatchObject({
+        code: "invalid_request",
+        message: "T3 tools are off.",
       });
     }),
 );

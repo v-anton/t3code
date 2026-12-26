@@ -100,11 +100,14 @@ import {
   scheduledResponseContext,
   withInlineContext,
 } from "./ContextHandoffDelivery.ts";
-import { isProviderCommand, outputInstructions } from "./runOutput.ts";
+import { capabilityCeilingOf } from "./CapabilityLimit.ts";
+import { isProviderCommand, outputInstructions, outputLimitProblem } from "./runOutput.ts";
 import { canSuggestPrompt } from "@t3tools/provider-core/server/promptSuggestion";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { restartSteerPrompt } from "./restartSteerPrompt.ts";
+import { withoutT3ToolDirections } from "./t3ToolDirections.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
@@ -480,6 +483,7 @@ export const layer: Layer.Layer<
   | ProviderAuthService.ProviderAuthService
   | ProjectionStore.ProjectionStoreV2
   | ProviderSessionManager.ProviderSessionManagerV2
+  | McpProviderSessions.McpProviderSessions
   | RunExecutionService.RunExecutionServiceV2
   | RuntimePolicy.RuntimePolicyV2
   | TurnItemPositionStore.TurnItemPositionStoreV2
@@ -503,6 +507,7 @@ export const layer: Layer.Layer<
     const providerAuth = yield* ProviderAuthService.ProviderAuthService;
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+    const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
     const runtimePolicy = yield* RuntimePolicy.RuntimePolicyV2;
     const worktreeRestore = yield* ThreadWorktreeRestore;
@@ -1573,6 +1578,31 @@ export const layer: Layer.Layer<
         return;
       }
       const resolvedRuntimePolicy = resolvedPolicy.success;
+      if (run.outputSchema !== undefined) {
+        // T3 tools can go off while the message waits, or before an interrupted run continues.
+        const settings = yield* serverSettings.getSettings.pipe(
+          Effect.mapError((cause) => new ProviderTurnStartError({ runId, cause })),
+        );
+        const problem = outputLimitProblem(
+          capabilityCeilingOf(
+            {
+              capabilityProfiles: projection.thread.capabilityProfiles,
+              providerInstanceId: run.providerInstanceId,
+            },
+            settings,
+            serverSettings.managedPolicy,
+          ),
+        );
+        if (problem !== null) {
+          yield* settleStartFailure({
+            signal: "output-without-t3-tools",
+            title: "T3 tools are off",
+            error: new ProviderTurnStartError({ runId, cause: problem }),
+            message: problem,
+          });
+          return;
+        }
+      }
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
       const existingSessionProjection = projection.providerSessions.find(
         (candidate) => candidate.id === providerSessionId,
@@ -1955,7 +1985,15 @@ export const layer: Layer.Layer<
         !projection.attempts.some(
           (candidate) => candidate.runId === followUp.id && candidate.reason === "steering_restart",
         );
-      const promptMessage = withMessageReferences(providerMessage, session, opensThread);
+      const agent = yield* mcpSessions.read(threadId);
+      const t3ToolsOff = agent !== undefined && agent.t3 === undefined;
+      const forAgent = t3ToolsOff ? withoutT3ToolDirections : (text: string) => text;
+      const promptMessage = withMessageReferences(
+        providerMessage,
+        session,
+        opensThread,
+        t3ToolsOff,
+      );
       // Keep the item ID in the handoff so the next turn knows the retry delivered it.
       const historyWithPromptReference = (
         items: ReadonlyArray<ProjectionStore.ProviderSwitchHistoryItem>,
@@ -1975,6 +2013,7 @@ export const layer: Layer.Layer<
         providerMessage: promptMessage,
         manualResume,
         session,
+        t3ToolsOff,
       }).pipe(Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore));
       // Part of the user text, so every way a turn starts carries it, after the user's own words.
       const userText =
@@ -3427,7 +3466,11 @@ export const layer: Layer.Layer<
                   inject: (history: ProviderAdapter.ProviderAdapterHistoricalContext) =>
                     session.injectHistory!({
                       providerThread: targetThread,
-                      ...history,
+                      messages: history.messages.map((item) => ({
+                        ...item,
+                        text: forAgent(item.text),
+                      })),
+                      context: forAgent(history.context),
                     }),
                 }),
             persist: (handoff) =>
@@ -3465,9 +3508,11 @@ export const layer: Layer.Layer<
             ),
             ...(pendingSideChatHandoff === undefined ? [] : [pendingSideChatHandoff]),
           ];
-          const context = [delivery.context, sideChatContext, turnContext]
-            .filter((part) => part !== "")
-            .join("\n\n");
+          const context = forAgent(
+            [delivery.context, sideChatContext, turnContext]
+              .filter((part) => part !== "")
+              .join("\n\n"),
+          );
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;
           const startInput = noteContinuation ? promptedInput : turnInput;
           const { resume: _resume, ...contextInput } = startInput;

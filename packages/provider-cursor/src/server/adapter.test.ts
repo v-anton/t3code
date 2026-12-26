@@ -129,12 +129,14 @@ const seedMcpSession = Effect.fn("CursorTest.seedMcpSession")(function* (
 ) {
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   yield* mcpSessions.set({
-    environmentId: EnvironmentId.make(`env-${threadId}`),
+    t3: {
+      environmentId: EnvironmentId.make(`env-${threadId}`),
+      providerSessionId: `session-${threadId}`,
+      endpoint: "http://127.0.0.1:43123/mcp",
+      authorizationHeader: "Bearer synthetic-cursor-token",
+    },
     threadId,
-    providerSessionId: `session-${threadId}`,
     providerInstanceId: CURSOR_INSTANCE,
-    endpoint: "http://127.0.0.1:43123/mcp",
-    authorizationHeader: "Bearer synthetic-cursor-token",
     browserToolsAvailable: options.browserToolsAvailable ?? true,
     ...(options.capabilities === undefined
       ? {}
@@ -864,6 +866,49 @@ describe("CursorAdapter", () => {
       assert.deepEqual(yield* send(), told(false, false, false));
       assert.isUndefined(sentServers.at(-1));
       assert.equal(notices, 0, "later turns skip the blocked server without another notice");
+    }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
+  );
+
+  it.effect("tells a conversation that ran without T3 tools about them once it has them", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("cursor-t3-off-thread");
+      const told: Array<ReadonlyArray<string>> = [];
+      const { harness, thread } = yield* openCursorHarness({
+        threadId,
+        onSend: ({ input, agentId, runId }) =>
+          Effect.sync(() => {
+            const text = typeof input.message === "string" ? input.message : input.message.text;
+            if (text.includes("Open the app."))
+              told.push(
+                ["## T3 Code orchestration", "<pull_request_linking>"].filter((section) =>
+                  text.includes(section),
+                ),
+              );
+            return {
+              agentId,
+              runId,
+              wait: Effect.succeed(cursorRunResult("finished", { id: runId })),
+              cancel: Effect.void,
+            };
+          }),
+      });
+      const other = yield* harness.ensureThread({ threadId: ThreadId.make("cursor-t3-off-other") });
+      // The adapter remembers only the conversation it sent to last, so this is like a restart.
+      const turnAfterRestart = other
+        .turn("Hi")
+        .pipe(Effect.andThen(thread.turn("Open the app.", { nativeThreadHasTurns: true })));
+
+      yield* thread.turn("Open the app.", { nativeThreadHasTurns: false });
+      yield* turnAfterRestart;
+      yield* seedMcpSession(threadId);
+      yield* turnAfterRestart;
+      yield* turnAfterRestart;
+      assert.deepEqual(told, [
+        [],
+        [],
+        ["## T3 Code orchestration", "<pull_request_linking>"],
+        ["<pull_request_linking>"],
+      ]);
     }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
   );
 
@@ -1963,12 +2008,14 @@ describe("CursorAdapter", () => {
   it("injects thread-scoped MCP credentials without logging them", () => {
     const threadId = ThreadId.make("thread-cursor-mcp");
     const mcpSession = {
-      environmentId: EnvironmentId.make("environment-cursor-mcp"),
+      t3: {
+        environmentId: EnvironmentId.make("environment-cursor-mcp"),
+        providerSessionId: "mcp-session-cursor",
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: "Bearer secret-cursor-mcp-token",
+      },
       threadId,
-      providerSessionId: "mcp-session-cursor",
       providerInstanceId: CURSOR_INSTANCE,
-      endpoint: "http://127.0.0.1:43123/mcp",
-      authorizationHeader: "Bearer secret-cursor-mcp-token",
       browserToolsAvailable: true,
     };
     assert.deepEqual(cursorMcpServers(mcpSession), {

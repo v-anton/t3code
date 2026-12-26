@@ -97,6 +97,10 @@ model.
     queue. The thread lock also refuses any other planned change to such a message, since archiving
     and settling cancel them. Stopping a thread only holds its queue, so the profile allows it.
   - `t3_submit_output` is never refused, because a run that owes a result could not end without it.
+  - The `off` preset goes further than refusing: the session gets no T3 server and no credential. A
+    session has the server or not from its start, so a switch takes effect with the next turn's
+    session, while the running turn can still submit. A run that owes a result is refused when it is
+    sent and again when it starts, because the profile can change in between.
   - `paths: "workspace"` compares real paths, and T3 opens the file without following links and
     checks what it opened. It refuses a file with a second hard link, and a browser upload, because
     another process opens that file after the check. A caller under it starts and drives work only in
