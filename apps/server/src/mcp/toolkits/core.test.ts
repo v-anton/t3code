@@ -1,5 +1,6 @@
 import { expect, it } from "@effect/vitest";
 import {
+  CheckpointScopeId,
   CommandId,
   EnvironmentId,
   GitRefName,
@@ -34,6 +35,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
 
+import * as CheckpointFixtures from "../../../testkit/CheckpointFixtures.ts";
 import * as McpToolkitSupport from "../../../testkit/McpToolkitSupport.ts";
 import {
   makeRun,
@@ -640,6 +642,69 @@ it.effect(
     );
   },
 );
+
+it.effect("a fork that names no workspace gets a worktree if it can and says why if not", () => {
+  const shell = McpToolAccessTestkit.liveThreadShell(threadId, { activeRunId: null });
+  const [saved, unsaved] = [RunId.make("run:fork:saved"), RunId.make("run:fork:unsaved")];
+  const scopeId = CheckpointScopeId.make("fork-source");
+  const checkpoint = CheckpointFixtures.makeCheckpoint(threadId, scopeId, 1, shell.createdAt, {
+    runId: saved,
+    appRunOrdinal: 1,
+  });
+  return Effect.gen(function* () {
+    yield* (yield* EventSink.EventSinkV2).write({
+      events: [
+        runEvent(
+          "event:saved",
+          "run.created",
+          makeRun(threadId, saved, shell.createdAt, { checkpointId: checkpoint.id }),
+        ),
+        runEvent(
+          "event:unsaved",
+          "run.created",
+          makeRun(threadId, unsaved, shell.createdAt, { ordinal: 2 }),
+        ),
+        CheckpointFixtures.checkpointCapturedEvent("event:checkpoint", checkpoint),
+      ],
+    });
+    const server = yield* McpServer.McpServer;
+    const fork = (runId: RunId, workspace?: { readonly workspace: "isolated" }) =>
+      server
+        .callTool({
+          name: "t3_thread_transfer",
+          arguments: {
+            action: "fork",
+            threadId,
+            sourcePoint: { type: "run", runId },
+            ...workspace,
+          },
+        })
+        .pipe(
+          Effect.provideService(
+            McpInvocationContext.McpInvocationContext,
+            clientScope("full-access"),
+          ),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+    expect((yield* fork(saved)).structuredContent).toMatchObject({ workspace: "isolated" });
+    expect((yield* fork(unsaved)).structuredContent).toMatchObject({
+      workspace: "shared",
+      sharedBecause: expect.stringMatching(/files at this point were not saved/),
+    });
+    expect(declaredFailure(yield* fork(unsaved, { workspace: "isolated" }))).toMatchObject({
+      message: expect.stringMatching(/files at this point were not saved/),
+    });
+  }).pipe(
+    Effect.provide(
+      McpHttpServer.layerThreadToolkit.pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provideMerge(
+          layerCoreSupport({ seedThreads: [{ ...shell, worktreePath: "/repo/worktree" }] }),
+        ),
+      ),
+    ),
+  );
+});
 
 it.effect("a read-only client reads threads and is refused every write before it runs", () => {
   const otherThreadId = ThreadId.make("other-project-thread");

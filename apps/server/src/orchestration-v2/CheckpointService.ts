@@ -40,7 +40,7 @@ import { CHECKPOINT_REFS_PREFIX } from "../vcs/VcsDriver.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 
-const ROOT_CHECKPOINT_SCOPE_NAME = "root";
+export const ROOT_CHECKPOINT_SCOPE_NAME = "root";
 // The provider turn waits on the baseline, so a workspace too slow for this starts without one.
 // It bounds a copy and the snapshot each; waiting on the lock lets a capture finish the same ref.
 const BASELINE_CAPTURE_BUDGET = "5 seconds";
@@ -307,6 +307,13 @@ const scopeRef = Effect.fnUntraced(function* (scopeId: CheckpointScopeId, name: 
 export const checkpointRefForScopeOrdinal = Effect.fn("checkpointRefForScopeOrdinal")(
   (input: { readonly scopeId: CheckpointScopeId; readonly ordinalWithinScope: number }) =>
     scopeRef(input.scopeId, `ordinal/${input.ordinalWithinScope}`),
+);
+
+export const FORK_POINT_REF_NAME = "fork-point";
+
+/** The fork's own name for the files it starts from, which outlives the source thread. */
+export const forkPointCheckpointRef = Effect.fn("forkPointCheckpointRef")(
+  (scopeId: CheckpointScopeId) => scopeRef(scopeId, `ordinal/${FORK_POINT_REF_NAME}`),
 );
 
 function checkpointIdForScopeOrdinal(

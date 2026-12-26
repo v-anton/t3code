@@ -57,7 +57,11 @@ import * as EventSink from "./orchestration-v2/EventSink.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
-import { checkpointRefForScopeOrdinal } from "./orchestration-v2/CheckpointService.ts";
+import {
+  checkpointRefForScopeOrdinal,
+  FORK_POINT_REF_NAME,
+  ROOT_CHECKPOINT_SCOPE_NAME,
+} from "./orchestration-v2/CheckpointService.ts";
 import { providerThreadLogPath } from "./provider/EventNdjsonLogger.ts";
 import * as PendingSettleScripts from "./orchestration-v2/PendingSettleScripts.ts";
 import * as ThreadCommandExecutor from "./orchestration-v2/ThreadCommandExecutor.ts";
@@ -2991,6 +2995,7 @@ const make = Effect.gen(function* () {
       deletedAt: string;
       worktreePath: string | null;
       workspaceRoot: string | null;
+      isolatedFork: number;
       scopeId: string | null;
       cwd: string | null;
       repositoryScope: number | null;
@@ -3004,12 +3009,20 @@ const make = Effect.gen(function* () {
           AND (CASE WHEN json_valid(payload_json)
             THEN json_extract(payload_json, '$.forkedFrom.type') END) = 'run'
         UNION
+        -- Until its worktree is ready, a fork reads its files from the source's ref.
+        SELECT json_extract(payload_json, '$.lineage.parentThreadId')
+        FROM orchestration_v2_projection_threads
+        WHERE deleted_at IS NULL
+          AND (CASE WHEN json_valid(payload_json)
+            THEN json_extract(payload_json, '$.forkWorkspace.sourceRef') END) IS NOT NULL
+        UNION
         SELECT json_extract(t.payload_json, '$.forkedFrom.threadId')
         FROM orchestration_v2_projection_threads t
         JOIN retained_checkpoint_threads retained ON retained.thread_id = t.thread_id
         WHERE json_extract(t.payload_json, '$.forkedFrom.type') = 'run'
       )
       SELECT t.thread_id AS "threadId", t.deleted_at AS "deletedAt",
+        json_type(t.payload_json, '$.forkWorkspace') IS NOT NULL AS "isolatedFork",
         json_extract(t.payload_json, '$.lineage.parentThreadId') AS "parentThreadId",
         json_extract(t.payload_json, '$.worktreePath') AS "worktreePath",
         p.workspace_root AS "workspaceRoot", s.scope_id AS "scopeId",
@@ -3052,15 +3065,26 @@ const make = Effect.gen(function* () {
       // Derive ownership from tombstones, never from absence in this database:
       // another T3 home can own refs in the same Git repository.
       const prefixes = [`refs/t3/checkpoints/${Base64Url.encode(row.threadId)}/turn/`];
-      if (row.scopeId !== null) {
+      // An isolated fork owns a ref before its first turn records the scope.
+      const scopeId =
+        row.scopeId ??
+        (row.isolatedFork
+          ? yield* ids.allocate.checkpointScope({
+              threadId: row.threadId,
+              name: ROOT_CHECKPOINT_SCOPE_NAME,
+            })
+          : null);
+      if (scopeId !== null) {
         prefixes.push(
           (yield* checkpointRefForScopeOrdinal({
-            scopeId: CheckpointScopeId.make(row.scopeId),
+            scopeId: CheckpointScopeId.make(scopeId),
             ordinalWithinScope: 0,
           })).slice(0, -1),
         );
-        scopeIdByPrefix.set(prefixes[1]!, row.scopeId);
-        ownerByScope.set(row.scopeId, row);
+        scopeIdByPrefix.set(prefixes[1]!, scopeId);
+        ownerByScope.set(scopeId, row);
+      }
+      if (row.scopeId !== null) {
         if (row.cwd !== null && !isWslSharePath(row.cwd)) {
           const scopeCwd = path.resolve(row.cwd);
           const own = checkouts.get(scopeCwd) ?? [];
@@ -3173,7 +3197,8 @@ const make = Effect.gen(function* () {
             prefixes.has(ref.slice(0, ordinalStart)) &&
             (/^(0|[1-9]\d*)$/.test(ref.slice(ordinalStart)) ||
               (scopeIdByPrefix.has(ref.slice(0, ordinalStart)) &&
-                /^[1-9]\d*-start$/.test(ref.slice(ordinalStart))))
+                (/^[1-9]\d*-start$/.test(ref.slice(ordinalStart)) ||
+                  ref.slice(ordinalStart) === FORK_POINT_REF_NAME)))
           );
         });
         if (refs.length > 0) {

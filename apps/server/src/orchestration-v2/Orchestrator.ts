@@ -42,6 +42,7 @@ import {
   type OrchestrationV2DelegatedCompletionDelivery,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ExecutionNode,
+  type OrchestrationV2ForkIsolationRefusalCode,
   type OrchestrationV2ProviderSession,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ProviderTurn,
@@ -132,7 +133,12 @@ import {
   type PullRequestWatchWake,
 } from "./pullRequestWatch.ts";
 import { outputRequestProblem } from "./runOutput.ts";
-import { BACKGROUND_WORK_REFUSALS, userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
+import {
+  BACKGROUND_WORK_REFUSALS,
+  dispatchErrorCode,
+  FORK_ISOLATION_REFUSALS,
+  userFacingDispatchErrorMessage,
+} from "./UserFacingErrors.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { ServerActivation, withoutParentSpan } from "../serverActivation.ts";
 import { recordThreadOpen } from "@t3tools/shared/paletteSearch";
@@ -170,6 +176,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as ProjectStore from "./ProjectStore.ts";
+import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import { remoteQuestionMessagePrefix } from "../peer/remoteQuestion.ts";
 import {
@@ -518,6 +525,7 @@ export type OrchestratorV2Error = typeof OrchestratorV2Error.Type;
 type RunInterruptCommand = Extract<OrchestrationV2Command, { readonly type: "run.interrupt" }> & {
   readonly allowAlreadySettled?: true;
 };
+type ThreadForkCommand = Extract<OrchestrationV2Command, { readonly type: "thread.fork" }>;
 type DispatchCommand =
   | Exclude<OrchestrationV2ServerCommand, { readonly type: "run.interrupt" }>
   | RunInterruptCommand;
@@ -886,6 +894,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.user-input.dismiss":
     case "checkpoint.rollback":
     case "checkpoint.rollback.fail":
+    case "thread.fork-workspace.update":
     case "thread.background-work.settle":
     case "thread.interrupt.unresponsive":
     case "thread.stop":
@@ -1285,6 +1294,27 @@ function worktreeSetupPending(
     )
   );
 }
+
+/** A turn started now would run in the source's checkout instead of the fork's own worktree. */
+const forkWorkspacePending = (thread: Pick<OrchestrationV2AppThread, "forkWorkspace">) =>
+  thread.forkWorkspace !== undefined && thread.forkWorkspace.status !== "ready";
+
+/** Goes ahead of the turn a message starts, so sending again is how a failed worktree is retried. */
+const forkWorkspaceRetry = (
+  thread: Pick<OrchestrationV2AppThread, "id" | "forkWorkspace">,
+  commandId: CommandId,
+): ReadonlyArray<PendingOrchestrationEffectV2> =>
+  thread.forkWorkspace?.status === "failed" ? [forkWorkspacePreparation(thread.id, commandId)] : [];
+
+const forkWorkspacePreparation = (
+  threadId: ThreadId,
+  commandId: CommandId,
+): PendingOrchestrationEffectV2 => ({
+  id: `effect:${commandId}:fork-workspace.prepare`,
+  commandId,
+  threadId,
+  request: { type: "fork-workspace.prepare" },
+});
 
 function nextQueuedRun(
   projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "messages">,
@@ -2038,6 +2068,7 @@ const hasRunningDelegatedTasks = (subagents: ReadonlyArray<OrchestrationV2Subage
 
 const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(function* () {
   const checkpointService = yield* CheckpointServiceV2;
+  const checkpointStore = yield* CheckpointStore.CheckpointStore;
   const commandPolicy = yield* CommandPolicyV2;
   const contextHandoffService = yield* ContextHandoffServiceV2;
   const eventSink = yield* EventSinkV2;
@@ -4064,6 +4095,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 : {}),
             },
           })),
+          ...forkWorkspaceRetry(projection.thread, commandId),
           {
             // A restart can return this run to the queue after its previous start effect was cancelled.
             id: `effect:${commandId}:provider-turn.start:${queuedRun.id}:${yield* idAllocator.allocate.event({ threadId, commandId })}`,
@@ -4311,7 +4343,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   )(function* (records) {
     if (threadHasUnfinishedWork(records)) return "unfinished-work" as const;
     // A launch without a message has no run, but its setup can still bind a worktree or fail.
-    if (yield* worktreeSetupTracker.workspaceIsHeld(records.thread.id)) {
+    if (
+      records.thread.forkWorkspace?.status === "preparing" ||
+      (yield* worktreeSetupTracker.workspaceIsHeld(records.thread.id))
+    ) {
       return "unfinished-work" as const;
     }
     return (yield* hasUnsettledCheckpointCapture(records.thread.id))
@@ -5943,7 +5978,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     } else if (command.type === "thread.metadata.update") {
       workspaceChanged =
         command.worktreePath !== undefined && command.worktreePath !== thread.worktreePath;
+      if (
+        forkWorkspacePending(thread) &&
+        (command.branch !== undefined || command.worktreePath !== undefined) &&
+        !(workspaceChanged && thread.forkWorkspace?.status === "failed")
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "This fork has no worktree yet, so its branch cannot change.",
+        });
+      }
     }
+    const leavesForkWorkspace =
+      thread.forkWorkspace === undefined ? {} : { forkWorkspace: undefined };
     // A repaired project folder keeps the thread's path fields, but live sessions still run in the old folder.
     const workspaceSessionsDetach = workspaceChanged || command.type === "thread.workspace.move";
     const toolOverridesChanged =
@@ -6407,7 +6455,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...thread,
             projectId: command.projectId,
             worktreePath: command.worktreePath,
-            ...(workspaceChanged ? { branch: null, branchPullRequest: null, updatedAt: now } : {}),
+            ...(workspaceChanged
+              ? {
+                  branch: null,
+                  branchPullRequest: null,
+                  ...leavesForkWorkspace,
+                  updatedAt: now,
+                }
+              : {}),
           };
         case "thread.metadata.update": {
           const previousRecovery =
@@ -6448,6 +6503,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 : {}),
             ...(command.branch === undefined ? {} : { branch: command.branch }),
             ...(command.worktreePath === undefined ? {} : { worktreePath: command.worktreePath }),
+            ...(workspaceChanged ? leavesForkWorkspace : {}),
             ...(command.linkedPullRequest === undefined
               ? {}
               : {
@@ -7425,9 +7481,107 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
   });
 
+  const refuseForkIsolation = (
+    command: ThreadForkCommand,
+    code: OrchestrationV2ForkIsolationRefusalCode,
+  ) =>
+    new OrchestratorDispatchError({
+      commandId: command.commandId,
+      commandType: command.type,
+      cause: FORK_ISOLATION_REFUSALS[code],
+    });
+
+  /** The saved files an isolated fork starts from. Never the source's current ones. */
+  const readForkCheckpoint = Effect.fn("Orchestrator.readForkCheckpoint")(function* (
+    command: ThreadForkCommand,
+    sourceRun: OrchestrationV2Run | null,
+  ) {
+    const checkpointId =
+      command.sourcePoint.type === "checkpoint"
+        ? command.sourcePoint.checkpointId
+        : (sourceRun?.checkpointId ?? null);
+    const checkpoint =
+      checkpointId === null
+        ? undefined
+        : (yield* projectionStore
+            .getThreadRecords(command.sourceThreadId, ["checkpoints"], {
+              checkpointIds: [checkpointId],
+            })
+            .pipe(mapDispatchError(command))).checkpoints.find(
+            (candidate) => candidate.id === checkpointId,
+          );
+    return checkpoint?.status === "ready"
+      ? checkpoint
+      : yield* refuseForkIsolation(command, "fork_isolation_checkpoint_unavailable");
+  });
+
+  // Reads Git, so it runs before the locks the decision takes. It leaves no receipt: what it
+  // refuses can change, and the same command may then be sent again.
+  const checkForkIsolation = Effect.fn("Orchestrator.checkForkIsolation")(function* (
+    command: ThreadForkCommand,
+  ) {
+    const source = yield* findThread(command.sourceThreadId);
+    // The decision answers for an unknown source, and replays a fork that was already made.
+    if (source === null || (yield* findThread(command.targetThreadId)) !== null) return;
+    if (command.sideChat === true) {
+      return yield* refuseForkIsolation(command, "fork_isolation_side_chat");
+    }
+    const project = Option.getOrUndefined(
+      yield* projects.get(source.projectId).pipe(mapDispatchError(command)),
+    );
+    if (project === undefined) return;
+    const readSource = projectionStore
+      .getThreadRecords(source.id, ["runs", "checkpoints", "checkpointScopes"], {
+        forkSource: { point: command.sourcePoint },
+        checkpointIds:
+          command.sourcePoint.type === "checkpoint" ? [command.sourcePoint.checkpointId] : [],
+      })
+      .pipe(
+        mapDispatchError(command),
+        Effect.map((projection) => ({
+          scopes: projection.checkpointScopes,
+          run: runForSourcePoint(projection, command.sourcePoint),
+        })),
+      );
+    const requested = yield* readSource;
+    if (requested.run !== null) {
+      yield* effectOutbox
+        .awaitSettled(`effect:checkpoint.capture:${requested.run.id}`)
+        .pipe(mapDispatchError(command));
+    }
+    const { run, scopes } = yield* readSource;
+    if (
+      scopes.some((scope) => typeof scope.repositoryPath === "string") ||
+      (source.worktreePath !== null &&
+        (yield* taskFolderStore
+          .findContaining(source.worktreePath)
+          .pipe(mapDispatchError(command))) !== null)
+    ) {
+      return yield* refuseForkIsolation(command, "fork_isolation_multiple_repositories");
+    }
+    const cwd = project.workspaceRoot;
+    if (!(yield* checkpointStore.isGitRepository(cwd).pipe(mapDispatchError(command)))) {
+      return yield* refuseForkIsolation(command, "fork_isolation_not_git");
+    }
+    const checkpoint = yield* readForkCheckpoint(command, run);
+    const forkPoint = yield* checkpointStore
+      .readForkPoint({ cwd, checkpointRef: checkpoint.ref })
+      .pipe(mapDispatchError(command));
+    if (forkPoint === null) {
+      return yield* refuseForkIsolation(command, "fork_isolation_checkpoint_unavailable");
+    }
+    if (forkPoint.hasSubmodules) {
+      return yield* refuseForkIsolation(command, "fork_isolation_submodules");
+    }
+    if (forkPoint.head === null) {
+      return yield* refuseForkIsolation(command, "fork_isolation_no_commits");
+    }
+  });
+
   const dispatchThreadFork = Effect.fn("orchestrationV2.dispatch.threadFork")(function* (
-    command: Extract<OrchestrationV2Command, { readonly type: "thread.fork" }>,
+    command: ThreadForkCommand,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
   ) {
     yield* Effect.annotateCurrentSpan({
       "orchestration_v2.command_id": command.commandId,
@@ -7483,10 +7637,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     if (
       command.sideChat === true &&
-      (orchestrationV2WorktreePending(
-        sourceProjection.thread.worktreePath,
-        sourceProjection.runs,
-      ) ||
+      (forkWorkspacePending(sourceProjection.thread) ||
+        orchestrationV2WorktreePending(
+          sourceProjection.thread.worktreePath,
+          sourceProjection.runs,
+        ) ||
         (yield* worktreeSetupTracker.workspaceIsHeld(command.sourceThreadId)))
     ) {
       const workspaceStatus =
@@ -7506,9 +7661,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
 
+    const isolatedFrom =
+      command.workspace === "isolated" ? yield* readForkCheckpoint(command, sourceRun) : undefined;
+    const beforeFirstRun =
+      isolatedFrom !== undefined &&
+      isolatedFrom.runId === null &&
+      isolatedFrom.ordinalWithinScope === 0;
+    if (
+      beforeFirstRun &&
+      (sourceProjection.thread.forkedFrom !== null ||
+        sourceProjection.thread.historyOrigin === "v1_import")
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause:
+          "This thread continues another conversation, which a fork from before its first message would lose. Fork from an earlier message instead.",
+      });
+    }
     // A side chat may open during the parent's first turn; it starts from a digest instead.
     if (
       sourceRun === null &&
+      !beforeFirstRun &&
       !(command.sideChat === true && command.sourcePoint.type === "latest_stable")
     ) {
       return yield* new OrchestratorDispatchError({
@@ -7558,8 +7732,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             : providerTurnForRun(sourceProjection, sourceRun)?.tokenUsage,
         canonicalSourcePoint:
           sourceRun === null
-            ? { threadId: sourceProjection.thread.id }
+            ? {
+                threadId: sourceProjection.thread.id,
+                ...(isolatedFrom === undefined ? {} : { checkpointId: isolatedFrom.id }),
+              }
             : contextSourcePointForRun(sourceProjection, sourceRun),
+        ...(isolatedFrom === undefined ? {} : { isolatedFrom: isolatedFrom.ref }),
         transferId,
         targetThreadId: command.targetThreadId,
         ...(command.title === undefined ? {} : { title: command.title }),
@@ -7578,6 +7756,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       occurredAt: now,
       payload: targetThread,
     });
+    if (isolatedFrom !== undefined) {
+      yield* Ref.update(effects, (existing) => [
+        ...existing,
+        forkWorkspacePreparation(command.targetThreadId, command.commandId),
+      ]);
+    }
     if (madeGroup !== undefined) {
       yield* emitEvent({
         type: "thread.tags-updated",
@@ -7595,6 +7779,78 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       payload: transfer,
     });
   });
+
+  const dispatchForkWorkspaceUpdate = Effect.fn("orchestrationV2.dispatch.forkWorkspaceUpdate")(
+    function* (
+      command: Extract<
+        OrchestrationV2InternalCommand,
+        { readonly type: "thread.fork-workspace.update" }
+      >,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    ) {
+      const { thread, runs, checkpointScopes } = yield* loadProjectionForCommand(command, [
+        "runs",
+        "checkpointScopes",
+      ]);
+      const { forkWorkspace } = thread;
+      if (
+        thread.deletedAt !== null ||
+        forkWorkspace === undefined ||
+        forkWorkspace.status === "ready"
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Thread ${command.threadId} is not waiting for a worktree.`,
+        });
+      }
+      const now = yield* DateTime.now;
+      const { update } = command;
+      const updated: OrchestrationV2AppThread = {
+        ...thread,
+        ...(update.status === "ready"
+          ? {
+              worktreePath: update.worktreePath,
+              branch: update.branch,
+              forkWorkspace: { status: "ready" },
+            }
+          : {
+              forkWorkspace: {
+                ...update,
+                sourceRef: forkWorkspace.sourceRef,
+                branch: forkWorkspace.branch,
+              },
+            }),
+        updatedAt: now,
+      };
+      const emitEvent = emit(events, command);
+      yield* emitEvent({
+        type: "thread.metadata-updated",
+        threadId: thread.id,
+        providerInstanceId: thread.providerInstanceId,
+        occurredAt: now,
+        payload: updated,
+      });
+      if (update.status !== "ready") return;
+      // A message sent meanwhile recorded the source's folder as the one its turn is captured in.
+      for (const scope of checkpointScopes) {
+        const run = runs.find((candidate) => candidate.id === scope.runId);
+        const cwd = yield* resolveCheckpointCwd(
+          updated,
+          run?.modelSelection ?? thread.modelSelection,
+        ).pipe(mapDispatchError(command));
+        yield* emitEvent({
+          type: "checkpoint-scope.created",
+          threadId: thread.id,
+          ...(scope.runId === null ? {} : { runId: scope.runId }),
+          nodeId: scope.nodeId,
+          providerInstanceId: thread.providerInstanceId,
+          occurredAt: now,
+          payload: { ...scope, cwd: cwd ?? update.worktreePath },
+        });
+      }
+    },
+  );
 
   const dispatchThreadMergeBack = Effect.fn("orchestrationV2.dispatch.threadMergeBack")(function* (
     command: Extract<OrchestrationV2Command, { readonly type: "thread.merge_back" }>,
@@ -10741,7 +10997,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         request: { type: "provider-turn.start", runId },
       } satisfies PendingOrchestrationEffectV2;
       if (dispatchMode.type !== "defer_start") {
-        yield* Ref.update(effects, (existing) => [...existing, pendingEffect]);
+        yield* Ref.update(effects, (existing) => [
+          ...existing,
+          ...forkWorkspaceRetry(projection.thread, command.commandId),
+          pendingEffect,
+        ]);
       }
       return;
     }
@@ -11860,7 +12120,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       threadId: command.threadId,
       request: { type: "provider-turn.start", runId },
     } satisfies PendingOrchestrationEffectV2;
-    yield* Ref.update(effects, (existing) => [...existing, pendingEffect]);
+    yield* Ref.update(effects, (existing) => [
+      ...existing,
+      ...forkWorkspaceRetry(projection.thread, command.commandId),
+      pendingEffect,
+    ]);
   });
 
   // A native background subagent keeps working, and delegating, after the latest run settles.
@@ -12470,6 +12734,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const next = command.handoff?.state ?? null;
       if (next === "departing" && projection.runs.length > 0) {
         return yield* reject("A thread moves only while no turn runs or waits on it.");
+      }
+      if ((next === "pending" || next === "departing") && forkWorkspacePending(thread)) {
+        return yield* reject("This fork has no worktree yet, so it cannot move.");
       }
       const now = yield* DateTime.now;
       if (command.acceptRequestId !== undefined) {
@@ -17815,6 +18082,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: `Rollback ${command.requestId} is no longer the thread's current rollback.`,
         });
       }
+      const code = dispatchErrorCode(command.message);
       const now = yield* DateTime.now;
       yield* emit(
         events,
@@ -17826,7 +18094,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         occurredAt: now,
         payload: {
           ...thread,
-          rollbackFailure: { requestId: command.requestId, message: command.message },
+          rollbackFailure: {
+            requestId: command.requestId,
+            message: command.message,
+            ...(code === undefined ? {} : { code }),
+          },
           updatedAt: now,
         },
       });
@@ -19378,9 +19650,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             }),
           )),
         ];
+        const deleted = yield* findThread(command.threadId);
         return {
           events: plans.flatMap((plan) => plan.events),
-          effects: plans.flatMap((plan) => plan.effects),
+          effects: [
+            // Removes what a preparation left behind, before the purge that ends the thread.
+            ...(deleted !== null && forkWorkspacePending(deleted)
+              ? [forkWorkspacePreparation(command.threadId, command.commandId)]
+              : []),
+            ...plans.flatMap((plan) => plan.effects),
+          ],
           // A continuation would hold off the purge, and a late title would bring text back.
           // A start still opening its session would attach it after the detach above ran.
           cancelUnsettledEffects: {
@@ -19753,6 +20032,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "checkpoint.rollback":
         yield* dispatchCheckpointRollback(command, events, effects);
         break;
+      case "thread.fork-workspace.update":
+        yield* dispatchForkWorkspaceUpdate(command, events);
+        break;
       case "checkpoint.rollback.fail":
         yield* dispatchCheckpointRollbackFail(command, events);
         break;
@@ -19766,7 +20048,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* dispatchInterruptUnresponsive(command, events);
         break;
       case "thread.fork":
-        yield* dispatchThreadFork(command, events);
+        yield* dispatchThreadFork(command, events, effects);
         break;
       case "thread.merge_back":
         yield* dispatchThreadMergeBack(command, events);
@@ -20397,6 +20679,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.sourcePoint.type === "latest_stable"
     ) {
       yield* awaitLatestRunCapture(command.sourceThreadId);
+    }
+    if (command.type === "thread.fork" && command.workspace === "isolated") {
+      yield* checkForkIsolation(command);
     }
     if (
       command.type === "message.dispatch" &&
@@ -21684,6 +21969,7 @@ export const layer: Layer.Layer<
   never,
   | BackgroundCompactions
   | CheckpointServiceV2
+  | CheckpointStore.CheckpointStore
   | FileSystem.FileSystem
   | Path.Path
   | CommandPolicyV2

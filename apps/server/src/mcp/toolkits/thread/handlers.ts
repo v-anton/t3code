@@ -282,19 +282,20 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           }
           const targetThreadId = ThreadId.make(`${commandId}:fork`);
           const title = firstLineTitle(input.title);
-          const result = yield* threads
-            .dispatch({
+          const { dispatch, ...placed } = yield* threads
+            .fork({
               type: "thread.fork",
               commandId,
               sourceThreadId: projection.thread.id,
               targetThreadId,
               sourcePoint,
               ...(title === undefined ? {} : { title }),
+              ...(input.workspace === undefined ? {} : { workspace: input.workspace }),
               createdBy: "agent",
               creationSource: "mcp",
             })
             .pipe(Effect.mapError(dispatchFailure));
-          return { sequence: result.sequence, targetThreadId };
+          return { sequence: dispatch.sequence, targetThreadId, ...placed };
         }),
     ),
   ),

@@ -419,6 +419,7 @@ const layerStartupDependencies = (options: {
             }),
           ),
         prepareRun: () => Effect.void,
+        prepareFork: () => Effect.void,
       }),
     ),
     Layer.succeed(

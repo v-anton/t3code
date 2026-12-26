@@ -1,4 +1,5 @@
-import { ContextTransferId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ContextTransferId, ThreadId, type CheckpointRef } from "@t3tools/contracts/baseSchemas";
+import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import {
   OrchestrationV2Actor,
   OrchestrationV2AppThread,
@@ -12,6 +13,10 @@ import {
   sideChatContextThreadId,
   ThreadGroup,
 } from "@t3tools/contracts/orchestrationV2";
+import {
+  buildTemporaryWorktreeBranchName,
+  flattenTemporaryWorktreeBranchName,
+} from "@t3tools/shared/git";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -49,10 +54,22 @@ export function forkableSourceRunStatusError(
   return `Fork source run ${run.id} is ${run.status}; in-progress and rolled-back runs cannot be forked.`;
 }
 
+/**
+ * Derived from the thread, so a restart finds what a killed preparation left. The flat form never
+ * meets a branch named `t3`, which would rename it on the way.
+ */
+const forkWorkspaceBranch = (threadId: ThreadId) =>
+  flattenTemporaryWorktreeBranchName(
+    buildTemporaryWorktreeBranchName(() => canonicalJsonDigest(threadId)),
+  );
+
 export interface ThreadForkServiceV2Shape {
   readonly plan: (input: {
     readonly sourceProjection: Pick<OrchestrationV2ThreadProjection, "thread">;
-    /** Null only for a side chat whose parent has no stable run yet. */
+    /**
+     * Null for a side chat whose parent has no stable run yet, and for an isolated fork from before
+     * the first message, which starts with those files and no conversation.
+     */
     readonly sourceRun: OrchestrationV2Run | null;
     readonly sourceProviderThread: OrchestrationV2ProviderThread | undefined;
     readonly sourceTokenUsage?: OrchestrationV2ProviderTurnTokenUsage | undefined;
@@ -61,6 +78,8 @@ export interface ThreadForkServiceV2Shape {
     readonly targetThreadId: ThreadId;
     readonly title?: string;
     readonly sideChat?: boolean;
+    /** The fork gets a worktree of its own with the files of this checkpoint. */
+    readonly isolatedFrom?: CheckpointRef;
     /** The group the fork joins: its source's, or one made for both. Not for a side chat. */
     readonly group?: ThreadGroup;
     readonly createdBy: OrchestrationV2Actor;
@@ -114,12 +133,25 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
         rollbackRequestId: _rollbackRequestId,
         // A side chat or a hidden fork joins no group, and no fork does while Thread groups is off.
         group: _group,
+        forkWorkspace: _forkWorkspace,
         ...inherited
       } = input.sourceProjection.thread;
       const contextThreadId = input.sideChat ? null : sideChatContextThreadId(sourceLineage);
       const targetThread: OrchestrationV2AppThread = {
         ...inherited,
         ...(input.group === undefined ? {} : { group: input.group }),
+        ...(input.isolatedFrom === undefined
+          ? {}
+          : {
+              worktreePath: null,
+              branch: null,
+              branchPullRequest: null,
+              forkWorkspace: {
+                status: "preparing" as const,
+                sourceRef: input.isolatedFrom,
+                branch: forkWorkspaceBranch(input.targetThreadId),
+              },
+            }),
         // PR context follows the conversation; watches and review ownership stay with the source.
         pullRequests: input.sourceProjection.thread.pullRequests?.map(
           ({ watch: _watch, endedWatch: _endedWatch, reviewTarget: _reviewTarget, ...link }) =>
@@ -169,6 +201,7 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
         opens: null,
         deletedAt: null,
       };
+      const startsEmpty = sourceRun === null && input.isolatedFrom !== undefined;
       const transfer: OrchestrationV2ContextTransfer = {
         id: input.transferId,
         type: "fork",
@@ -186,16 +219,16 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
             : undefined,
         targetProviderInstanceId: null,
         targetRunId: null,
-        status: "pending",
+        status: startsEmpty ? "consumed" : "pending",
         resolution: null,
         createdBy: input.createdBy,
         error:
-          input.sourceProviderThread?.nativeThreadRef?.strength === "strong"
+          startsEmpty || input.sourceProviderThread?.nativeThreadRef?.strength === "strong"
             ? null
             : "Source provider thread does not expose a strong native thread ref.",
         createdAt: input.createdAt,
         updatedAt: input.createdAt,
-        consumedAt: null,
+        consumedAt: startsEmpty ? input.createdAt : null,
       };
       return { targetThread, transfer };
     }),

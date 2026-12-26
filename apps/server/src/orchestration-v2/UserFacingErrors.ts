@@ -1,8 +1,14 @@
 import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
-import { ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE } from "@t3tools/contracts/orchestrationV2";
+import {
+  ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE,
+  ORCHESTRATION_V2_SHARED_WORKSPACE_RESTORE_CODE,
+  type OrchestrationV2ForkIsolationRefusalCode,
+} from "@t3tools/contracts/orchestrationV2";
 import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as Predicate from "effect/Predicate";
 import * as SqlError from "effect/sql/SqlError";
+
+import { SHARED_WORKSPACE_RESTORE_MESSAGE } from "./CheckpointRestoreSafety.ts";
 
 const GENERIC_ERROR_PREFIXES = [
   "Failed to dispatch orchestration V2 command",
@@ -19,15 +25,37 @@ export const BACKGROUND_WORK_REFUSALS = {
     "The previous provider is still running background agents or commands, and switching would end them. Wait for them to finish, or press Stop, then send the message again.",
 } as const;
 
-const backgroundWorkRefusals: ReadonlySet<string> = new Set(
-  Object.values(BACKGROUND_WORK_REFUSALS),
-);
+export const FORK_ISOLATION_REFUSALS: Record<OrchestrationV2ForkIsolationRefusalCode, string> = {
+  fork_isolation_not_git:
+    "This project is not a Git repository, so a fork cannot get its own worktree.",
+  fork_isolation_multiple_repositories:
+    "This thread works in several repositories, so a fork cannot get its own worktree yet.",
+  fork_isolation_submodules:
+    "This project contains Git submodules or nested repositories, whose files a fork's own worktree would miss.",
+  fork_isolation_no_commits:
+    "This repository had no commits at this point, so a fork cannot get its own worktree.",
+  fork_isolation_checkpoint_unavailable:
+    "The files at this point were not saved, so a fork cannot get its own worktree with them.",
+  fork_isolation_side_chat: "A side chat always works in its thread's folder.",
+};
+
+const DISPATCH_ERROR_CODES: ReadonlyMap<string, string> = new Map([
+  ...Object.values(BACKGROUND_WORK_REFUSALS).map(
+    (message) => [message, ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE] as const,
+  ),
+  ...Object.entries(FORK_ISOLATION_REFUSALS).map(([code, message]) => [message, code] as const),
+  [SHARED_WORKSPACE_RESTORE_MESSAGE, ORCHESTRATION_V2_SHARED_WORKSPACE_RESTORE_CODE],
+]);
+
+/** The refusal of an isolated fork that would still work as a shared one. */
+export function forkIsolationRefusal(error: unknown): string | undefined {
+  const message = userFacingDispatchErrorMessage(error);
+  return Object.values(FORK_ISOLATION_REFUSALS).find((refusal) => refusal === message);
+}
 
 /** Read from the text because command receipts replay a rejection as text alone. */
 export function dispatchErrorCode(detail: string | undefined): string | undefined {
-  return detail !== undefined && backgroundWorkRefusals.has(detail)
-    ? ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE
-    : undefined;
+  return detail === undefined ? undefined : DISPATCH_ERROR_CODES.get(detail);
 }
 
 const SQLITE_RECOVERY_MESSAGES: Readonly<Record<number, string>> = {
