@@ -1,7 +1,7 @@
 import { resolveThreadRequest } from "@t3tools/client-runtime/state/thread-status";
 import { forkWorktreePending } from "@t3tools/client-runtime/state/thread-fork";
 import {
-  describePendingMergeBacks,
+  describePendingMergeBack,
   hasPendingMergeBack,
 } from "@t3tools/client-runtime/state/thread-merge-back";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
@@ -1613,7 +1613,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     [guestShare],
   );
   const mergeBackPending = hasPendingMergeBack(threadId, projection?.contextTransfers);
-  const mergeBackOutcome = describePendingMergeBacks(threadId, projection?.contextTransfers, m);
+  const mergeBackOutcome = describePendingMergeBack(threadId, projection?.contextTransfers, m);
   const [feedCache] = useState(() => acquireThreadFeedCache(threadRef));
   const [foldExpansionState, setFoldExpansionState] = useState(INITIAL_RUN_FOLD_EXPANSION_STATE);
   const [foldExpansion] = useState(() =>

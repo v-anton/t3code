@@ -87,36 +87,34 @@ function describeChanges(changes: OrchestrationV2MergeBackChanges, resolve: M): 
   }
 }
 
-const pendingMergeBacks = (
+/** The server lets one merge-back at a time wait for a thread's next message. */
+const findPendingMergeBack = (
   threadId: ThreadId | undefined,
   contextTransfers: OrchestrationV2ThreadProjection["contextTransfers"] | undefined,
 ) =>
-  contextTransfers?.filter(
+  contextTransfers?.find(
     (transfer) =>
       transfer.type === "merge_back" &&
       transfer.status === "pending" &&
       transfer.targetThreadId === threadId &&
       // The server records an error on a transfer the next message cannot deliver.
       transfer.error === null,
-  ) ?? [];
+  );
 
 /** A fork was merged into this thread and the next message sent here will deliver its context. */
 export function hasPendingMergeBack(
   threadId: ThreadId | undefined,
   contextTransfers: OrchestrationV2ThreadProjection["contextTransfers"] | undefined,
 ): boolean {
-  return pendingMergeBacks(threadId, contextTransfers).length > 0;
+  return findPendingMergeBack(threadId, contextTransfers) !== undefined;
 }
 
-/** What the pending merge-backs brought of their forks' files, a line each. Null when none was asked to. */
-export function describePendingMergeBacks(
+/** What the pending merge-back brought of its fork's files, or null when it was not asked to. */
+export function describePendingMergeBack(
   threadId: ThreadId | undefined,
   contextTransfers: OrchestrationV2ThreadProjection["contextTransfers"] | undefined,
   resolve: M,
 ): string | null {
-  return (
-    pendingMergeBacks(threadId, contextTransfers)
-      .flatMap(({ changes }) => (changes === undefined ? [] : [describeChanges(changes, resolve)]))
-      .join("\n") || null
-  );
+  const changes = findPendingMergeBack(threadId, contextTransfers)?.changes;
+  return changes === undefined ? null : describeChanges(changes, resolve);
 }

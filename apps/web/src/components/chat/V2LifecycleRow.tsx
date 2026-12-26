@@ -838,9 +838,7 @@ export function PendingMergeBackRow(props: { readonly outcome: string | null }) 
   return (
     <TimelineSystemDivider
       label={gt`Context merged back. Your next message will include it.`}
-      detail={
-        props.outcome === null ? null : <span className="whitespace-pre-line">{props.outcome}</span>
-      }
+      detail={props.outcome === null ? null : <span>{props.outcome}</span>}
       icon={PullRequestGlyph.merged}
     />
   );

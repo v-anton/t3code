@@ -47,7 +47,7 @@ import type { ThreadStructureVisibleTurnItem } from "@t3tools/client-runtime/sta
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { HandoffEndpoints } from "@t3tools/client-runtime/handoff";
 import {
-  describePendingMergeBacks,
+  describePendingMergeBack,
   hasPendingMergeBack,
 } from "@t3tools/client-runtime/state/thread-merge-back";
 import { queuedRunEditBlockedReason } from "@t3tools/client-runtime/queued-run-edit";
@@ -544,7 +544,7 @@ function ThreadTimelineFeed(
     feedProps.queuedMessages.length === 0 &&
     pendingAcknowledgments.length === 0 &&
     hasPendingMergeBack(feedProps.threadId, structure?.projection.contextTransfers);
-  const mergeBackOutcome = describePendingMergeBacks(
+  const mergeBackOutcome = describePendingMergeBack(
     feedProps.threadId,
     structure?.projection.contextTransfers,
     resolve,

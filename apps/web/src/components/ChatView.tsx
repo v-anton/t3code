@@ -159,7 +159,7 @@ import {
   threadSupportsProviderHandoff,
 } from "@t3tools/client-runtime/state/thread-workflows";
 import {
-  describePendingMergeBacks,
+  describePendingMergeBack,
   hasPendingMergeBack,
 } from "@t3tools/client-runtime/state/thread-merge-back";
 import { resolvePendingHandoff } from "@t3tools/client-runtime/handoff";
@@ -3102,7 +3102,7 @@ export default function ChatView(props: ChatViewProps) {
   const mergeBackPending =
     !isSendBusy &&
     hasPendingMergeBack(serverProjection?.thread.id, serverProjection?.contextTransfers);
-  const mergeBackOutcome = describePendingMergeBacks(
+  const mergeBackOutcome = describePendingMergeBack(
     serverProjection?.thread.id,
     serverProjection?.contextTransfers,
     messages,
