@@ -77,6 +77,24 @@ t3 workflow store set <key> '<json>'
 - **Rich choices & links**: Pass `links: [{ label, url }]` and choice objects `{ value, description, requireReason }` to require an explanation before answering. Answers record `answeredAt` and `answeredBy`.
 - **Subjects**: Call `subject(issueOrPrOrThreadOrUrl)` (or pass `{ subject }` to `start(...)`) to display and link the target item in run lists, issue/PR views, and `t3 workflow list --subject <url>`. An issue or pull request view, and `--subject`, also show the runs that opened or touched that item, not only the run it is the subject of.
 
+## Work on threads and check pages
+
+A code step can act on a thread, or look at a web page, without an agent:
+
+- `T3.checkpoints.diff(threadId)` reads what the thread's latest turn changed.
+- `T3.threads.unsnooze(threadId)` wakes a snoozed thread.
+- `T3.threads.fork(threadId)` forks a thread. The new thread stays quiet until something is sent there.
+- `T3.threads.send(threadId, text)` sends a message to a thread.
+- `T3.preview.verify({ url, expect: { text: "Welcome" } })` opens a page in the server's own browser, checks it and keeps a screenshot.
+
+The steps themselves use no tokens. A message sent with `threads.send` does start a turn, and that turn uses tokens like any other.
+
+If the server restarts during such a step, the step runs again but does not fork or send a second time.
+
+`checkpoints.diff` answers `pending` for a short time after a turn ends, while T3 Code still keeps its files. Wait and ask again. It answers `none`, with the reason, when there will never be a diff, as in a folder without Git.
+
+The page check runs on the server and is signed in nowhere. It can open anything the server can reach, your private network included. If an address comes from a webhook or an issue, check its host before you pass it to `preview.verify`.
+
 ## Concurrency limits
 
 - **Whole-workflow cap**: Set `concurrency: 4` in workflow options.

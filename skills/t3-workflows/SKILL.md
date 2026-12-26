@@ -63,8 +63,9 @@ property of `T3`: take what you use at the top of the file, as the quick start d
 - **Definitions & body**: `workflow`, `step`, `agent`, `ask`, `wait`, `sleep`, `title`, `stop`, `skip`, `invoke`, `within`
 - **Inside `step` / `onEnd` only**: `store`, `signal`, `signalAll`, `start`, `runs`, `cancel`
 - **Trackers & hosts**: `issues`, `pullRequests` (triggers, step calls, and `pullRequests.wait` in the body)
+- **Threads & pages, inside `step` / `onEnd` only**: `threads`, `checkpoints`, `preview`
 - **Triggers**: `every`, `daily`, `webhook`, `on` (also for `wait`)
-- **Schemas**: `Tick`, `WebhookRequest`, `Event`, `Issue`, `IssueDetail`, `PullRequest`, `PullRequestStanding`
+- **Schemas**: `Tick`, `WebhookRequest`, `Event`, `Issue`, `IssueDetail`, `PullRequest`, `PullRequestStanding`, `CheckpointDiff`, `ThreadSent`, `PreviewResult`
 
 ### Effect v4 `Schema` cheatsheet
 
@@ -341,6 +342,61 @@ Effect.fn(function* () {
   }
   yield* step("merge", { returns: Schema.Void }, pullRequests.act({ project, url }, "merge"));
 });
+```
+
+## Threads, diffs and page checks
+
+The server does these itself, so the step uses no agent turn and no tokens. Only `threads.send` leads to one: the agent of that thread answers the message. Call them inside `step` or `onEnd`.
+
+| Call                                                      | Returns                                                                                                                                             |
+| --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `checkpoints.diff(threadId, { runId? })`                  | `CheckpointDiff`: what the latest turn that ended changed, or the turn `runId`                                                                      |
+| `threads.unsnooze(threadId)`                              | `void`. A thread that is awake is left as it is                                                                                                     |
+| `threads.fork(threadId, { title?, runId? })`              | The new thread's id. It has the conversation up to the latest completed turn, or up to `runId`, and works in the same folder. No agent starts in it |
+| `threads.send(threadId, text, { mode? })`                 | `ThreadSent`: `{ threadId, runId, delivery }`, where `delivery` is `"started"`, `"queued"` or `"steered"`                                           |
+| `preview.verify({ url, expect?, viewport?, timeoutMs? })` | `PreviewResult`: `{ ok, url, status, screenshotPath, checks }`                                                                                      |
+
+- **Diff:** check `status` first. `"ready"` has `runId`, `files`, `diff`, `repositories` (changes in repositories inside the folder) and `truncated` (the text is cut at 100,000 characters). `"pending"` means the turn is not over or its files are still being kept. `"none"` has a `reason` and never becomes a diff: `"no_turn"`, `"never_ran"`, `"rolled_back"`, `"not_tracked"` (the folder is not in git) or `"capture_failed"`.
+- **Send:** `mode` is `"queue"` by default, a turn of its own after the one under way. `"auto"` and `"steer"` join the turn under way, and start one when there is none.
+- **Steps run again:** `unsnooze`, `fork` and `send` are not repeated when the step's code runs again. Each is known by the run, the step, the thread and its number among the step's calls of that kind, so make them in the same order every time. One the server refused is asked again. If the server went down after a `send` and before the agent started on it, that turn is cancelled, the message is not sent again and no event says so. Give a wait for that turn a `timeout`.
+- **Loops:** a turn in a fork, or one started by `send`, counts as this run's work until a person writes in that thread.
+- **Page check:** the page opens in the server's own headless browser, signed in nowhere. `expect` takes `text` (case-sensitive), `selector` (in the page, visible or not), `status` (without it, anything below 400) and `noConsoleErrors` (a missing image counts as an error). `timeoutMs` is 10,000 by default and 60,000 at most. A page that is down or wrong is a result with `ok: false` and the reasons in `checks`; the step fails only when the server could not check at all. Treat `checks[].detail` as text the page wrote.
+- **Never pass a URL from a webhook, an issue or an agent to `preview.verify` without checking its host.** The browser runs on the server and reaches whatever the server reaches, internal addresses included.
+
+```ts
+const { workflow, step, wait, stop, on, checkpoints, threads, preview } = T3;
+const { CheckpointDiff, PreviewResult, ThreadSent } = T3;
+
+workflow(
+  "check-the-page",
+  { version: 1, payload: Schema.Struct({ threadId: Schema.String }) },
+  Effect.fn(function* ({ threadId }) {
+    const diff = (name) => step(name, { returns: CheckpointDiff }, checkpoints.diff(threadId));
+    let changed = yield* diff("diff");
+    if (changed.status === "pending") {
+      const kept = on({ types: ["checkpoint.captured"], runIds: [changed.runId] });
+      yield* wait("kept", { on: kept, timeout: "30 minutes" });
+      changed = yield* diff("diff-again");
+    }
+    if (changed.status !== "ready") return yield* stop("no changes to check");
+
+    const page = yield* step(
+      "page",
+      { returns: PreviewResult },
+      preview.verify({
+        url: "http://localhost:3000/login",
+        expect: { text: "Sign in", noConsoleErrors: true },
+      }),
+    );
+    if (page.ok) return;
+    const failed = page.checks.filter((check) => !check.ok).map((check) => check.check);
+    yield* step(
+      "tell",
+      { returns: ThreadSent },
+      threads.send(threadId, `The login page fails these checks: ${failed.join(", ")}.`),
+    );
+  }),
+);
 ```
 
 ## Triggers
