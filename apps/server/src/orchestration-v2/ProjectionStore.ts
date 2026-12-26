@@ -15117,57 +15117,68 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       threadLimit: number,
     ) {
       const rows = yield* sql`
-          WITH located AS (
-            SELECT s.scope_id, s.thread_id, json_extract(s.payload_json, '$.cwd') AS cwd,
-              json_extract(s.payload_json, '$.repositoryPath') AS repository_path,
-              json_extract(t.payload_json, '$.worktreePath') AS worktree_path,
-              coalesce(json_extract(t.payload_json, '$.worktreePath'), p.workspace_root)
-                AS thread_folder,
-              p.workspace_root, p.tracked_folders_json,
-              t.archived_at IS NULL
-                AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled' AS working,
-              json_extract(t.payload_json, '$.lineage.relationshipToParent') IS 'subagent'
-                OR json_extract(t.payload_json, '$.lineage.sideChat') IS 1 AS hidden
-            FROM orchestration_v2_projection_checkpoint_scopes s
-            JOIN orchestration_v2_projection_threads t
-              ON t.thread_id = s.thread_id AND t.deleted_at IS NULL
-            LEFT JOIN projection_projects p ON p.project_id = t.project_id
-          ), scopes AS MATERIALIZED (
+          WITH live AS MATERIALIZED (
+            SELECT * FROM (
+              SELECT s.scope_id, json_extract(s.payload_json, '$.cwd') AS cwd,
+                json_extract(s.payload_json, '$.repositoryPath') AS repository_path,
+                json_extract(t.payload_json, '$.worktreePath') AS worktree_path,
+                p.workspace_root, p.tracked_folders_json,
+                coalesce(json_extract(t.payload_json, '$.worktreePath'), p.workspace_root)
+                  AS thread_folder,
+                json_extract(t.payload_json, '$.lineage.relationshipToParent') IS 'subagent'
+                  OR json_extract(t.payload_json, '$.lineage.sideChat') IS 1 AS hidden
+              FROM orchestration_v2_projection_threads t
+              -- In this order, because few threads are live and every scope has one.
+              CROSS JOIN orchestration_v2_projection_checkpoint_scopes s
+                ON s.thread_id = t.thread_id
+              LEFT JOIN projection_projects p ON p.project_id = t.project_id
+              WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
+                -- Spelled as the index of active threads has it, so it answers without their JSON.
+                AND CASE WHEN json_valid(t.payload_json)
+                  THEN json_extract(t.payload_json, '$.settledOverride') END IS NOT 'settled'
+            ) s
             -- A thread that moved keeps the scopes of the folders it left.
-            SELECT s.*, s.working AND CASE
-                WHEN s.repository_path IS NULL THEN s.cwd IS s.thread_folder
-                ELSE (${isWithin("s.cwd", "s.thread_folder")}
-                  -- A task folder, or a project, can hold repositories beside the thread's folder.
-                  OR EXISTS (
-                    SELECT 1 FROM task_folders f
-                    WHERE (${isWithin("s.worktree_path", "f.root")}
-                        OR ${isWithin("s.worktree_path", "f.real_root")})
-                      AND (${isWithin("s.cwd", "f.root")} OR ${isWithin("s.cwd", "f.real_root")}))
-                  OR (s.worktree_path IS NULL AND EXISTS (
-                    SELECT 1 FROM json_each(s.tracked_folders_json) f
-                    WHERE ${isWithin("s.cwd", "json_extract(f.value, '$.path')")}))
-                ) IS TRUE END AS live
-            FROM located s
+            WHERE CASE WHEN s.repository_path IS NULL THEN s.cwd = s.thread_folder
+              ELSE ${isWithin("s.cwd", "s.thread_folder")}
+                -- A task folder, or a project, can hold repositories beside the thread's folder.
+                OR EXISTS (
+                  SELECT 1 FROM task_folders f
+                  WHERE (${isWithin("s.worktree_path", "f.root")}
+                      OR ${isWithin("s.worktree_path", "f.real_root")})
+                    AND (${isWithin("s.cwd", "f.root")} OR ${isWithin("s.cwd", "f.real_root")}))
+                OR (s.worktree_path IS NULL AND EXISTS (
+                  SELECT 1 FROM json_each(s.tracked_folders_json) f
+                  WHERE ${isWithin("s.cwd", "json_extract(f.value, '$.path')")}))
+              END
           ), newest AS MATERIALIZED (
-            SELECT s.*, (
+            SELECT s.scope_id, s.thread_id, s.cwd, (
               SELECT c.checkpoint_id FROM orchestration_v2_projection_checkpoints c
               WHERE c.scope_id = s.scope_id
                 AND (c.status IN ('ready', 'error')
                   OR (c.status = 'stale' AND json_extract(c.payload_json, '$.filesKept') IS 1))
               ORDER BY c.captured_at DESC, c.ordinal_within_scope DESC LIMIT 1
             ) AS checkpoint_id
-            FROM scopes s WHERE s.cwd IN (SELECT cwd FROM scopes WHERE live)
+            FROM (
+              SELECT scope_id, thread_id, json_extract(payload_json, '$.cwd') AS cwd
+              FROM orchestration_v2_projection_checkpoint_scopes
+            ) s
+            JOIN orchestration_v2_projection_threads t
+              ON t.thread_id = s.thread_id AND t.deleted_at IS NULL
+            WHERE s.cwd IN (SELECT cwd FROM live)
           ), ranked AS (
-            SELECT n.cwd, coalesce(n.repository_path, n.workspace_root) AS repository_folder,
-              n.thread_folder, n.thread_id, n.live, n.checkpoint_id, c.status, c.captured_at,
+            SELECT n.cwd, coalesce(l.repository_path, l.workspace_root) AS repository_folder,
+              l.thread_folder, n.thread_id, l.scope_id IS NOT NULL AS live, n.checkpoint_id,
+              c.status, c.captured_at,
               ROW_NUMBER() OVER (
                 PARTITION BY n.cwd ORDER BY c.captured_at DESC, c.ordinal_within_scope DESC
               ) = 1 AS newest,
               ROW_NUMBER() OVER (
-                PARTITION BY n.cwd, n.live ORDER BY n.hidden, c.captured_at DESC, n.thread_id
+                PARTITION BY n.cwd, l.scope_id IS NULL
+                ORDER BY l.hidden, c.captured_at DESC, n.thread_id
               ) AS thread_rank,
-              SUM(n.live) OVER (PARTITION BY n.cwd) AS thread_count
+              COUNT(l.scope_id) OVER (PARTITION BY n.cwd) AS thread_count
             FROM newest n
+            LEFT JOIN live l ON l.scope_id = n.scope_id
             LEFT JOIN orchestration_v2_projection_checkpoints c
               ON c.checkpoint_id = n.checkpoint_id
           )
