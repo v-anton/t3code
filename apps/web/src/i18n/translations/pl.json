@@ -1626,15 +1626,15 @@
       }
     ]
   ],
-  "0afa9e248ce52c9e": [
+  "7f15086fbdc102df": [
     [
       "count",
       "plural",
       {
-        "few": ["Nie porównano z ", ["count"], " innymi worktree. Ten zostanie porównany po zakończeniu następnej tury."],
-        "many": ["Nie porównano z ", ["count"], " innymi worktree. Ten zostanie porównany po zakończeniu następnej tury."],
-        "one": ["Nie porównano z ", ["count"], " innym worktree. Ten zostanie porównany po zakończeniu następnej tury."],
-        "other": ["Nie porównano z ", ["count"], " innymi worktree. Ten zostanie porównany po zakończeniu następnej tury."]
+        "few": ["Nie porównano z ", ["count"], " innymi worktree. Worktree jest porównywany po zakończeniu w nim tury."],
+        "many": ["Nie porównano z ", ["count"], " innymi worktree. Worktree jest porównywany po zakończeniu w nim tury."],
+        "one": ["Nie porównano z ", ["count"], " innym worktree. Worktree jest porównywany po zakończeniu w nim tury."],
+        "other": ["Nie porównano z ", ["count"], " innymi worktree. Worktree jest porównywany po zakończeniu w nim tury."]
       }
     ]
   ],

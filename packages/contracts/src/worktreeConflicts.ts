@@ -47,7 +47,8 @@ export const UncheckedWorktree = Schema.Struct({
   peerCount: NonNegativeInt,
   /**
    * `pending` (waits or runs), `limit` (too many worktrees, the newest are compared),
-   * `not-captured` (no snapshot yet, or none since a rewind that kept the files) or `failed`.
+   * `not-captured` (it or the others have no snapshot yet, or none since a rewind that kept the
+   * files) or `failed`.
    * A string, because released clients reject a literal they do not know. Treat others as `failed`.
    */
   reason: TrimmedNonEmptyString,

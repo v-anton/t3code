@@ -4315,7 +4315,7 @@
   "f444f51e3c42f36c": "Conflicts with other worktrees can't be checked.",
   "526e24b218091ebf": ["Conflicts with other worktrees can't be checked. This needs Git ", ["version"], " or newer."],
   "cb910cf4fa234ac6": [["count", "plural", { "one": ["Not compared with ", ["count"], " other worktree. Only the most recent ones are compared."], "other": ["Not compared with ", ["count"], " other worktrees. Only the most recent ones are compared."] }]],
-  "0afa9e248ce52c9e": [["count", "plural", { "one": ["Not compared with ", ["count"], " other worktree. This one is compared once its next turn ends."], "other": ["Not compared with ", ["count"], " other worktrees. This one is compared once its next turn ends."] }]],
+  "7f15086fbdc102df": [["count", "plural", { "one": ["Not compared with ", ["count"], " other worktree. A worktree is compared after a turn ends in it."], "other": ["Not compared with ", ["count"], " other worktrees. A worktree is compared after a turn ends in it."] }]],
   "afb292ef82398092": [["count", "plural", { "one": ["Not compared with ", ["count"], " other worktree. The check failed."], "other": ["Not compared with ", ["count"], " other worktrees. The check failed."] }]],
   "693b52d94887fcc3": "Microphone access is required for voice input. Allow access in your browser or system settings and try again.",
   "32797e6594b78e39": "Voice transcription is still finishing. Try again shortly.",

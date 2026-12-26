@@ -4354,7 +4354,7 @@
   "f444f51e3c42f36c": "Det går inte att kontrollera konflikter med andra worktrees.",
   "526e24b218091ebf": ["Det går inte att kontrollera konflikter med andra worktrees. Det kräver Git ", ["version"], " eller senare."],
   "cb910cf4fa234ac6": [["count", "plural", { "one": ["Inte jämförd med ", ["count"], " annan worktree. Bara de senaste jämförs."], "other": ["Inte jämförd med ", ["count"], " andra worktrees. Bara de senaste jämförs."] }]],
-  "0afa9e248ce52c9e": [["count", "plural", { "one": ["Inte jämförd med ", ["count"], " annan worktree. Den här jämförs när dess nästa omgång är klar."], "other": ["Inte jämförd med ", ["count"], " andra worktrees. Den här jämförs när dess nästa omgång är klar."] }]],
+  "7f15086fbdc102df": [["count", "plural", { "one": ["Inte jämförd med ", ["count"], " annan worktree. En worktree jämförs när en omgång i den är klar."], "other": ["Inte jämförd med ", ["count"], " andra worktrees. En worktree jämförs när en omgång i den är klar."] }]],
   "afb292ef82398092": [["count", "plural", { "one": ["Inte jämförd med ", ["count"], " annan worktree. Kontrollen misslyckades."], "other": ["Inte jämförd med ", ["count"], " andra worktrees. Kontrollen misslyckades."] }]],
   "693b52d94887fcc3": "Mikrofonåtkomst krävs för röstinmatning. Tillåt åtkomst i webbläsarens eller systemets inställningar och försök igen.",
   "32797e6594b78e39": "Rösttranskriberingen håller fortfarande på att slutföras. Försök igen snart.",

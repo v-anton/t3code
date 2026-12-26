@@ -120,7 +120,7 @@ To bring a fork's work into the thread it came from, select the merge button bes
 
 ### Conflicts between worktrees
 
-Threads in separate worktrees can still change the same code. When the work in two of them would not merge, both threads show a warning icon in the header. Select it to see the conflicting files and open the other thread.
+Threads in separate worktrees can still change the same code. When the work in two of them would not merge, both threads show a warning icon in the header (on mobile, on the Git button). Select it to see the conflicting files and open the other thread.
 
 T3 Code compares the files as they were when each thread's last turn ended, so later edits count after the next turn. If some worktrees could not be compared, the thread's details (web and desktop) or Git overview (mobile) say so.
 

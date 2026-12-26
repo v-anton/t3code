@@ -4388,7 +4388,9 @@
   "f444f51e3c42f36c": "Konflikte mit anderen Worktrees können nicht geprüft werden.",
   "526e24b218091ebf": ["Konflikte mit anderen Worktrees können nicht geprüft werden. Dafür ist Git ", ["version"], " oder neuer nötig."],
   "cb910cf4fa234ac6": [["count", "plural", { "one": ["Nicht mit ", ["count"], " anderen Worktree verglichen. Nur die neuesten werden verglichen."], "other": ["Nicht mit ", ["count"], " anderen Worktrees verglichen. Nur die neuesten werden verglichen."] }]],
-  "0afa9e248ce52c9e": [["count", "plural", { "one": ["Nicht mit ", ["count"], " anderen Worktree verglichen. Dieser wird verglichen, sobald seine nächste Runde endet."], "other": ["Nicht mit ", ["count"], " anderen Worktrees verglichen. Dieser wird verglichen, sobald seine nächste Runde endet."] }]],
+  "7f15086fbdc102df": [
+    ["count", "plural", { "one": ["Nicht mit ", ["count"], " anderen Worktree verglichen. Ein Worktree wird verglichen, nachdem eine Runde darin geendet hat."], "other": ["Nicht mit ", ["count"], " anderen Worktrees verglichen. Ein Worktree wird verglichen, nachdem eine Runde darin geendet hat."] }]
+  ],
   "afb292ef82398092": [["count", "plural", { "one": ["Nicht mit ", ["count"], " anderen Worktree verglichen. Die Prüfung ist fehlgeschlagen."], "other": ["Nicht mit ", ["count"], " anderen Worktrees verglichen. Die Prüfung ist fehlgeschlagen."] }]],
   "693b52d94887fcc3": "Für die Spracheingabe ist Mikrofonzugriff erforderlich. Erlaube den Zugriff in den Browser- oder Systemeinstellungen und versuche es erneut.",
   "32797e6594b78e39": "Die Sprachtranskription wird noch abgeschlossen. Versuche es gleich noch einmal.",

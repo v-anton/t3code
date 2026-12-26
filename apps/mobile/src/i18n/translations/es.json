@@ -4341,7 +4341,7 @@
   "f444f51e3c42f36c": "No se pueden comprobar los conflictos con otros worktrees.",
   "526e24b218091ebf": ["No se pueden comprobar los conflictos con otros worktrees. Se necesita Git ", ["version"], " o posterior."],
   "cb910cf4fa234ac6": [["count", "plural", { "one": ["Sin comparar con ", ["count"], " worktree más. Solo se comparan los más recientes."], "other": ["Sin comparar con otros ", ["count"], " worktrees. Solo se comparan los más recientes."] }]],
-  "0afa9e248ce52c9e": [["count", "plural", { "one": ["Sin comparar con ", ["count"], " worktree más. Este se compara cuando termine su próximo turno."], "other": ["Sin comparar con otros ", ["count"], " worktrees. Este se compara cuando termine su próximo turno."] }]],
+  "7f15086fbdc102df": [["count", "plural", { "one": ["Sin comparar con ", ["count"], " worktree más. Un worktree se compara cuando termina un turno en él."], "other": ["Sin comparar con otros ", ["count"], " worktrees. Un worktree se compara cuando termina un turno en él."] }]],
   "afb292ef82398092": [["count", "plural", { "one": ["Sin comparar con ", ["count"], " worktree más. Falló la comprobación."], "other": ["Sin comparar con otros ", ["count"], " worktrees. Falló la comprobación."] }]],
   "693b52d94887fcc3": "La entrada de voz necesita acceso al micrófono. Permite el acceso en los ajustes del navegador o del sistema y vuelve a intentarlo.",
   "32797e6594b78e39": "La transcripción de voz aún está terminando. Vuelve a intentarlo en breve.",

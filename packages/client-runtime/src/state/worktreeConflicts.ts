@@ -317,8 +317,8 @@ export function worktreesNotComparedText(
         msg`${plural(
           { count },
           {
-            one: part`Not compared with ${{ count }} other worktree. This one is compared once its next turn ends.`,
-            other: part`Not compared with ${{ count }} other worktrees. This one is compared once its next turn ends.`,
+            one: part`Not compared with ${{ count }} other worktree. A worktree is compared after a turn ends in it.`,
+            other: part`Not compared with ${{ count }} other worktrees. A worktree is compared after a turn ends in it.`,
           },
         )}`,
       );
