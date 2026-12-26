@@ -1,5 +1,5 @@
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
-import { VcsListRefsInput, VcsListRefsResult } from "@t3tools/contracts/git";
+import { VcsListRefsInput } from "@t3tools/contracts/git";
 import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
@@ -8,6 +8,7 @@ import {
   WorktreeMcpFailure,
   WorktreeMcpHandoffInput,
   WorktreeMcpHandoffResult,
+  WorktreeMcpListResult,
   WorktreeMcpStatusResult,
 } from "@t3tools/contracts/worktreeMcp";
 import * as Schema from "effect/Schema";
@@ -75,7 +76,7 @@ const WorktreeListTool = Tool.make("t3_worktree_list", {
     refKind: VcsListRefsInput.fields.refKind,
     includeMatchingRemoteRefs: VcsListRefsInput.fields.includeMatchingRemoteRefs,
   }),
-  success: VcsListRefsResult,
+  success: WorktreeMcpListResult,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies: [
