@@ -1,5 +1,12 @@
 import { assert, it } from "@effect/vitest";
-import { CommandId, EventId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  EventId,
+  MessageId,
+  ProjectId,
+  type RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   CAPABILITY_PROFILES_MAX,
@@ -740,7 +747,27 @@ it.layer(layerWithProfiles)("CapabilityLimit", (it) => {
           dispatchMode,
         });
         const last = { ...typed(behindId, `typed-${name}`), dispatchMode };
-        yield* next === offInstanceId ? refusalOf(last) : orchestrator.dispatch(last);
+        const edit = (runId: RunId) => ({
+          type: "queued-run.edit" as const,
+          commandId: CommandId.make(`edit:${runId}:${name}`),
+          threadId: behindId,
+          runId,
+          text: "Edited",
+        });
+        if (next === offInstanceId) {
+          yield* refusalOf(last);
+          continue;
+        }
+        yield* orchestrator.dispatch(last);
+        yield* orchestrator.dispatch({
+          ...sendMessage(behindId, `switches-back-${name}`),
+          ...on(first),
+          dispatchMode,
+        });
+        const [, switching, waitingBehind] = yield* runsOf(behindId);
+        yield* orchestrator.dispatch(edit(waitingBehind!.id));
+        yield* orchestrator.dispatch({ ...edit(switching!.id), ...on(first) });
+        yield* refusalOf({ ...edit(waitingBehind!.id), commandId: CommandId.make("edit:behind") });
       }
 
       const stoppedId = ThreadId.make("thread:typed-stopped");

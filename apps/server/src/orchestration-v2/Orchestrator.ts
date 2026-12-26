@@ -1360,12 +1360,15 @@ function queuedRunModelSelection(
     : run.modelSelection;
 }
 
-/** The selection the thread will be on once every queued run has started. */
+/** The selection the thread will be on once every queued run, or each one ahead of `beforeRunId`, has started. */
 function queueTailModelSelection(
   projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "messages">,
+  beforeRunId?: RunId,
 ): ModelSelection {
+  const queued = queuedRunsInDeliveryOrder(projection);
+  const end = queued.findIndex((run) => run.id === beforeRunId);
   return (
-    queuedRunsInDeliveryOrder(projection).findLast(
+    (end === -1 ? queued : queued.slice(0, end)).findLast(
       (run) =>
         !followsCurrentConversation(
           projection.messages.find((message) => message.id === run.userMessageId),
@@ -15222,9 +15225,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     if (queuedRun.outputSchema !== undefined) {
+      let { instanceId } = modelSelection;
+      if (command.modelSelection === undefined && followsCurrentConversation(queuedMessage)) {
+        const { thread, runs } = yield* loadProjectionForCommand(command, ["runs"], {
+          runStatuses: ["queued"],
+        });
+        const { messages } = yield* loadProjectionForCommand(command, ["messages"], {
+          messageIds: runs.map((run) => run.userMessageId),
+          messageRoles: ["user"],
+        });
+        ({ instanceId } = queueTailModelSelection({ thread, runs, messages }, queuedRun.id));
+      }
       yield* refuseOutputWithoutT3Tools(command, command.threadId, {
         capabilityProfiles: projection.thread.capabilityProfiles,
-        providerInstanceId: modelSelection.instanceId,
+        providerInstanceId: instanceId,
       });
     }
     const queuedTurnItem = projection.turnItems.find(

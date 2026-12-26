@@ -745,6 +745,7 @@ function layerTest(input: {
   readonly runtime?: Partial<ProviderAdapter.ProviderAdapterSessionRuntime>;
   readonly retired?: Deferred.Deferred<void>;
   readonly superseded?: Deferred.Deferred<void>;
+  readonly otherInstanceId?: ProviderInstanceId;
   readonly releaseRecorded?: Deferred.Deferred<void>;
   readonly pauseReleaseStatusWrite?: {
     readonly paused: Deferred.Deferred<void>;
@@ -824,11 +825,14 @@ function layerTest(input: {
       ...(input.runtime && { runtime: input.runtime }),
     }).pipe(
       Effect.map((adapter) =>
-        ProviderAdapterRegistry.layerSingle({
-          ...adapter,
-          ...(input.retired && { retired: Deferred.await(input.retired) }),
-          ...(input.superseded && { superseded: Deferred.await(input.superseded) }),
-        }),
+        ProviderAdapterRegistry.layerFromAdapters([
+          {
+            ...adapter,
+            ...(input.retired && { retired: Deferred.await(input.retired) }),
+            ...(input.superseded && { superseded: Deferred.await(input.superseded) }),
+          },
+          ...(input.otherInstanceId ? [{ ...adapter, instanceId: input.otherInstanceId }] : []),
+        ]),
       ),
     ),
   );
@@ -2843,6 +2847,77 @@ it.effect.each([
             }).pipe(Layer.provide(layerMcpGateway)),
             layerSettings,
           ),
+        ),
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 forgets a session without T3 tools that failed to open or ended after its thread left another provider",
+  () =>
+    Effect.gen(function* () {
+      const otherInstanceId = ProviderInstanceId.make("codex-2");
+      const isOpenBroken = yield* Ref.make(false);
+      const withoutT3Tools = {
+        driver: CODEX_DRIVER,
+        capabilityProfile: { preset: "off" },
+      } as const;
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-left-another-provider");
+        const stayingId = ThreadId.make("thread-stays-on-provider");
+        const sessionOn = (providerInstanceId: ProviderInstanceId, id: ThreadId) =>
+          idAllocator.allocate.providerSession({ providerInstanceId, threadId: id });
+        const shared = yield* sessionOn(modelSelection.instanceId, stayingId);
+        for (const id of [stayingId, threadId]) {
+          yield* eventSink.write({
+            events: [yield* makeThreadCreatedEvent({ idAllocator, threadId: id, now })],
+          });
+          yield* manager.open({
+            threadId: id,
+            providerSessionId: shared,
+            modelSelection,
+            runtimePolicy,
+          });
+        }
+        yield* manager.detach({ providerSessionId: shared, threadId });
+
+        const providerSessionId = yield* sessionOn(otherInstanceId, threadId);
+        const openOther = manager.open({
+          threadId,
+          providerSessionId,
+          modelSelection: { ...modelSelection, instanceId: otherInstanceId },
+          runtimePolicy,
+        });
+        yield* Ref.set(isOpenBroken, true);
+        assert.isTrue(Exit.isFailure(yield* Effect.exit(openOther)));
+        assert.isUndefined(yield* mcpSessions.read(threadId));
+
+        yield* Ref.set(isOpenBroken, false);
+        yield* openOther;
+        assert.equal((yield* mcpSessions.read(threadId))?.providerInstanceId, otherInstanceId);
+        yield* manager.close(providerSessionId);
+        assert.isUndefined(yield* mcpSessions.read(threadId));
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state: yield* Ref.make(emptyState),
+            otherInstanceId,
+            beforeOpen: () =>
+              Ref.get(isOpenBroken).pipe(
+                Effect.flatMap((broken) => (broken ? Effect.die("cannot open") : Effect.void)),
+              ),
+            serverSettingsLayer: ServerSettings.layerTest({
+              providerInstances: {
+                [modelSelection.instanceId]: withoutT3Tools,
+                [otherInstanceId]: withoutT3Tools,
+              },
+            }),
+          }),
         ),
       );
     }),
