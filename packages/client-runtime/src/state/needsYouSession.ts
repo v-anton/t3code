@@ -1,3 +1,6 @@
+import * as Option from "effect/Option";
+import * as Atom from "effect/reactivity/Atom";
+
 import { nextFocusKey, stepFocusKey } from "../listFocus.ts";
 import { compareNeedsYouEntries, type NeedsYouBody, type NeedsYouEntry } from "./needsYou.ts";
 
@@ -15,6 +18,8 @@ export interface NeedsYouSession {
   readonly focused: NeedsYouEntry | null;
   /** Whether an entry takes the focus when nothing has it. A phone's list leaves that to a tap. */
   readonly picksFirst: boolean;
+  /** The entry a link named, while the lists that may hold it are still read. */
+  readonly linked: string | null;
   /** The user went back to the list, so nothing takes the focus until they choose or move. */
   readonly wentBack: boolean;
   /** Answers on their way, by id, each with the entry as it was answered. */
@@ -33,8 +38,12 @@ export type NeedsYouEvent =
   | {
       readonly type: "listed";
       readonly entries: ReadonlyArray<NeedsYouEntry>;
+      /** Whether more may still come, as `loadingAtom` says. */
+      readonly loading: boolean;
       readonly now: number;
     }
+  /** The room changed: with the request beside the list, one is always open. */
+  | { readonly type: "picksFirst"; readonly picksFirst: boolean; readonly now: number }
   /** The user picked an entry, or null to go back to the list. */
   | { readonly type: "focus"; readonly id: string | null }
   | { readonly type: "move"; readonly step: 1 | -1 }
@@ -53,10 +62,12 @@ export type NeedsYouEvent =
 
 export const openNeedsYouSession = (options: {
   readonly picksFirst: boolean;
+  readonly linked?: string | null;
 }): NeedsYouSession => ({
   listed: [],
   focused: null,
   picksFirst: options.picksFirst,
+  linked: options.linked ?? null,
   wentBack: false,
   sending: new Map(),
   answered: new Map(),
@@ -117,6 +128,7 @@ const keeping = <A>(
 const focusOn = (session: NeedsYouSession, id: string | null): NeedsYouSession => ({
   ...session,
   focused: needsYouRows(session).find((entry) => entry.id === id) ?? null,
+  linked: null,
 });
 
 /** Focus leaves `id` for the next entry that can be answered. */
@@ -135,11 +147,22 @@ function moveOn(session: NeedsYouSession, id: string, now: number): NeedsYouSess
 
 /** Where the session picks, an entry takes the focus that nothing has. */
 function pickFirst(session: NeedsYouSession, now: number): NeedsYouSession {
-  if (session.focused !== null || !session.picksFirst || session.wentBack) return session;
+  const { focused, picksFirst, wentBack, linked } = session;
+  if (focused !== null || !picksFirst || wentBack || linked !== null) return session;
   const first = needsYouRows(session).find((entry) => takesFocus(session, entry));
   return first === undefined
     ? session
     : { ...session, focused: first, answersFrom: now + SETTLE_MS };
+}
+
+/** The entry a link named takes the focus. One that no longer waits leaves the user the list. */
+function openLinked(session: NeedsYouSession, loading: boolean, now: number): NeedsYouSession {
+  if (session.linked === null) return pickFirst(session, now);
+  const focused = session.listed.find((entry) => entry.id === session.linked);
+  if (focused !== undefined) {
+    return { ...session, focused, linked: null, answersFrom: now + SETTLE_MS };
+  }
+  return loading ? session : { ...session, linked: null, wentBack: true };
 }
 
 /** The entry is done with: the focus moves on if it was there. */
@@ -175,9 +198,12 @@ function answered(session: NeedsYouSession, sent: NeedsYouEntry, now: number): N
 function listed(
   session: NeedsYouSession,
   entries: ReadonlyArray<NeedsYouEntry>,
+  loading: boolean,
   now: number,
 ): NeedsYouSession {
-  if (entries === session.listed) return session;
+  if (entries === session.listed) {
+    return session.linked === null ? session : openLinked(session, loading, now);
+  }
   const byId = new Map(entries.map((entry) => [entry.id, entry]));
   const focused = session.focused && (byId.get(session.focused.id) ?? session.focused);
   const moved: NeedsYouSession = {
@@ -198,7 +224,7 @@ function listed(
     errors: keeping(session.errors, asksTheSame),
     typed: keeping(session.typed, asksTheSame),
   };
-  if (focused === null) return pickFirst(next, now);
+  if (focused === null) return openLinked(next, loading, now);
   if (!byId.has(focused.id)) {
     return session.answered.has(focused.id) ? finish(next, focused.id, now) : next;
   }
@@ -212,7 +238,11 @@ function listed(
 export function needsYouSession(session: NeedsYouSession, event: NeedsYouEvent): NeedsYouSession {
   switch (event.type) {
     case "listed":
-      return listed(session, event.entries, event.now);
+      return listed(session, event.entries, event.loading, event.now);
+    case "picksFirst":
+      return session.picksFirst === event.picksFirst
+        ? session
+        : pickFirst({ ...session, picksFirst: event.picksFirst }, event.now);
     case "focus": {
       const next = focusOn(session, event.id);
       return { ...next, wentBack: next.focused === null };
@@ -252,8 +282,34 @@ export function needsYouSession(session: NeedsYouSession, event: NeedsYouEvent):
   }
 }
 
+/** One opening of the queue as state: it follows the list, and is written with what the user does. */
+export function createNeedsYouSessionAtom(
+  atoms: {
+    readonly entriesAtom: Atom.Atom<ReadonlyArray<NeedsYouEntry>>;
+    readonly loadingAtom: Atom.Atom<boolean>;
+  },
+  options: Parameters<typeof openNeedsYouSession>[0],
+) {
+  const sessionAtom: Atom.Writable<NeedsYouSession, NeedsYouEvent> = Atom.writable(
+    (get): NeedsYouSession =>
+      needsYouSession(
+        Option.getOrElse(get.self<NeedsYouSession>(), () => openNeedsYouSession(options)),
+        {
+          type: "listed",
+          entries: get(atoms.entriesAtom),
+          loading: get(atoms.loadingAtom),
+          // oxlint-disable-next-line effecttsgo/global-date -- Atom reads run outside an Effect runtime.
+          now: Date.now(),
+        },
+      ),
+    (context, event: NeedsYouEvent) =>
+      context.setSelf(needsYouSession(context.get(sessionAtom), event)),
+  ).pipe(Atom.withLabel("needs-you:session"));
+  return sessionAtom;
+}
+
 /** The provider that asked can no longer take the answer, so the user goes to the thread. */
-const needsYouNotResumable = (body: NeedsYouBody | null | undefined): boolean =>
+export const needsYouNotResumable = (body: NeedsYouBody | null | undefined): boolean =>
   (body?.kind === "approval" && body.approval.responseCapability === "not_resumable") ||
   (body?.kind === "question" && body.question.responseCapability === "not_resumable");
 

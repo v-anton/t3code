@@ -36,6 +36,7 @@ import { EnvironmentSupervisor } from "../connection/supervisor.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { createNeedsYouAtoms, type NeedsYouBody, type NeedsYouEntry } from "./needsYou.ts";
 import {
+  createNeedsYouSessionAtom,
   needsYouFocusStatus,
   needsYouKeyAction,
   needsYouRows,
@@ -191,8 +192,10 @@ const setup = Effect.fnUntraced(function* () {
     Atom.make<AsyncResult.AsyncResult<WorkflowRunsSnapshot, string>>(AsyncResult.initial()),
   );
   const listInputs: unknown[] = [];
+  const threadsLoading = Atom.make(false);
   const atoms = createNeedsYouAtoms(runtime, {
     askingThreadsAtom: shells.askingThreadsAtom,
+    threadsLoadingAtom: threadsLoading,
     connectionPhaseAtom: phaseAtom,
     serverConfigsAtom: Atom.make((get) => {
       const on = get(workflowsOn);
@@ -218,6 +221,7 @@ const setup = Effect.fnUntraced(function* () {
     projection,
     listInputs,
     entries: () => registry.get(atoms.entriesAtom),
+    setThreadsLoading: (loading: boolean) => registry.set(threadsLoading, loading),
     setPhase: (id: EnvironmentId, phase: EnvironmentConnectionPhase) =>
       registry.set(phaseAtom(id), phase),
     setThreads: (id: EnvironmentId, threads: ReadonlyArray<OrchestrationV2ThreadShell>) =>
@@ -534,6 +538,42 @@ describe("what waits on the user", () => {
   );
 });
 
+describe("a queue that is open", () => {
+  it.effect("follows the list, and waits for the entry a link named", () =>
+    Effect.gen(function* () {
+      const queue = yield* setup();
+      const asks = (id: string, minute: number) =>
+        thread(id, { pendingRuntimeRequest: ask(id, "command", minute) });
+      const linked = `["request","${home}","linked","linked"]`;
+      const opening = (id: string) => {
+        const session = createNeedsYouSessionAtom(queue.atoms, { picksFirst: true, linked: id });
+        queue.registry.mount(session);
+        return {
+          session,
+          focused: () => queue.registry.get(session).focused?.title ?? null,
+        };
+      };
+      queue.setThreadsLoading(true);
+      const found = opening(linked);
+      const over = opening("over");
+      queue.setThreads(home, [asks("first", 1)]);
+      expect([found.focused(), over.focused()]).toEqual([null, null]);
+      queue.setThreads(home, [asks("first", 1), asks("linked", 2)]);
+      expect([found.focused(), over.focused()]).toEqual(["linked", null]);
+      // Every list is read, so what that link named no longer waits: the user gets the list.
+      queue.setThreadsLoading(false);
+      expect([found.focused(), over.focused()]).toEqual(["linked", null]);
+
+      queue.registry.set(over.session, { type: "move", step: 1 });
+      expect(over.focused()).toBe("first");
+      queue.setThreads(home, [asks("linked", 2)]);
+      expect(needsYouFocusStatus(queue.registry.get(over.session))).toBe("gone");
+      queue.registry.set(over.session, { type: "next", now: 0 });
+      expect(over.focused()).toBe("linked");
+    }).pipe(Effect.scoped),
+  );
+});
+
 const row = (id: string, minute: number) => ({
   id,
   section: "approvals" as const,
@@ -589,6 +629,7 @@ const apply = (session: NeedsYouSession, ...events: ReadonlyArray<NeedsYouEvent>
 const list = (now: number, ...entries: ReadonlyArray<NeedsYouEntry>): NeedsYouEvent => ({
   type: "listed",
   entries,
+  loading: false,
   now,
 });
 const focus = (id: string | null): NeedsYouEvent => ({ type: "focus", id });
@@ -645,6 +686,11 @@ describe("the queue's focus and answers", () => {
     expect(apply(back, list(1, a, b)).focused).toBeNull();
     const moved = apply(back, { type: "move", step: 1 }, sending("a"), answered("a", 1), list(2));
     expect(apply(moved, list(3, b)).focused).toBe(b);
+
+    // The window grew, so the request now has room beside the list.
+    const grown = apply(phone, { type: "picksFirst", picksFirst: true, now: 1_000 });
+    expect(grown.focused).toBe(a);
+    expect(needsYouTakesAnswer(grown, approvalBody(), 1_499)).toBe(false);
   });
 
   it("keeps a failed answer on its entry until the next try", () => {

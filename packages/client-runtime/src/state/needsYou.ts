@@ -288,6 +288,8 @@ export function createNeedsYouAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
   input: {
     readonly askingThreadsAtom: Atom.Atom<ReadonlyArray<AskingThread>>;
+    /** Whether an environment's threads are still to be read, or read again after a cache. */
+    readonly threadsLoadingAtom: Atom.Atom<boolean>;
     readonly connectionPhaseAtom: (
       environmentId: EnvironmentId,
     ) => Atom.Atom<EnvironmentConnectionPhase | null>;
@@ -391,10 +393,11 @@ export function createNeedsYouAtoms<R, E>(
     return keepUnchanged(previous, entries);
   }).pipe(Atom.withLabel("needs-you:entries"));
 
-  /** Whether workflows are still to be counted or listed, so an empty queue may not stay empty. */
-  const loadingAtom = Atom.make((get) => get(workflowListsAtom).some((list) => list.loading)).pipe(
-    Atom.withLabel("needs-you:loading"),
-  );
+  /** Whether threads or workflows are still to be read, so an empty queue may not stay empty. */
+  const loadingAtom = Atom.make((get) => {
+    const threads = get(input.threadsLoadingAtom);
+    return get(workflowListsAtom).some((list) => list.loading) || threads;
+  }).pipe(Atom.withLabel("needs-you:loading"));
 
   /** Where something waits in workflows and the list of it could not be loaded. */
   const failedWorkflowsAtom = Atom.make((get): ReadonlyArray<EnvironmentId> => {
