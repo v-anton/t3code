@@ -908,6 +908,7 @@ export const make = Effect.gen(function* () {
       command,
       projection,
       attachmentIds: yield* threadProjections.getThreadAttachmentIds(threadId),
+      workedFolders: yield* threadProjections.getWorkedFolders(threadId),
       now,
       idAllocator,
     });

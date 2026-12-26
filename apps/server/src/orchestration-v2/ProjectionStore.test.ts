@@ -5002,6 +5002,10 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         relationshipToParent: "fork" as const,
         sideChat,
       });
+      const restoredTo = (name: string, index: number, minute: number) => ({
+        checkpointId: CheckpointId.make(`checkpoint:scope:live:${name}:${index}`),
+        at: iso(minute),
+      });
 
       const runId = RunId.make("run:live:main");
       const main = yield* work("main", "shared", [{ minute: 1, runId }]);
@@ -5014,16 +5018,33 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       yield* work("settled", "settled", [{ minute: 1 }], { settledOverride: "settled" });
       yield* work("archived", "archived", [{ minute: 1 }], { archivedAt: at(2) });
       yield* work("moved", "before", [{ minute: 1 }], { worktreePath: "/live/after" });
-      yield* work("restored", "restored", [
+      const restored = yield* work("restored", "restored", [
         { minute: 1 },
-        { minute: 2, status: "stale", filesRestoredAt: at(4) },
+        { minute: 2, status: "stale", filesRestored: restoredTo("restored", 0, 4) },
       ]);
       // It ran in the turn that the rewind undid, or was answered after it.
       yield* work("subagent", "restored", [{ minute: 3 }]);
       yield* work("kept", "kept", [{ minute: 1 }, { minute: 2, status: "stale" }]);
+      // A rewind put the second one back, and the next rewind discarded that and kept the files.
+      yield* work("restored, kept", "restored, kept", [
+        { minute: 1 },
+        { minute: 2, status: "stale" },
+        { minute: 3, status: "stale", filesRestored: restoredTo("restored, kept", 1, 4) },
+      ]);
       yield* work("stays", "left behind", [{ minute: 1 }]);
-      yield* work("gone", "left behind", [], { deletedAt: at(3), lastWorkedAt: at(2) });
-      yield* work("idle", "restored", [], { deletedAt: at(5), lastWorkedAt: at(1) });
+      const gone = (name: string, ...workedFolders: ReadonlyArray<readonly [string, number]>) =>
+        work(name, "gone", [], {
+          deletedAt: at(9),
+          workedFolders: workedFolders.map(([cwd, until]) => ({ cwd, until: iso(until) })),
+        });
+      yield* gone("gone", ["/live/left behind", 2], ["/live/restored", 1], ["/live/elsewhere", 8]);
+      yield* gone("gone unused");
+      yield* work("stays with an old one", "deleted before", [{ minute: 1 }]);
+      yield* work("gone before", "deleted before", [], { deletedAt: at(3) });
+      yield* work("done inside", "fork/app", [{ minute: 4 }], { settledOverride: "settled" });
+      yield* work("done inside before", "fork/web", [{ minute: 2 }], {
+        settledOverride: "settled",
+      });
       yield* work("failed", "failed", [{ minute: 1 }, { minute: 2, status: "error" }]);
       yield* sql`INSERT INTO task_folders
         (root, real_root, project_id, project_root, anchor, project_path, project_is_worktree, created_at)
@@ -5064,20 +5085,30 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       assert.deepEqual(
         live.map(({ cwd, ref, capturedAt }) => ({ cwd, ref, capturedAt })),
         [
+          { cwd: "/live/deleted before", ref: null, capturedAt: iso(3) },
           // Its newest capture failed, so nothing shows what the folder holds.
           { cwd: "/live/failed", ref: null, capturedAt: iso(2) },
           { cwd: "/live/fork", ref: CheckpointRef.make("fork@3"), capturedAt: iso(3) },
+          // Nobody works there now, but it holds what the fork's snapshot does not show.
+          { cwd: "/live/fork/app", ref: CheckpointRef.make("done inside@4"), capturedAt: iso(4) },
           // Nothing shows what a rewind that kept the files left in the folder.
           { cwd: "/live/kept", ref: null, capturedAt: iso(2) },
-          { cwd: "/live/left behind", ref: null, capturedAt: iso(1) },
+          { cwd: "/live/left behind", ref: null, capturedAt: iso(2) },
           { cwd: "/live/library", ref: CheckpointRef.make("rooted@1"), capturedAt: iso(1) },
           { cwd: "/live/restored", ref: CheckpointRef.make("restored@1"), capturedAt: iso(4) },
+          { cwd: "/live/restored, kept", ref: null, capturedAt: iso(4) },
           { cwd: "/live/shared", ref: CheckpointRef.make("done@6"), capturedAt: iso(6) },
           { cwd: "/live/task/library", ref: CheckpointRef.make("task@1"), capturedAt: iso(1) },
         ],
       );
       const folder = (cwd: string) => live.find((checkout) => checkout.cwd === cwd);
       assert.deepEqual(folder("/live/shared")?.threadIds, [main, side]);
+      assert.deepEqual(folder("/live/fork/app")?.threadIds, []);
+      assert.deepEqual(yield* store.getWorkedFolders(restored), [
+        { cwd: "/live/restored", until: iso(4) },
+      ]);
+      // Only the snapshot before its first turn.
+      assert.deepEqual(yield* store.getWorkedFolders(main), [{ cwd: "/live/shared", until: null }]);
       assert.deepEqual(folder("/live/task/library"), {
         cwd: "/live/task/library",
         repositoryFolder: "/live/library",

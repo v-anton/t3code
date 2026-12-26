@@ -225,6 +225,13 @@ const toState = (state: RadarState): WorktreeConflictsState => ({
 const countPeers = ({ root }: Worktree, others: ReadonlyArray<Worktree>) =>
   new Set(others.flatMap((other) => (other.root === root ? [] : [other.root]))).size;
 
+/** Whether all who see the second entry see the first one too, which would count its peers twice. */
+const tellsAll = ([a, reason, peerCount]: Gap, [b, otherReason, otherCount]: Gap) =>
+  a.root === b.root &&
+  reason === otherReason &&
+  peerCount >= otherCount &&
+  b.described.folders.every((folder) => a.described.folders.includes(folder));
+
 const statusOf = ({ status, unavailableReason, requiredGitVersion }: RadarState) => ({
   status,
   ...(unavailableReason === undefined ? {} : { unavailableReason }),
@@ -632,18 +639,25 @@ const make = Effect.gen(function* () {
     const missing = [...Map.groupBy(uncompared, ([, reason]) => reason)].map(
       ([reason, peers]) => [reason, peers.map(([worktree]) => worktree)] as const,
     );
+    const found = [
+      ...uncompared.map(([worktree, reason]): Gap => [
+        worktree,
+        reason,
+        countPeers(worktree, group),
+      ]),
+      ...comparable.flatMap((worktree) =>
+        missing.map(([reason, peers]): Gap => [worktree, reason, countPeers(worktree, peers)]),
+      ),
+    ];
     return {
       seen: candidates.map(({ id }) => id),
-      gaps: [
-        ...uncompared.map(([worktree, reason]): Gap => [
-          worktree,
-          reason,
-          countPeers(worktree, group),
-        ]),
-        ...comparable.flatMap((worktree) =>
-          missing.map(([reason, peers]): Gap => [worktree, reason, countPeers(worktree, peers)]),
-        ),
-      ].filter(([, , peerCount]) => peerCount > 0),
+      gaps: found.filter(
+        (gap, index) =>
+          gap[2] > 0 &&
+          !found.some(
+            (other, before) => tellsAll(other, gap) && (before < index || !tellsAll(gap, other)),
+          ),
+      ),
     };
   });
 
@@ -671,24 +685,29 @@ const make = Effect.gen(function* () {
       const located = (yield* Effect.forEach(live.checkouts, locate, { concurrency: 8 })).filter(
         (found) => found !== undefined,
       );
+      const holds = (outer: (typeof located)[number], inner: (typeof located)[number]) =>
+        outer.root === inner.root &&
+        (outer.folder === inner.folder || inner.folder.startsWith(outer.folder + path.sep));
       // Projects can name one folder by different links, or open a folder inside another's. A newer
       // snapshot of the outer one holds the inner one's files too.
       const groups: Array<[(typeof located)[number], ...typeof located]> = [];
       for (const next of located.toSorted((a, b) =>
         (b.live.capturedAt ?? "").localeCompare(a.live.capturedAt ?? ""),
       )) {
-        const covering = groups.find(
-          ([{ root, folder }]) =>
-            root === next.root &&
-            (folder === next.folder || next.folder.startsWith(folder + path.sep)),
-        );
+        const covering = groups.find(([newest]) => holds(newest, next));
         if (covering === undefined) groups.push([next]);
         else covering.push(next);
       }
       const current = new Map(
-        groups.map((group) => {
+        groups.flatMap((group) => {
           const [{ live: newest, root, folder, repository, git }] = group;
-          const places = group.map((found) => found.live);
+          const inUse = ({ live: { threadCount } }: (typeof located)[number]) => threadCount > 0;
+          // It concerns those who work around it too, also when nobody works in the folder now.
+          const around = located.filter(
+            (other) => !group.includes(other) && holds(other, group[0]),
+          );
+          const places = [...group, ...around].filter(inUse).map((place) => place.live);
+          if (places.length === 0) return [];
           const worktree: Worktree = {
             root,
             folder,
@@ -709,7 +728,7 @@ const make = Effect.gen(function* () {
                   ? "not-captured"
                   : { ref: newest.ref, git },
           };
-          return [folder, worktree] as const;
+          return [[folder, worktree] as const];
         }),
       );
 

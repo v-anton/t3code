@@ -19744,6 +19744,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               attachmentIds: yield* projectionStore
                 .getThreadAttachmentIds(deletion.threadId)
                 .pipe(mapDispatchError(command)),
+              workedFolders: yield* projectionStore
+                .getWorkedFolders(deletion.threadId)
+                .pipe(mapDispatchError(command)),
               now,
               idAllocator,
             }),

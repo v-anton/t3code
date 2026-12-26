@@ -189,6 +189,7 @@ it.effect("cancels active work without reviving a run while disposing delegated 
       attachmentIds: projection.messages.flatMap((message) =>
         message.attachments.map((attachment) => attachment.id),
       ),
+      workedFolders: [],
       now: deletedAt,
       idAllocator: yield* IdAllocator.IdAllocatorV2,
     });
@@ -276,6 +277,7 @@ it.effect("queues provider and resource cleanup and preserves an earlier deletio
       attachmentIds: projection.messages.flatMap((message) =>
         message.attachments.map((attachment) => attachment.id),
       ),
+      workedFolders: [],
       now: deletedAt,
       idAllocator: yield* IdAllocator.IdAllocatorV2,
     });
@@ -353,6 +355,7 @@ it.effect("ends the running provider turn and thread of a run it cancels", () =>
       command,
       projection,
       attachmentIds: [],
+      workedFolders: [],
       now: deletedAt,
       idAllocator: yield* IdAllocator.IdAllocatorV2,
     });

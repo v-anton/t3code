@@ -608,6 +608,9 @@ export const layer: Layer.Layer<
             );
           }
           for (const staleCheckpoint of freshContext.staleCheckpoints) {
+            const restored = restoreFiles
+              ? restoreTargets.find((target) => target.scope.id === staleCheckpoint.scopeId)
+              : undefined;
             events.push(
               yield* makeEvent({
                 type: "checkpoint.captured",
@@ -619,10 +622,14 @@ export const layer: Layer.Layer<
                 payload: {
                   ...staleCheckpoint,
                   status: "stale",
-                  ...(restoreFiles &&
-                  restoreTargets.some((target) => target.scope.id === staleCheckpoint.scopeId)
-                    ? { filesRestoredAt: now }
-                    : {}),
+                  ...(restored === undefined
+                    ? {}
+                    : {
+                        filesRestored: {
+                          checkpointId: restored.checkpoint.id,
+                          at: DateTime.formatIso(now),
+                        },
+                      }),
                 },
               }),
             );

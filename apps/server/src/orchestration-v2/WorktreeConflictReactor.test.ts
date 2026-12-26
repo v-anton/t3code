@@ -408,7 +408,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layer))("WorktreeConflictRea
     "two projects in one checkout are compared one by one, unless one holds the other",
     () =>
       Effect.gen(function* () {
-        const { checks, capture, pass, reactor, start } = yield* makeRadar();
+        const { checks, capture, pass, reactor, start, live } = yield* makeRadar();
         const one = yield* capture("shared/one", "one");
         const two = yield* capture("shared/two", "two");
         const peer = yield* capture("peer", null);
@@ -433,11 +433,48 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layer))("WorktreeConflictRea
           ["one", "peer"],
           ["peer", "two"],
         ]);
-        yield* capture("shared", "all");
+        const whole = yield* capture("shared", "all");
         yield* pass;
         assert.deepEqual(yield* nextPair, ["all", "peer"]);
         yield* reactor.drain;
         assert.strictEqual(yield* Queue.size(checks), 0);
+
+        // A thread worked in one of them later. It is done, and what it left is still there.
+        yield* capture("shared/one", "later");
+        live.set("shared/one", { ...live.get("shared/one")!, threadIds: [], threadCount: 0 });
+        yield* pass;
+        const { answer, commits } = yield* Queue.take(checks);
+        assert.deepEqual(commits.toSorted(), ["later", "peer"]);
+        yield* Deferred.succeed(answer, conflicts("one/shared.txt"));
+        yield* reactor.drain;
+        const shown = (yield* reactor.readWorktree(whole)).conflicts;
+        assert.deepEqual(
+          shown.map(({ worktrees }) => worktrees.map(({ threadIds }) => threadIds[0]).toSorted()),
+          [[ThreadId.make("thread:peer"), ThreadId.make("thread:shared")]],
+        );
+
+        // It is deleted, with its snapshot, and so is one that worked in the other folder.
+        for (const name of ["shared/one", "shared/two"]) {
+          yield* capture(name, null);
+          live.set(name, {
+            ...live.get(name)!,
+            threadIds: [],
+            threadCount: 0,
+            capturedAt: "2026-01-01T00:30:00Z",
+          });
+        }
+        yield* pass;
+        yield* reactor.drain;
+        const left = yield* reactor.readWorktree(whole);
+        assert.deepEqual(left.conflicts, []);
+        assert.deepEqual(
+          left.unchecked.map(({ worktree, ...gap }) => [
+            worktree.threadIds[0],
+            gap.reason,
+            gap.peerCount,
+          ]),
+          [[ThreadId.make("thread:shared"), "not-captured", 1]],
+        );
       }),
   );
 

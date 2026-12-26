@@ -8,6 +8,7 @@ import * as Effect from "effect/Effect";
 
 import type { PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
 import type * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import type { WorkedFolder } from "./ProjectionStore.ts";
 
 export interface ThreadDeletionPlan {
   readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
@@ -29,6 +30,7 @@ export const planThreadDeletion = Effect.fn("ThreadDeletion.planThreadDeletion")
     | "providerThreads"
   >;
   readonly attachmentIds: ReadonlyArray<string>;
+  readonly workedFolders: ReadonlyArray<WorkedFolder>;
   readonly now: DateTime.Utc;
   readonly idAllocator: IdAllocator.IdAllocatorV2["Service"];
 }): Effect.fn.Return<ThreadDeletionPlan, IdAllocator.IdAllocatorV2Error> {
@@ -61,6 +63,9 @@ export const planThreadDeletion = Effect.fn("ThreadDeletion.planThreadDeletion")
     }
   });
 
+  const isWorking = projection.runs.some(
+    (run) => run.startedAt !== null && run.completedAt === null,
+  );
   yield* emitEvent({
     type: "thread.deleted",
     threadId: command.threadId,
@@ -69,11 +74,10 @@ export const planThreadDeletion = Effect.fn("ThreadDeletion.planThreadDeletion")
     payload: {
       ...projection.thread,
       deletedAt: projection.thread.deletedAt ?? now,
-      lastWorkedAt: projection.runs.reduce(
-        (latest, run) =>
-          run.startedAt === null ? latest : DateTime.max(latest, run.completedAt ?? now),
-        projection.thread.createdAt,
-      ),
+      workedFolders: input.workedFolders.flatMap((folder) => {
+        const until = isWorking ? DateTime.formatIso(now) : folder.until;
+        return until === null ? [] : [{ cwd: folder.cwd, until }];
+      }),
       titleRegeneration: null,
       updatedAt: now,
     },

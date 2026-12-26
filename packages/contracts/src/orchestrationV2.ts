@@ -821,8 +821,10 @@ export const OrchestrationV2AppThread = Schema.Struct({
       }),
     ),
   ),
-  /** On a deleted one: when its last turn ended. What that wrote stays in a folder it shared. */
-  lastWorkedAt: Schema.optional(Schema.DateTimeUtc),
+  /** On a deleted one: where its turns worked, and until when. The files outlive its history. */
+  workedFolders: Schema.optional(
+    Schema.Array(Schema.Struct({ cwd: Schema.String, until: IsoDateTime })),
+  ),
   deletedAt: Schema.NullOr(Schema.DateTimeUtc),
 });
 export type OrchestrationV2AppThread = typeof OrchestrationV2AppThread.Type;
@@ -2032,8 +2034,8 @@ export const OrchestrationV2Checkpoint = Schema.Struct({
   ref: CheckpointRef,
   conversationOnly: Schema.optional(Schema.Literal(true)),
   status: Schema.Literals(["ready", "missing", "error", "stale"]),
-  /** On a stale one: when the rewind that discarded it put the folder's files back. */
-  filesRestoredAt: Schema.optionalKey(Schema.DateTimeUtc),
+  /** On a stale one: the snapshot that the rewind which discarded it put back into the folder. */
+  filesRestored: Schema.optionalKey(Schema.Struct({ checkpointId: CheckpointId, at: IsoDateTime })),
   files: Schema.Array(OrchestrationV2CheckpointFileSummary),
   filesTotal: Schema.optionalKey(OrchestrationV2CheckpointFileTotals),
   capturedAt: Schema.DateTimeUtc,
@@ -3324,7 +3326,6 @@ export type OrchestrationV2StoredEvent = typeof OrchestrationV2StoredEvent.Type;
 
 export const OrchestrationV2AppThreadJson = OrchestrationV2AppThread.mapFields((fields) => ({
   ...fields,
-  lastWorkedAt: Schema.optional(Schema.DateTimeUtcFromString),
   createdAt: Schema.DateTimeUtcFromString,
   updatedAt: Schema.DateTimeUtcFromString,
   archivedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
@@ -3480,7 +3481,6 @@ export type OrchestrationV2ConversationMessageJson =
 
 export const OrchestrationV2CheckpointJson = OrchestrationV2Checkpoint.mapFields((fields) => ({
   ...fields,
-  filesRestoredAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
   capturedAt: Schema.DateTimeUtcFromString,
 }));
 export type OrchestrationV2CheckpointJson = typeof OrchestrationV2CheckpointJson.Type;
