@@ -75,7 +75,7 @@ import * as CheckpointTargetedRestore from "./checkpointTargetedRestore.ts";
 import { releaseIndexLock } from "./gitIndexLock.ts";
 import * as VcsDriver from "./VcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
-import type { PreparedCheckout } from "./worktreeCheckoutCache.ts";
+import { overlapsAsFolder, type PreparedCheckout } from "./worktreeCheckoutCache.ts";
 
 export interface ExecuteGitInput {
   readonly operation: string;
@@ -4280,10 +4280,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         head === "" || start === ""
           ? ""
           : yield* read(["merge-base", head, `${input.sharedWithRef}^1`], true);
-      // Prints nothing when the checkpoint was already taken on top of it.
-      const onto =
-        shared === "" ? "" : yield* read(["rev-list", "--max-count=1", shared, `^${start}`]);
-      if (onto === "") {
+      if (shared === "" || (yield* read(["merge-base", shared, start], true)) === shared) {
         yield* execute({
           operation,
           cwd: input.cwd,
@@ -4294,16 +4291,20 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       const [edits, commits] = yield* Effect.all(
         [
           readTreeChanges(operation, input.cwd, start, commit),
-          readTreeChanges(operation, input.cwd, start, onto),
+          readTreeChanges(operation, input.cwd, start, shared),
         ],
         { concurrency: 2 },
       );
+      // An index holds no file and folder of one name: adding either drops the other.
+      const replaced = overlapsAsFolder(commits.keys());
       yield* writeComposedCheckpoint({
         operation,
         cwd: input.cwd,
-        tree: onto,
-        entries: [...edits].flatMap(([name, entry]) => (commits.has(name) ? [] : [entry])),
-        parent: onto,
+        tree: shared,
+        entries: [...edits].flatMap(([name, entry]) =>
+          commits.has(name) || replaced(name) ? [] : [entry],
+        ),
+        parent: shared,
         // listAuthoredPaths tells newer commits from older ones by it.
         date: capturedAt,
         ref: input.rebasedRef,

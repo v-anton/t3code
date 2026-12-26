@@ -15,6 +15,7 @@ import {
   type TurnDiffFileSummary,
 } from "../checkpointing/Diffs.ts";
 import type { VcsConflictCheck } from "../vcs/VcsDriver.ts";
+import { overlapsAsFolder } from "../vcs/worktreeCheckoutCache.ts";
 import {
   forkPointCheckpointRef,
   mergeBackCheckpointRefs,
@@ -134,21 +135,6 @@ export function describeMergeBackChanges(changes: Changes, maxNameBytes: number)
         describeMerge(changes.merge, maxNameBytes),
       ].join("\n");
   }
-}
-
-/**
- * Names of files that others are in, as a folder, and the names of those others. Asked for one, Git
- * answers with the patch of both.
- */
-function pathsInsideEachOther(names: ReadonlyArray<string>): ReadonlySet<string> {
-  const all = new Set(names);
-  return new Set(
-    names.flatMap((name) => {
-      const folders = [...name.matchAll(/\//gu)].map(({ index }) => name.slice(0, index));
-      const files = folders.filter((folder) => all.has(folder));
-      return files.length === 0 ? [] : [name, ...files];
-    }),
-  );
 }
 
 function patchProblem(patch: string): string | null {
@@ -370,11 +356,13 @@ const make = Effect.gen(function* () {
         yield* checkpointStore.diffCheckpoints({ ...comparison, format: "numstat" }),
       );
       const paths = new Set(files.map((file) => file.path));
-      const swapped = pathsInsideEachOther(
-        files.flatMap(({ path: name, previousPath }) => [name, previousPath ?? name]),
-      );
-      const isSwapped = (file: TurnDiffFileSummary) =>
-        swapped.has(file.path) || swapped.has(file.previousPath ?? file.path);
+      const namesOf = ({ path: name, previousPath }: TurnDiffFileSummary) => [
+        name,
+        ...(previousPath === undefined ? [] : [previousPath]),
+      ];
+      const overlaps = overlapsAsFolder(files.flatMap(namesOf));
+      // Asked for a file, Git also answers with what is in a folder of that name.
+      const isSwapped = (file: TurnDiffFileSummary) => namesOf(file).some(overlaps);
       const lines = (file: TurnDiffFileSummary) => file.additions + file.deletions;
       const candidates = files
         // Every changed line takes at least two bytes, so a file longer than that cannot fit.
