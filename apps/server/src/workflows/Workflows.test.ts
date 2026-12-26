@@ -3,6 +3,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { applyWorkflowRunsUpdate, type WorkflowRunsUpdate } from "@t3tools/contracts/workflow";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -13,6 +14,7 @@ import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -2465,6 +2467,76 @@ it.effect("a watcher is sent the runs again when one changes", () =>
           [runId],
         );
       }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a waiting watcher is sent every run that waits on a person, and nothing else", () =>
+  Effect.gen(function* () {
+    const { boot, database } = yield* harness();
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const ended = yield* workflows.start(
+          "parent",
+          { mode: "finish" },
+          { idempotencyKey: "ended" },
+        );
+        yield* workflows.waitFor(ended.runId, status("completed"));
+        const asking = yield* workflows.start("sorter", { tags: [] }, { idempotencyKey: "asks" });
+        yield* workflows.waitFor(asking.runId, status("waiting"));
+        // More paused runs than the list of all runs keeps.
+        const paused = 600;
+        yield* Effect.flatMap(
+          SqlClient.SqlClient,
+          (sql) => sql`
+            WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${paused})
+            INSERT INTO workflow_runs (run_id, workflow, version, engine_tag, idempotency_key,
+              title, status, pauses, started_at, updated_at, held, tags_json)
+            SELECT 'paused-' || i, workflow, version, engine_tag, 'paused-' || i, title, 'paused',
+              0, started_at, updated_at, 0, tags_json
+            FROM n, workflow_runs WHERE run_id = ${asking.runId}
+          `,
+        ).pipe(Effect.provide(database));
+
+        const frames = yield* Queue.unbounded<WorkflowRunsUpdate>();
+        yield* workflows.watchWaiting.pipe(
+          Stream.runForEach((update) => Queue.offer(frames, update)),
+          Effect.forkScoped,
+        );
+        const first = applyWorkflowRunsUpdate(undefined, yield* Queue.take(frames));
+        assert.lengthOf(first.runs, paused + 1);
+        assert.notInclude(
+          first.runs.map((run) => run.runId),
+          ended.runId,
+        );
+        assert.deepStrictEqual(
+          first.questions.map((question) => question.runId),
+          [asking.runId],
+        );
+        assert.notProperty(first, "unlisted");
+        const counted = Option.getOrThrow(yield* Stream.runHead(workflows.counts));
+        assert.equal(
+          first.runs.filter((run) => run.status === "paused").length + first.questions.length,
+          counted.needsYou,
+        );
+
+        // A run that asks nobody anything sends no frame, so the next one is the answer's.
+        const other = yield* workflows.start(
+          "parent",
+          { mode: "finish" },
+          { idempotencyKey: "other" },
+        );
+        yield* workflows.waitFor(other.runId, status("completed"));
+        yield* workflows.answer(asking.runId, "sort", { choice: "Yes" });
+        const next = yield* Queue.take(frames);
+        assert.deepInclude(next, {
+          _tag: "changed",
+          runs: [],
+          removed: [asking.runId],
+          closed: [{ runId: asking.runId, name: "sort" }],
+        });
+      }).pipe(Effect.scoped),
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );

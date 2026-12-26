@@ -55,6 +55,10 @@ export type ThreadGuestShare = typeof ThreadGuestShare.Type;
 export const pendingGuestMessageCount = (share: ThreadGuestShare | null | undefined): number =>
   share?.messages.filter((message) => message.status === "pending").length ?? 0;
 
+/** When the oldest message still waiting came in. Messages are kept in the order they arrived. */
+export const guestMessagesSince = (share: ThreadGuestShare | null | undefined) =>
+  share?.messages.find((message) => message.status === "pending")?.submittedAt;
+
 export const GuestShareCreateInput = Schema.Struct({ threadId: ThreadId });
 export type GuestShareCreateInput = typeof GuestShareCreateInput.Type;
 

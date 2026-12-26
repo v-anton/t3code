@@ -701,6 +701,13 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
         Stream.unwrap(Effect.map(current, pick)).pipe(Stream.map((value) => [value, at] as const)),
       ),
     );
+  // Every reload starts a watcher over on a whole list, which is where the definition rides.
+  const watching = (
+    pick: (service: Workflows.Workflows["Service"]) => Workflows.Workflows["Service"]["watch"],
+  ) =>
+    followed(pick).pipe(
+      Stream.map(([update, at]) => ("_tag" in update ? update : { ...update, definition: at })),
+    );
   const service = Workflows.Workflows.of({
     start: Effect.fn("Workflows.start")(function* (...input) {
       return yield* (yield* current).start(...input);
@@ -760,10 +767,8 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     storeDelete: Effect.fn("Workflows.storeDelete")(function* (...input) {
       return yield* (yield* current).storeDelete(...input);
     }),
-    // Every reload starts a watcher over on a whole list, which is where the definition rides.
-    watch: followed((live) => live.watch).pipe(
-      Stream.map(([update, at]) => ("_tag" in update ? update : { ...update, definition: at })),
-    ),
+    watch: watching((live) => live.watch),
+    watchWaiting: watching((live) => live.watchWaiting),
     counts: followed((live) => live.counts).pipe(Stream.map(([counts]) => counts)),
     sweep: Effect.flatMap(current, (live) => live.sweep),
   });
@@ -1033,6 +1038,7 @@ export const gate = Effect.fn("WorkflowRuntime.gate")(function* <E, R>(
       return yield* (yield* current).storeDelete(...input);
     }),
     watch: followed((service) => service.watch),
+    watchWaiting: followed((service) => service.watchWaiting),
     counts: followed((service) => service.counts),
     sweep: Effect.flatMap(current, (service) => service.sweep),
   });

@@ -147,6 +147,7 @@ import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
+import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as EventSink from "./orchestration-v2/EventSink.ts";
 import { projectIdentitiesDigest } from "./orchestration-v2/ShellStream.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
@@ -4881,11 +4882,18 @@ it.effect(
         checkpointsLight.checkpointScopes.map((entry) => entry.id),
         [scope.id],
       );
+      // `messages` is not a field of the pending read, so it cannot load a transcript.
+      yield* client[ORCHESTRATION_V2_WS_METHODS.getThreadProjection]({
+        threadId,
+        fields: ["runtimeRequests", "turnItems", "messages"],
+        pendingRequestsOnly: true,
+      });
       assert.equal(snapshotWindowCalls, 0);
       assert.deepEqual(recordCalls, [
         { fields: ["providerSessions"], filter: undefined },
         { fields: ["subagents"], filter: { subagentIds: [subagentB.id] } },
         { fields: ["checkpoints", "checkpointScopes"], filter: undefined },
+        ProjectionStore.PENDING_REQUEST_RECORDS,
       ]);
 
       const deletedError = yield* client[ORCHESTRATION_V2_WS_METHODS.getThreadProjection]({

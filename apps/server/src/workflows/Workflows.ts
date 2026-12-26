@@ -203,6 +203,8 @@ export class Workflows extends Context.Service<
     readonly storeDelete: (key: string) => Effect.Effect<void, WorkflowInputError>;
     /** Recent runs and open questions now, then what changed of them after every change. */
     readonly watch: Stream.Stream<WorkflowRunsUpdate>;
+    /** `watch` for only what waits on a person, all of it: what `counts` counts as `needsYou`. */
+    readonly watchWaiting: Stream.Stream<WorkflowRunsUpdate>;
     /** How much is going on, now and again whenever a count changes. */
     readonly counts: Stream.Stream<WorkflowCounts>;
     /**
@@ -221,6 +223,10 @@ const refuse = Effect.fn("Workflows.disabled")(function* () {
 });
 
 /** The service with nothing registered and no engine behind it. */
+const nothingToWatch = Stream.concat(
+  Stream.make({ workflows: [], runs: [], questions: [] }),
+  Stream.never,
+);
 export const disabled = Workflows.of({
   start: refuse,
   signal: refuse,
@@ -251,7 +257,8 @@ export const disabled = Workflows.of({
   }),
   storeSet: refuse,
   storeDelete: refuse,
-  watch: Stream.concat(Stream.make({ workflows: [], runs: [], questions: [] }), Stream.never),
+  watch: nothingToWatch,
+  watchWaiting: nothingToWatch,
   counts: Stream.concat(Stream.make({ needsYou: 0, active: 0, total: 0 }), Stream.never),
   sweep: Effect.void,
 });

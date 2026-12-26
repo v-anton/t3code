@@ -304,6 +304,11 @@ function merged<A>(
 export const WorkflowRunsSubscribeInput = Schema.Struct({
   /** Send what changed after the first list instead of the whole list every time. */
   changes: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Send only what waits on a person: paused runs, runs with an open question, and those
+   * questions, however many there are. Older servers ignore it and send the whole list.
+   */
+  waiting: Schema.optionalKey(Schema.Boolean),
 });
 
 export const WorkflowRunGetInput = Schema.Struct({ runId: Schema.String });

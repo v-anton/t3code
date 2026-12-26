@@ -1136,106 +1136,113 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           ];
     },
   );
-  const watch: Workflows["Service"]["watch"] = Stream.unwrap(
-    Effect.gen(function* () {
-      // Subscribed before the first look, so a change in between is not missed.
-      const changes = yield* PubSub.subscribe(store.changes);
-      const dirtyRuns = new Set<string>();
-      let progressByRun = new Map<string, WorkflowRunProgress | undefined>();
-      const snapshot = Effect.gen(function* () {
-        // The runs this watcher was last sent.
-        const sent = [...progressByRun.keys()];
-        for (const runId of dirtyRuns) progressByRun.delete(runId);
-        dirtyRuns.clear();
-        const newest = yield* store.runs(undefined, "preview");
-        const listed = new Set(newest.map((row) => row.run_id));
-        // A run sent stays while it waits on a person, though newer ones push it past the limit:
-        // leaving the list would tell its open questions as closed. Past the limit again, the
-        // watcher starts over on a whole list, which a client takes in place of what it holds.
-        const kept = yield* store.waitingAmong(sent.filter((runId) => !listed.has(runId)));
-        const whole = kept.length > WorkflowStore.WAITING_LISTED;
-        const rows = whole ? newest : [...newest, ...kept];
-        const missing = rows
-          .filter((row) => !progressByRun.has(row.run_id))
-          .map((row) => row.run_id);
-        const fetched = missing.length > 0 ? yield* store.progress(missing) : undefined;
-        const next = new Map<string, WorkflowRunProgress | undefined>();
-        const runs = rows.map((row) => {
-          const run = toRun(row);
-          const progress = progressByRun.get(row.run_id) ?? fetched?.get(row.run_id);
-          next.set(row.run_id, progress);
-          return progress === undefined ? run : { ...run, progress };
-        });
-        progressByRun = next;
-        const open = yield* questionsOf(yield* store.requestsOf(rows.map((row) => row.run_id)));
-        const waiting = yield* store.waitingOnPerson;
-        const asked = new Set(open.map((question) => question.runId));
-        const listedWaiting = rows.filter(
-          (row) => row.status === "paused" || asked.has(row.run_id),
-        ).length;
-        // Counted apart from the list, so a run that changed in between can make this slightly off.
-        const unlisted = {
-          runs: Math.max(0, waiting.runs - listedWaiting),
-          questions: Math.max(0, waiting.questions - open.length),
-        };
-        return {
-          whole,
-          list: {
-            workflows: summaries,
-            runs,
-            questions: open,
-            ...(unlisted.runs === 0 && unlisted.questions === 0 ? {} : { unlisted }),
-          },
-        };
+  const watchRuns = Effect.fnUntraced(function* (of: "all" | "waiting") {
+    // Subscribed before the first look, so a change in between is not missed.
+    const changes = yield* PubSub.subscribe(store.changes);
+    const dirtyRuns = new Set<string>();
+    let progressByRun = new Map<string, WorkflowRunProgress | undefined>();
+    const snapshot = Effect.gen(function* () {
+      // The runs this watcher was last sent.
+      const sent = [...progressByRun.keys()];
+      for (const runId of dirtyRuns) progressByRun.delete(runId);
+      dirtyRuns.clear();
+      const newest = yield* of === "waiting" ? store.waitingRuns : store.runs(undefined, "preview");
+      const listed = new Set(newest.map((row) => row.run_id));
+      // A run sent stays while it waits on a person, though newer ones push it past the limit:
+      // leaving the list would tell its open questions as closed. Past the limit again, the
+      // watcher starts over on a whole list, which a client takes in place of what it holds.
+      const kept =
+        of === "waiting"
+          ? []
+          : yield* store.waitingAmong(sent.filter((runId) => !listed.has(runId)));
+      const whole = kept.length > WorkflowStore.WAITING_LISTED;
+      const rows = whole ? newest : [...newest, ...kept];
+      const missing = rows.filter((row) => !progressByRun.has(row.run_id)).map((row) => row.run_id);
+      const fetched = missing.length > 0 ? yield* store.progress(missing) : undefined;
+      const next = new Map<string, WorkflowRunProgress | undefined>();
+      const runs = rows.map((row) => {
+        const run = toRun(row);
+        const progress = progressByRun.get(row.run_id) ?? fetched?.get(row.run_id);
+        next.set(row.run_id, progress);
+        return progress === undefined ? run : { ...run, progress };
       });
-      return Stream.concat(
-        Stream.fromEffect(snapshot),
-        // A run writes several rows per step; one list answers a burst of them.
-        Stream.fromSubscription(changes).pipe(
-          // Debounce keeps one notification, so record every run before it drops the rest.
-          Stream.tap((runId) => Effect.sync(() => dirtyRuns.add(runId))),
-          Stream.debounce(WATCH_SETTLE),
-          Stream.mapEffect(() => snapshot),
-        ),
-      ).pipe(
-        // Each list is told as what differs from the one before, which this watcher already has.
-        // A list with no difference is still sent: a client reads an open run's steps again on it.
-        Stream.mapAccum(
-          () => undefined as Sent | undefined,
-          (sent, { whole, list: next }) => {
-            const now: Sent = {
-              runs: new Map(next.runs.map((run) => [run.runId, JSON.stringify(run)])),
-              questions: new Map(
-                next.questions.map((question) => [
-                  workflowQuestionKey(question),
-                  { runId: question.runId, name: question.name, text: JSON.stringify(question) },
-                ]),
-              ),
-            };
-            const update: WorkflowRunsUpdate =
-              sent === undefined || whole
-                ? next
-                : {
-                    _tag: "changed",
-                    runs: next.runs.filter(
-                      (run) => sent.runs.get(run.runId) !== now.runs.get(run.runId),
-                    ),
-                    removed: [...sent.runs.keys()].filter((runId) => !now.runs.has(runId)),
-                    questions: next.questions.filter((question) => {
-                      const key = workflowQuestionKey(question);
-                      return sent.questions.get(key)?.text !== now.questions.get(key)?.text;
-                    }),
-                    closed: [...sent.questions]
-                      .filter(([key]) => !now.questions.has(key))
-                      .map(([, { runId, name }]) => ({ runId, name })),
-                    ...(next.unlisted === undefined ? {} : { unlisted: next.unlisted }),
-                  };
-            return [now, [update]] as const;
-          },
-        ),
-      );
-    }),
-  );
+      progressByRun = next;
+      const open = yield* questionsOf(yield* store.requestsOf(rows.map((row) => row.run_id)));
+      if (of === "waiting") {
+        return { whole, list: { workflows: summaries, runs, questions: open } };
+      }
+      const waiting = yield* store.waitingOnPerson;
+      const asked = new Set(open.map((question) => question.runId));
+      const listedWaiting = rows.filter(
+        (row) => row.status === "paused" || asked.has(row.run_id),
+      ).length;
+      // Counted apart from the list, so a run that changed in between can make this slightly off.
+      const unlisted = {
+        runs: Math.max(0, waiting.runs - listedWaiting),
+        questions: Math.max(0, waiting.questions - open.length),
+      };
+      return {
+        whole,
+        list: {
+          workflows: summaries,
+          runs,
+          questions: open,
+          ...(unlisted.runs === 0 && unlisted.questions === 0 ? {} : { unlisted }),
+        },
+      };
+    });
+    return Stream.concat(
+      Stream.fromEffect(snapshot),
+      // A run writes several rows per step; one list answers a burst of them.
+      Stream.fromSubscription(changes).pipe(
+        // Debounce keeps one notification, so record every run before it drops the rest.
+        Stream.tap((runId) => Effect.sync(() => dirtyRuns.add(runId))),
+        Stream.debounce(WATCH_SETTLE),
+        Stream.mapEffect(() => snapshot),
+      ),
+    ).pipe(
+      // Each list is told as what differs from the one before, which this watcher already has.
+      // A list of all runs with no difference is still sent: a client reads an open run's steps
+      // again on it.
+      Stream.mapAccum(
+        () => undefined as Sent | undefined,
+        (sent, { whole, list: next }) => {
+          const now: Sent = {
+            runs: new Map(next.runs.map((run) => [run.runId, JSON.stringify(run)])),
+            questions: new Map(
+              next.questions.map((question) => [
+                workflowQuestionKey(question),
+                { runId: question.runId, name: question.name, text: JSON.stringify(question) },
+              ]),
+            ),
+          };
+          const update: WorkflowRunsUpdate =
+            sent === undefined || whole
+              ? next
+              : {
+                  _tag: "changed",
+                  runs: next.runs.filter(
+                    (run) => sent.runs.get(run.runId) !== now.runs.get(run.runId),
+                  ),
+                  removed: [...sent.runs.keys()].filter((runId) => !now.runs.has(runId)),
+                  questions: next.questions.filter((question) => {
+                    const key = workflowQuestionKey(question);
+                    return sent.questions.get(key)?.text !== now.questions.get(key)?.text;
+                  }),
+                  closed: [...sent.questions]
+                    .filter(([key]) => !now.questions.has(key))
+                    .map(([, { runId, name }]) => ({ runId, name })),
+                  ...(next.unlisted === undefined ? {} : { unlisted: next.unlisted }),
+                };
+          const unchanged =
+            "_tag" in update &&
+            update.runs.length + update.removed.length === 0 &&
+            update.questions.length + update.closed.length === 0;
+          return [now, of === "waiting" && unchanged ? [] : [update]] as const;
+        },
+      ),
+    );
+  });
 
   const counts: Workflows["Service"]["counts"] = Stream.unwrap(
     Effect.gen(function* () {
@@ -1737,7 +1744,8 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     storeDelete: Effect.fn("Workflows.storeDelete")(function* (key) {
       yield* keyValues.delete(key);
     }),
-    watch,
+    watch: Stream.unwrap(watchRuns("all")),
+    watchWaiting: Stream.unwrap(watchRuns("waiting")),
     sweep: Effect.all([sweep, recoverCancels], { concurrency: 2, discard: true }),
   });
 });

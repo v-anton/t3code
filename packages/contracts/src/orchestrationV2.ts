@@ -2857,8 +2857,12 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   lastErrorCode: Schema.optional(Schema.NullOr(Schema.String)),
   usageLimitResetAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   pendingRuntimeRequest: Schema.NullOr(OrchestrationV2PendingRuntimeRequestSummary),
+  /** Everything else the thread asks the user, beside `pendingRuntimeRequest`. Absent when there is nothing more, or from older servers. */
+  morePendingRequests: Schema.optional(Schema.Array(OrchestrationV2PendingRuntimeRequestSummary)),
   /** Guest messages waiting for the owner to send or dismiss. Absent from older servers. */
   pendingGuestMessageCount: Schema.optional(NonNegativeInt),
+  /** When the oldest waiting guest message came in. Absent when none waits, or from older servers. */
+  guestMessagesSince: Schema.optional(IsoDateTime),
   latestVisibleMessage: Schema.NullOr(OrchestrationV2LatestVisibleMessageSummary),
   latestUserMessageAt: Schema.NullOr(Schema.DateTimeUtc),
   /** Excludes wakes and agent messages that advance latestUserMessageAt through the user role. */
@@ -2954,7 +2958,9 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   pendingRuntimeRequest: Schema.optionalKey(
     OrchestrationV2ThreadShell.fields.pendingRuntimeRequest,
   ),
+  morePendingRequests: OrchestrationV2ThreadShell.fields.morePendingRequests,
   pendingGuestMessageCount: OrchestrationV2ThreadShell.fields.pendingGuestMessageCount,
+  guestMessagesSince: OrchestrationV2ThreadShell.fields.guestMessagesSince,
   latestVisibleMessage: Schema.optionalKey(OrchestrationV2ThreadShell.fields.latestVisibleMessage),
   latestUserMessageAt: Schema.optionalKey(OrchestrationV2ThreadShell.fields.latestUserMessageAt),
   latestUserAuthoredMessageAt: OrchestrationV2ThreadShell.fields.latestUserAuthoredMessageAt,
@@ -3433,6 +3439,9 @@ export const OrchestrationV2ThreadShellJson = OrchestrationV2ThreadShell.mapFiel
   latestRunCompletedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   activityRunStartedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   pendingRuntimeRequest: Schema.NullOr(OrchestrationV2PendingRuntimeRequestSummaryJson),
+  morePendingRequests: Schema.optional(
+    Schema.Array(OrchestrationV2PendingRuntimeRequestSummaryJson),
+  ),
   latestVisibleMessage: Schema.NullOr(OrchestrationV2LatestVisibleMessageSummaryJson),
   latestUserMessageAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   latestUserAuthoredMessageAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
@@ -4705,6 +4714,12 @@ export const OrchestrationV2GetThreadProjectionInput = Schema.Struct({
   subagentId: Schema.optionalKey(NodeId),
   /** Omit checkpoint file arrays when callers only resolve checkpoint IDs and ordinals. */
   omitCheckpointFiles: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Only the thread's open requests and the items that ask them. Send `fields` of
+   * `runtimeRequests` and `turnItems` beside it: an older server then answers with the bounded
+   * snapshot's, which keep those items.
+   */
+  pendingRequestsOnly: Schema.optionalKey(Schema.Boolean),
 });
 export type OrchestrationV2GetThreadProjectionInput =
   typeof OrchestrationV2GetThreadProjectionInput.Type;

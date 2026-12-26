@@ -448,6 +448,8 @@ export class WorkflowStore extends Context.Service<
     readonly waitingAmong: (
       runIds: ReadonlyArray<string>,
     ) => Effect.Effect<ReadonlyArray<RunSummaryRow>>;
+    /** Every run that waits on a person, however many there are, newest first. */
+    readonly waitingRuns: Effect.Effect<ReadonlyArray<RunSummaryRow>>;
     /** How many runs wait on a person, paused or with a question open, and how many questions. */
     readonly waitingOnPerson: Effect.Effect<{ readonly runs: number; readonly questions: number }>;
     /** Open waits the engine ends by looking at something. */
@@ -1728,6 +1730,15 @@ export const make = Effect.gen(function* () {
         ORDER BY started_at DESC, rowid DESC
       `.pipe(Effect.orDie, Effect.flatMap(cacheResultPreviews));
     }),
+    waitingRuns: sql<RunSummaryRow>`
+      SELECT ${previewColumns} FROM workflow_runs
+      WHERE status = 'paused' OR run_id IN (${openQuestionRuns})
+      ORDER BY started_at DESC, rowid DESC
+    `.pipe(
+      Effect.orDie,
+      Effect.flatMap(cacheResultPreviews),
+      Effect.withSpan("WorkflowStore.waitingRuns"),
+    ),
     waitingOnPerson: sql<{ runs: number; questions: number }>`
       SELECT
         (SELECT COUNT(*) FROM workflow_runs

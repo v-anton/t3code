@@ -3973,6 +3973,51 @@ it.effect("SQL snapshot windows keep cards for requests still pending", () =>
       TurnItemId.make("item:pending-request-window:question:pending"),
       TurnItemId.make("item:pending-request-window:approval:pending"),
     ];
+    const pending = yield* store.getThreadRecords(
+      threadId,
+      ProjectionStore.PENDING_REQUEST_RECORDS.fields,
+      ProjectionStore.PENDING_REQUEST_RECORDS.filter,
+    );
+    assert.deepEqual(
+      pending.turnItems.map((item) => item.id),
+      pendingCardIds,
+    );
+    assert.sameMembers(
+      pending.runtimeRequests.map((request) => String(request.id)),
+      [
+        "request:pending-request-window:question:pending",
+        "request:pending-request-window:approval:pending",
+      ],
+    );
+    // A token refresh is presented as before, and never listed beside what asks the user.
+    yield* store.apply({
+      id: EventId.make("event:pending-request-window:auth"),
+      type: "runtime-request.updated",
+      threadId,
+      nodeId: NodeId.make("node:pending-request-window:auth"),
+      driver,
+      occurredAt: now,
+      payload: {
+        ...request("auth", NodeId.make("node:pending-request-window:auth"), "command"),
+        kind: "auth_refresh",
+        createdAt: DateTime.add(now, { seconds: 1 }),
+        status: "pending",
+        resolvedAt: null,
+      },
+    });
+    for (const shell of [
+      yield* store.getThreadShell(threadId),
+      ProjectionStore.threadShellFromProjection(yield* store.getThreadProjection(threadId)),
+    ]) {
+      assert.equal(shell?.pendingRuntimeRequest?.kind, "auth_refresh");
+      assert.deepEqual(
+        shell?.morePendingRequests?.map(({ id, kind, blocking }) => [String(id), kind, blocking]),
+        [
+          ["request:pending-request-window:approval:pending", "command", true],
+          ["request:pending-request-window:question:pending", "user_input", true],
+        ],
+      );
+    }
     const { statements, tracer } = traceSqlStatements();
     const snapshot = yield* store
       .getThreadSnapshotWindow(threadId, {
@@ -9748,6 +9793,10 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         ProjectionStore.threadShellFromProjection(secretOnlyProjection),
       ]) {
         assert.equal(shell?.pendingRuntimeRequest?.id, "secret:b");
+        assert.deepEqual(
+          shell?.morePendingRequests?.map(({ id, userOnly }) => [String(id), userOnly]),
+          [["secret:a", true]],
+        );
         assert.isTrue(shell?.pendingRuntimeRequest?.blocking);
         assert.isTrue(shell?.pendingRuntimeRequest?.userOnly);
       }
@@ -9810,6 +9859,10 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             ),
           ]) {
             assert.equal(shell?.pendingRuntimeRequest?.id, fresh ? requestId : "secret:b");
+            assert.deepEqual(
+              shell?.morePendingRequests?.map(({ id }) => String(id)),
+              fresh ? ["secret:b", "secret:a"] : [requestId, "secret:a"],
+            );
           }
         }
       }
@@ -9837,6 +9890,10 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           [thread?.pendingRuntimeRequest?.id, memoryShell.pendingRuntimeRequest?.id],
           terminal ? [requestId, requestId] : ["secret:b", "secret:b"],
         );
+        for (const shell of [thread, memoryShell]) {
+          if (terminal) assert.notProperty(shell, "morePendingRequests");
+          else assert.lengthOf(shell?.morePendingRequests ?? [], 2);
+        }
         assert.deepEqual(
           [thread?.pendingRuntimeRequest?.blocking, memoryShell.pendingRuntimeRequest?.blocking],
           terminal ? [false, false] : [true, true],

@@ -222,6 +222,7 @@ import {
 import { shellReplayFromChanges } from "./orchestration-v2/ShellChangeLog.ts";
 import {
   ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
+  PENDING_REQUEST_RECORDS,
   ProjectionStoreThreadNotFoundError,
 } from "./orchestration-v2/ProjectionStore.ts";
 import {
@@ -3097,11 +3098,13 @@ export const layerOrchestrationReadWsRpc = OrchestrationReadWsRpcGroup.toLayer(
       [ORCHESTRATION_V2_WS_METHODS.getThreadProjection]: (input) => {
         const pruneOffWindowMessages = input.acceptPrunedOffWindowMessages === true;
         const omitCheckpointFiles = input.omitCheckpointFiles === true;
+        const pending = input.pendingRequestsOnly === true ? PENDING_REQUEST_RECORDS : undefined;
+        const fields = pending?.fields ?? input.fields;
         const sliceProjection = (
           records: Pick<OrchestrationV2ThreadProjection, "thread"> &
             Partial<OrchestrationV2ThreadProjection>,
         ): OrchestrationV2ThreadProjection => {
-          const requested = new Set(input.fields);
+          const requested = new Set(fields);
           const rawSubagents = requested.has("subagents") ? (records.subagents ?? []) : [];
           return {
             thread: records.thread,
@@ -3141,9 +3144,10 @@ export const layerOrchestrationReadWsRpc = OrchestrationReadWsRpcGroup.toLayer(
         };
         // Keep transcript-bearing slices behind the bounded snapshot window so callers cannot
         // materialize unbounded messages or turn items.
-        const fields = input.fields;
         const canReadRecordSlice =
-          fields !== undefined && !fields.includes("turnItems") && !fields.includes("messages");
+          fields !== undefined &&
+          (pending !== undefined ||
+            (!fields.includes("turnItems") && !fields.includes("messages")));
         return Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
           Effect.andThen(
             (canReadRecordSlice
@@ -3151,9 +3155,10 @@ export const layerOrchestrationReadWsRpc = OrchestrationReadWsRpcGroup.toLayer(
                   .getThreadRecords(
                     input.threadId,
                     fields,
-                    input.subagentId !== undefined
-                      ? { subagentIds: [input.subagentId] }
-                      : undefined,
+                    pending?.filter ??
+                      (input.subagentId !== undefined
+                        ? { subagentIds: [input.subagentId] }
+                        : undefined),
                   )
                   .pipe(
                     Effect.flatMap((records) => {
@@ -3188,7 +3193,7 @@ export const layerOrchestrationReadWsRpc = OrchestrationReadWsRpcGroup.toLayer(
                         snapshotSequence: snapshot.snapshotSequence,
                         pruneOffWindowMessages,
                       }).projection;
-                      return input.fields !== undefined ? sliceProjection(bounded) : bounded;
+                      return fields !== undefined ? sliceProjection(bounded) : bounded;
                     }),
                   )
             ).pipe(
@@ -4005,8 +4010,10 @@ const layerWsRpc = (
             ),
           [ORCHESTRATION_V2_WS_METHODS.subscribePromptSuggestion]: (input) =>
             providerSessionManager.subscribePromptSuggestion(input.threadId),
-          [WS_METHODS.workflowsSubscribe]: (input) =>
-            input.changes === true ? workflows.watch : Workflows.wholeLists(workflows.watch),
+          [WS_METHODS.workflowsSubscribe]: (input) => {
+            const updates = input.waiting === true ? workflows.watchWaiting : workflows.watch;
+            return input.changes === true ? updates : Workflows.wholeLists(updates);
+          },
           [WS_METHODS.workflowsCounts]: (_input) => workflows.counts,
           [WS_METHODS.workflowsGet]: (input) =>
             workflows.get(input.runId).pipe(Effect.mapError(toWorkflowRequestError)),
