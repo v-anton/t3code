@@ -18,6 +18,7 @@ import {
   threadLinkContextReferences,
   toComposerContextId,
 } from "./composerContextReferences.ts";
+import { T3_MCP_TOOL_NAMES } from "./t3McpToolPresentation.ts";
 
 const ctx = (value: string) => value as ComposerContextId;
 
@@ -354,6 +355,52 @@ describe("provider projection", () => {
     expect(projected).toContain("pass this environmentId to t3_thread_handoff");
     expect(projected).toContain("link it if needed with t3_environment_link");
     expect(projected).not.toMatch(/https?:/);
+  });
+
+  it("names no T3 tool in an attached thread, reply or machine for an agent without T3 tools", () => {
+    const projected = projectComposerContextForProvider({
+      text: "Compare [Thread](t3-context://v1/thread/thread_abc), [Reply](t3-context://v1/response/response_m1) and [vps](t3-context://v1/environment/env_vps)",
+      records: [
+        {
+          version: 1,
+          kind: "thread",
+          contextId: ctx("thread_abc"),
+          label: "Thread",
+          environmentId: "env-1" as never,
+          threadId: "abc" as never,
+          title: "Fix login flow",
+        },
+        {
+          version: 1,
+          kind: "response",
+          contextId: ctx("response_m1"),
+          label: "Reply",
+          citation: {
+            version: 1,
+            environmentId: "env-1" as never,
+            threadId: "main" as never,
+            messageId: "m1" as never,
+            text: "Reviewer finished.",
+            start: 0,
+            end: 18,
+            prefix: "",
+            suffix: "",
+          },
+          itemId: "item-1" as never,
+        },
+        {
+          version: 1,
+          kind: "environment",
+          contextId: ctx("env_vps"),
+          label: "vps",
+          environmentId: "environment-vps" as never,
+        },
+      ],
+      t3ToolsOff: true,
+    });
+    expect([...T3_MCP_TOOL_NAMES].filter((name) => projected.includes(name))).toEqual([]);
+    expect(projected).toContain("Ask the user for what you need from it.");
+    expect(projected).toContain("starts: Reviewer finished.");
   });
 
   it("keeps fenced context link examples literal while projecting prose references", () => {
