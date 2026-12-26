@@ -1333,8 +1333,9 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
 
   const underImplementer = {
     ceiling: [{ source: "thread", profile: { preset: "implementer" } }],
-    ceilingOf: () => [],
-  } as const;
+    ceilingOf: ({ capabilityProfiles = [] }) =>
+      capabilityProfiles.map((profile) => ({ source: "thread", profile })),
+  } satisfies McpInvocationScope["profiled"];
   it.effect.each([
     ["runs above the parent's modes", {}, undefined, "runtime_mode_escalation_denied"],
     [
@@ -1388,6 +1389,13 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
         assert.equal(error.code, code);
         const foretold = yield* service.assertCancellable(scope, taskId).pipe(Effect.flip);
         assert.equal(foretold.code, code);
+        if (profiled !== undefined) {
+          // The parent itself would stop: its child is what refuses, before anything is stopped.
+          const stop = yield* service
+            .interruptThread(scope, { threadId: parentThreadId, stop: true })
+            .pipe(Effect.flip);
+          assert.equal(stop.code, code);
+        }
         assert.deepEqual(yield* Ref.get(dispatched), []);
       }).pipe(
         Effect.provide(
@@ -1397,8 +1405,17 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
                 ...real,
                 getThreadRecords: (threadId) =>
                   Effect.succeed(threadId === parentThreadId ? parentProjection : childProjection),
-                getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId, childModes)),
-                listAppOwnedChildThreadIds: () => Effect.succeed([]),
+                getThreadShell: (threadId) =>
+                  Effect.succeed(
+                    liveThreadShell(threadId, {
+                      ...childModes,
+                      ...(threadId === parentThreadId
+                        ? { capabilityProfiles: [{ preset: "implementer" }] }
+                        : {}),
+                    }),
+                  ),
+                listAppOwnedChildThreadIds: (threadId) =>
+                  Effect.succeed(threadId === parentThreadId ? [childThreadId] : []),
                 dispatch: (command) =>
                   Ref.update(dispatched, (commands) => [...commands, command]).pipe(
                     Effect.andThen(
