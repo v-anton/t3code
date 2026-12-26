@@ -1252,7 +1252,23 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           providerThread: OrchestrationV2ProviderThread,
           sessionScoped = false,
         ) {
-          const listed = withBackgroundShells(providerThread);
+          const { deliveredInstructions: recorded, ...nativeMetadata } =
+            providerThread.nativeMetadata ?? {};
+          const known = yield* Ref.get(told);
+          // Recorded without instructions when it had none, so a later process still sends them.
+          const deliveredInstructions =
+            known === null || known.agent !== providerThread.nativeThreadRef?.nativeId
+              ? recorded
+              : known.orchestration
+                ? undefined
+                : { nativeThreadId: known.agent };
+          const listed = {
+            ...withBackgroundShells(providerThread),
+            nativeMetadata: {
+              ...nativeMetadata,
+              ...(deliveredInstructions === undefined ? {} : { deliveredInstructions }),
+            },
+          };
           yield* Ref.set(publishedProviderThread, listed);
           yield* emitProviderEvent({
             type: "provider_thread.updated",
@@ -3227,12 +3243,15 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               },
             );
             const known = yield* Ref.get(told);
-            // A conversation this process has not sent to was told on its first run.
+            // A conversation this process has not sent to was told on its first run, unless recorded.
             const delivered =
               known?.agent === agent.nativeThreadId
                 ? known
                 : {
-                    orchestration: turnInput.nativeThreadHasTurns ?? turnInput.runOrdinal > 1,
+                    orchestration:
+                      turnInput.providerThread.nativeMetadata?.deliveredInstructions
+                        ?.nativeThreadId !== agent.nativeThreadId &&
+                      (turnInput.nativeThreadHasTurns ?? turnInput.runOrdinal > 1),
                     device: false,
                     browser: false,
                     backgroundWait: false,

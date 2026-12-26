@@ -869,6 +869,40 @@ describe("CursorAdapter", () => {
     }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
   );
 
+  it.effect("tells a conversation that ran without T3 tools about them once it has them", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("cursor-t3-off-thread");
+      const told: Array<boolean> = [];
+      const { harness, thread } = yield* openCursorHarness({
+        threadId,
+        onSend: ({ input, agentId, runId }) =>
+          Effect.sync(() => {
+            const text = typeof input.message === "string" ? input.message : input.message.text;
+            if (text.includes("Open the app."))
+              told.push(text.includes("## T3 Code orchestration"));
+            return {
+              agentId,
+              runId,
+              wait: Effect.succeed(cursorRunResult("finished", { id: runId })),
+              cancel: Effect.void,
+            };
+          }),
+      });
+      const other = yield* harness.ensureThread({ threadId: ThreadId.make("cursor-t3-off-other") });
+      // The adapter remembers only the conversation it sent to last, so this is like a restart.
+      const turnAfterRestart = other
+        .turn("Hi")
+        .pipe(Effect.andThen(thread.turn("Open the app.", { nativeThreadHasTurns: true })));
+
+      yield* thread.turn("Open the app.", { nativeThreadHasTurns: false });
+      yield* turnAfterRestart;
+      yield* seedMcpSession(threadId);
+      yield* turnAfterRestart;
+      yield* turnAfterRestart;
+      assert.deepEqual(told, [false, false, true, false]);
+    }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
+  );
+
   it.effect("carries a dropped prompt forward, and resumes a checkpointed one natively", () =>
     Effect.gen(function* () {
       const sentMessages: Array<string> = [];
