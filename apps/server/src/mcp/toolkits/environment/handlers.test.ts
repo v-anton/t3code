@@ -15,6 +15,7 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
@@ -333,6 +334,25 @@ it.effect("t3_mcp_server_update sets how a command server starts, in its own sco
       transport: { command: "own-2" },
       eager: false,
     });
+  }).pipe(Effect.provide(layerEnvironment())),
+);
+
+it.effect("agents can stop phones waiting for the owner, and read an older server without it", () =>
+  Effect.gen(function* () {
+    const toolkit = yield* EnvironmentToolkit;
+    const settings = yield* Settings.ServerSettingsService;
+    const { successSchema } = toolkit.tools.t3_environment_preferences_update;
+    const before = EnvironmentHandlers.preferences(yield* settings.getSettings);
+    expect(before.holdPhoneAlertsWhileActive).toBe(true);
+
+    const result = yield* toolkit
+      .handle("t3_environment_preferences_update", { holdPhoneAlertsWhileActive: false })
+      .pipe(Stream.unwrap, Stream.runCollect);
+    expect(result.at(-1)?.result).toEqual({ ...before, holdPhoneAlertsWhileActive: false });
+    expect((yield* settings.getSettings).holdPhoneAlertsWhileActive).toBe(false);
+
+    const { holdPhoneAlertsWhileActive: _, ...older } = before;
+    expect(yield* Schema.decodeEffect(successSchema)(older)).toEqual(older);
   }).pipe(Effect.provide(layerEnvironment())),
 );
 
