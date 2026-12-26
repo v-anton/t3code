@@ -487,6 +487,9 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
         ),
         Story.turnStarts(child, /one more note/),
         Story.emit(Provider.assistantMessage(child, "NOTED")),
+        ...(second === undefined
+          ? []
+          : [Story.when(Thread.submitOutput(child, { note: "NOTED" }))]),
         Story.emit(Provider.turnCompleted(child)),
         Story.turnStarts(parent, /NOTED/),
         Story.emit(Provider.turnCompleted(parent)),
@@ -499,6 +502,9 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
           assert.deepEqual(rerun.outputSchema, first);
         }),
         Story.emit(Provider.assistantMessage(child, "FINAL")),
+        ...(first === undefined
+          ? []
+          : [Story.when(Thread.submitOutput(child, { built: "FINAL" }))]),
         Story.emit(Provider.turnCompleted(child)),
         Story.turnStarts(parent, /FINAL/),
         Story.emit(Provider.turnCompleted(parent)),

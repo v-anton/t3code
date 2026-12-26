@@ -164,8 +164,16 @@ function compactSettledSubagentBodies<T extends CompactableSubagent>(value: T): 
   };
 }
 
+/** A task's typed result is for the parent agent. People read the report instead. */
 function compactSubagentRecordForWire(subagent: OrchestrationV2Subagent): OrchestrationV2Subagent {
-  return compactSettledSubagentBodies(subagent);
+  const compacted = compactSettledSubagentBodies(subagent);
+  if (compacted.output === undefined && compacted.remoteChild?.outputSchema === undefined) {
+    return compacted;
+  }
+  const { output: _output, remoteChild, ...record } = compacted;
+  if (remoteChild === undefined) return record;
+  const { outputSchema: _outputSchema, ...child } = remoteChild;
+  return { ...record, remoteChild: child };
 }
 
 function omitCheckpointRecordFiles(

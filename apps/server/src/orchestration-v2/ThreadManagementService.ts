@@ -98,7 +98,7 @@ import { contextBoundaryOrdinal } from "./contextBoundary.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
-import { checkOutput, outputRequestProblem } from "./runOutput.ts";
+import { askedRun, checkOutput, outputRequestProblem } from "./runOutput.ts";
 import { routineSpan } from "@t3tools/shared/observability";
 
 /** The run without lost work of runs the wait is not for, which is only recorded on it. */
@@ -265,6 +265,8 @@ export interface ThreadManagementWaitResult {
   readonly timedOut: boolean;
   /** With `untilDelegatedWorkSettled`, once settled: the run with the thread's final answer. */
   readonly resultRun?: OrchestrationV2Run;
+  /** With `resultRun`: a stop reached the thread after the waited run's turn ended. */
+  readonly stopped?: boolean;
 }
 
 export interface ThreadManagementInterruptInput {
@@ -1274,14 +1276,7 @@ const make = Effect.gen(function* () {
     // A turn that ended without its result still owes it: the agent may have ended it to wait
     // for something, and answer from the turn that woke it. Only the newest started run asked for
     // one can owe it, and only while the agent's conversation still reaches it.
-    const asked = records.runs
-      .filter(
-        (candidate) =>
-          candidate.outputSchema !== undefined &&
-          candidate.status !== "queued" &&
-          !cancelledBeforeStart(candidate),
-      )
-      .toSorted((left, right) => right.ordinal - left.ordinal)[0];
+    const asked = askedRun(records.runs);
     const owing = asked?.status === "completed" && asked.output === undefined ? asked : undefined;
     const forgotten =
       owing !== undefined &&
@@ -1623,6 +1618,22 @@ const make = Effect.gen(function* () {
         }
         return last;
       });
+      // Stop marks the thread's newest run that ran, which need not be part of this run's work.
+      const settledOn = Effect.fnUntraced(function* (last: OrchestrationV2Run) {
+        const { turnItems } = yield* getProjectThreadRecords(input, ["turnItems"], {
+          turnItemTypes: ["run_interrupt_request"],
+          turnItemRunIds: all.runs
+            .filter((other) =>
+              other.id === run.id ? run.status === "completed" : other.ordinal > run.ordinal,
+            )
+            .map((other) => other.id),
+        });
+        return {
+          resultRun: yield* reportingRun(last),
+          runs: records.runs,
+          stopped: turnItems.some((item) => item.status !== "cancelled"),
+        };
+      });
       const progress = delegatedTaskProgress(records);
       // A thread rolled back past all its work, with nothing left running, has no answer to wait for.
       if (
@@ -1648,10 +1659,7 @@ const make = Effect.gen(function* () {
         const pending = yield* orchestrator
           .delegatedTaskResultPending(input.threadId, undefined, watchContinuation)
           .pipe(Effect.mapError(loadError));
-        return {
-          resultRun: pending ? undefined : yield* reportingRun(resultRun),
-          runs: records.runs,
-        };
+        return pending ? { resultRun: undefined, runs: records.runs } : yield* settledOn(resultRun);
       }
       const pending = yield* Effect.findFirst(
         all.runs.filter(
@@ -1662,10 +1670,9 @@ const make = Effect.gen(function* () {
         orchestrator.restartContinuationPending,
       );
       if (Option.isSome(pending)) watchContinuation(pending.value);
-      return {
-        resultRun: Option.isSome(pending) ? undefined : yield* reportingRun(resultRun),
-        runs: records.runs,
-      };
+      return Option.isSome(pending)
+        ? { resultRun: undefined, runs: records.runs }
+        : yield* settledOn(resultRun);
     });
     const blockingQuestions = Effect.fnUntraced(function* (
       runs: ReadonlyArray<OrchestrationV2Run>,
@@ -1718,6 +1725,7 @@ const make = Effect.gen(function* () {
         ...current,
         settled: delegated.resultRun !== undefined,
         resultRun: delegated.resultRun,
+        stopped: "stopped" in delegated && delegated.stopped,
       };
     });
     const settledResult = (current: Effect.Success<ReturnType<typeof evaluate>>) => ({
@@ -1728,6 +1736,7 @@ const make = Effect.gen(function* () {
         ? { pendingQuestionRequestIds: current.pendingQuestionRequestIds }
         : {}),
       ...(current.resultRun === undefined ? {} : { resultRun: current.resultRun }),
+      ...("stopped" in current && current.stopped ? { stopped: true } : {}),
     });
     const initial = yield* evaluate(runs);
     if (initial.settled) return settledResult(initial);

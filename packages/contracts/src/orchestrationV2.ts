@@ -994,6 +994,8 @@ export const OrchestrationV2Run = Schema.Struct({
   restartContinuationOfRunId: Schema.optional(RunId),
   manualContinuationOfRunId: Schema.optional(RunId),
   usageLimitContinuationOfRunId: Schema.optional(RunId),
+  /** Asks again for the `output` this run completed without. */
+  outputCorrectionOfRunId: Schema.optional(RunId),
   delegatedTaskId: Schema.optional(NodeId),
   workStartedAt: Schema.optional(Schema.DateTimeUtc),
   restartCancelledBackgroundWork: Schema.optional(
@@ -1175,6 +1177,8 @@ export const OrchestrationV2RemoteTaskChild = Schema.Struct({
   title: Schema.optional(Schema.String),
   /** The run there that carries the task; absent on tasks recorded before it was kept. */
   runId: Schema.optional(RunId),
+  /** The JSON Schema its `output` was asked for with, sent again when that run ends without one. */
+  outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
   /**
    * Nothing is left to stop there: a stop reached it, was refused for good, or the thread
    * or link is gone. A run ending there by itself sets it too, unless the task here was
@@ -1189,6 +1193,13 @@ export const OrchestrationV2RemoteTaskChild = Schema.Struct({
   stopCount: Schema.optional(NonNegativeInt),
 });
 export type OrchestrationV2RemoteTaskChild = typeof OrchestrationV2RemoteTaskChild.Type;
+
+/** How a task asked for `output` ended: the value its schema accepted, or why there is none. */
+export const OrchestrationV2TaskOutput = Schema.Union([
+  Schema.Struct({ value: Schema.Json }),
+  Schema.Struct({ problem: Schema.String }),
+]);
+export type OrchestrationV2TaskOutput = typeof OrchestrationV2TaskOutput.Type;
 
 export const OrchestrationV2Subagent = Schema.Struct({
   id: NodeId,
@@ -1233,6 +1244,8 @@ export const OrchestrationV2Subagent = Schema.Struct({
   progress: Schema.optional(Schema.String),
   workflow: Schema.optional(OrchestrationV2SubagentWorkflow),
   result: Schema.NullOr(Schema.String),
+  /** Set with `result` on an app-owned task asked for one. Clients show `result` and never get this. */
+  output: Schema.optional(OrchestrationV2TaskOutput),
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
   completedAt: Schema.NullOr(Schema.DateTimeUtc),
   updatedAt: Schema.DateTimeUtc,
@@ -3999,6 +4012,7 @@ export const OrchestrationV2Command = Schema.Union([
     restartContinuationOfRunId: Schema.optional(RunId),
     usageLimitContinuationOfRunId: Schema.optional(RunId),
     manualContinuationOfRunId: Schema.optional(RunId),
+    outputCorrectionOfRunId: Schema.optional(RunId),
     steerFollowUpOfRunId: Schema.optional(RunId),
     steerFollowUpAfterRunOrdinal: Schema.optional(NonNegativeInt),
     usageLimitRecoveryRequestId: Schema.optional(CommandId),
@@ -4177,6 +4191,7 @@ export const OrchestrationV2Command = Schema.Union([
     runtimeMode: RuntimeMode,
     interactionMode: ProviderInteractionMode,
     workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
+    outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
     // Defaults to settled_only; fire-and-forget wakes require always.
     completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
     createdAt: Schema.optional(Schema.DateTimeUtc),
@@ -4388,6 +4403,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     taskId: NodeId,
     status: Schema.Literals(["completed", "failed", "cancelled", "interrupted"]),
     result: Schema.String,
+    output: Schema.optional(OrchestrationV2TaskOutput),
     executedModel: Schema.optional(Schema.String),
     remoteResultRunId: Schema.optional(RunId),
     /**

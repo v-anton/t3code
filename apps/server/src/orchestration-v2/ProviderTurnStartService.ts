@@ -1976,6 +1976,33 @@ export const layer: Layer.Layer<
         manualResume,
         session,
       }).pipe(Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore));
+      if (
+        run.outputSchema !== undefined &&
+        !session.providerSession.capabilities.tools.supportsMcpTools
+      ) {
+        // Read from the session, since only an open one knows which tools it was given.
+        yield* writeBeforeStart({
+          run,
+          rootNode,
+          attempt,
+          turnItems: projection.turnItems,
+          signal: "output-unsupported",
+          status: "failed",
+          now: yield* DateTime.now,
+          providerInstanceId: run.providerInstanceId,
+          itemProviderThreadId: providerThread.id,
+          item: {
+            type: "error",
+            title: "This agent cannot return a result as data",
+            failure: makeProviderFailure({
+              class: "validation_error",
+              message:
+                "This agent has no T3 Code tools here, so it cannot submit the result it was asked for. Ask again without an output schema, or use another agent.",
+            }),
+          },
+        });
+        return;
+      }
       // Part of the user text, so every way a turn starts carries it, after the user's own words.
       const userText =
         run.outputSchema === undefined || goalCommand || isProviderCommand(providerMessage)

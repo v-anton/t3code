@@ -20,6 +20,7 @@ import {
   type OrchestrationV2ForceStopThreadResult,
   type OrchestrationV2Run,
   type OrchestrationV2Subagent,
+  type OrchestrationV2TaskOutput,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
@@ -151,6 +152,7 @@ import {
 } from "../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
+import { askedRun, missingOutput, outputRequestProblem } from "../orchestration-v2/runOutput.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -784,6 +786,23 @@ function isTerminalTaskStatus(
     status === "interrupted"
   );
 }
+
+/** A task's `output`, or why a task that was asked for one and ended without it has none. */
+const taskOutput = (
+  task: Pick<OrchestrationV2Subagent, "output">,
+  endedAsked: TerminalTaskStatus | undefined,
+) => task.output ?? (endedAsked === undefined ? undefined : missingOutput(endedAsked, 0));
+
+/** The report, or the value that stands in for it: repeating both would double what is read. */
+const reportedResult = (
+  summary: string | null,
+  output: OrchestrationV2TaskOutput | undefined,
+): Pick<OrchestratorMcpDelegateTaskResult, "summary" | "output" | "outputProblem"> =>
+  output === undefined
+    ? { summary }
+    : "value" in output
+      ? { summary: null, output: output.value }
+      : { summary, outputProblem: output.problem };
 
 function endsTaskWait(result: OrchestratorMcpDelegateTaskResult): boolean {
   return (
@@ -2437,12 +2456,17 @@ const make = Effect.gen(function* () {
           : delegatedTaskAwaitsWork(followupRuns, childControls)
             ? "waiting_for_children"
             : "result_available";
-    const heldForRestart =
+    const asked = askedRun(
+      followupRuns ?? childControls.runs.filter((run) => run.delegatedTaskId === undefined),
+    );
+    // A child asked for a result can be asked again for it, so its turn's end settles nothing yet.
+    const heldForResult =
       task.result === null &&
       taskWorkState === "result_available" &&
-      (yield* threadManagement
-        .delegatedTaskResultPending(task.childThreadId, childRun?.delegatedTaskId)
-        .pipe(Effect.mapError(threadManagementFailure)));
+      (asked !== undefined ||
+        (yield* threadManagement
+          .delegatedTaskResultPending(task.childThreadId, childRun?.delegatedTaskId)
+          .pipe(Effect.mapError(threadManagementFailure))));
     const recoveredQuestion =
       taskResultRun !== undefined &&
       (yield* threadManagement
@@ -2451,10 +2475,10 @@ const make = Effect.gen(function* () {
     const terminalRun = latestTerminalResultRun(
       childControls,
       childRun,
-      heldForRestart ? taskResultRun : undefined,
+      heldForResult ? taskResultRun : undefined,
     );
     const workState =
-      task.result !== null ? "result_available" : heldForRestart ? "working" : taskWorkState;
+      task.result !== null ? "result_available" : heldForResult ? "working" : taskWorkState;
     const runStatus = taskStatusForRun(taskResultRun ?? childRun);
     const status =
       task.result !== null
@@ -2477,6 +2501,8 @@ const make = Effect.gen(function* () {
       task.result === null && isTerminalTaskStatus(status) ? taskResultRun : undefined;
     const latestSummaryRun =
       canExposeTaskRunResult(terminalRun) &&
+      // A turn asked again for its result has nothing of its own to report.
+      terminalRun.outputCorrectionOfRunId === undefined &&
       terminalRun.id !== childRun?.id &&
       terminalRun.id !== summaryRun?.id
         ? terminalRun
@@ -2560,7 +2586,10 @@ const make = Effect.gen(function* () {
       model: modelSelection.model,
       executedModel: runExecutedModel(childControls, executionRun),
       options: modelSelection.options ?? [],
-      summary: derivedResult,
+      ...reportedResult(
+        derivedResult,
+        taskOutput(task, asked !== undefined && isTerminalTaskStatus(status) ? status : undefined),
+      ),
       resultContextTransferId,
       latestTerminalRunId: terminalRun?.id ?? null,
       latestTerminalStatus:
@@ -2762,7 +2791,15 @@ const make = Effect.gen(function* () {
       model: task.model,
       executedModel: task.executedModel ?? null,
       options: task.modelSelection?.options ?? [],
-      summary: task.result,
+      ...reportedResult(
+        task.result,
+        taskOutput(
+          task,
+          task.remoteChild?.outputSchema !== undefined && isTerminalTaskStatus(status)
+            ? status
+            : undefined,
+        ),
+      ),
       resultContextTransferId: null,
       latestTerminalRunId: null,
       latestTerminalStatus: terminal
@@ -3538,6 +3575,11 @@ const make = Effect.gen(function* () {
     }),
     delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, input) {
       const title = firstLineTitle(input.title);
+      const schemaProblem =
+        input.outputSchema === undefined
+          ? null
+          : outputRequestProblem(input.outputSchema, { text: input.task });
+      if (schemaProblem !== null) return yield* failure("invalid_request", schemaProblem);
       const environmentId =
         input.target === undefined
           ? undefined
@@ -3708,6 +3750,7 @@ const make = Effect.gen(function* () {
               runtimeMode,
               interactionMode,
               ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
+              ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
               // Async delegations wake the parent on every child terminal; wait
               // delegations deliver through the blocking tool call until `awaitTask`
               // gives up the wait (timeout, cancelled call) and upgrades the wake.
@@ -4712,6 +4755,7 @@ const make = Effect.gen(function* () {
           : {
               resultRun: { runId: result.resultRun.id, status: runOutcome(result.resultRun) },
             }),
+        ...(result.stopped === true ? { stopped: true } : {}),
         ...(result.run?.output === undefined ? {} : { output: result.run.output.value }),
       } satisfies OrchestratorMcpThreadWaitResult;
     }),

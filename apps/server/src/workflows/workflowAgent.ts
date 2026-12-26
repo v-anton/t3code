@@ -9,6 +9,7 @@ import * as Schema from "effect/Schema";
 import * as Activity from "effect/workflow/Activity";
 import * as DurableDeferred from "effect/workflow/DurableDeferred";
 
+import { OUTPUT_CORRECTION, OUTPUT_CORRECTIONS } from "../orchestration-v2/runOutput.ts";
 import { checkOptions } from "./options.ts";
 import { stepReferences } from "./runReferences.ts";
 import {
@@ -38,8 +39,6 @@ export interface AgentThread {
   /** The linked environment it is in. Absent for this one. */
   readonly environment?: string | undefined;
 }
-
-const CORRECTIONS = 2;
 
 export interface AgentOptions<A, I> extends AgentLaunch {
   readonly brief: string;
@@ -414,7 +413,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         misfit === undefined
           ? "the agent did not return a result: its turn ended with none accepted"
           : `the agent's result did not fit: ${misfit}`;
-      if (correction >= CORRECTIONS) break;
+      if (correction >= OUTPUT_CORRECTIONS) break;
       // Back to the same thread: it has the context and only owes the result.
       const corrected = yield* journaled(
         run,
@@ -430,7 +429,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
           start(
             `${round}/correct/${correction}`,
             misfit === undefined
-              ? "Your turn ended without an accepted result. Do not redo the work: call `t3_submit_output` now with the result of what you did."
+              ? OUTPUT_CORRECTION
               : `The result you submitted does not fit: ${misfit}\nDo not redo the work: call \`t3_submit_output\` again with a corrected result.`,
             threadOf(turn),
           ),
