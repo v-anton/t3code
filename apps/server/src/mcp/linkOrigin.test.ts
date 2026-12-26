@@ -947,32 +947,29 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
       const before = yield* projections.getThreadProjection(threadId);
 
       const listed = yield* call(trusted, "t3_pending_request", { action: "list", threadId });
-      assert.deepEqual(listed.structuredContent, {
-        requestIds: [],
-        userOnly: [
-          { requestId: approvalId, type: "approval", kind: "command" },
-          { requestId: cardId, type: "card", kind: "secret" },
-        ],
-      });
-      for (const [requestId, says] of [
-        [
-          approvalId,
-          {
-            type: "approval",
-            kind: "command",
-            prompt: "npm publish",
-            reason: "Writes outside the workspace",
-          },
-        ],
-        [cardId, { type: "card", kind: "secret", label: "npm token", reason: "To publish" }],
+      const userOnly = [
+        { requestId: approvalId, type: "approval", kind: "command", runId: run.id },
+        {
+          requestId: cardId,
+          type: "card",
+          kind: "secret",
+          label: "npm token",
+          runId: run.id,
+        },
+      ];
+      assert.deepEqual(listed.structuredContent, { requestIds: [], userOnly });
+      for (const [request, asks] of [
+        [userOnly[0], { prompt: "npm publish", reason: "Writes outside the workspace" }],
+        [userOnly[1], { reason: "To publish" }],
       ] as const) {
+        const requestId = request?.requestId;
         const read = yield* call(trusted, "t3_pending_request", {
           action: "read",
           threadId,
           requestId,
         });
         // The card's URL is the user's: its query can carry a credential.
-        assert.deepEqual(read.structuredContent, { requestId, ...says });
+        assert.deepEqual(read.structuredContent, { request, ...asks });
         for (const answers of [undefined, { value: "accept" }]) {
           const refused = yield* call(trusted, "t3_pending_request", {
             action: "respond",

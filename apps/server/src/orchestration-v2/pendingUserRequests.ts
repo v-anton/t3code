@@ -5,12 +5,14 @@ import {
   RuntimeRequestId,
   type ThreadId,
 } from "@t3tools/contracts/baseSchemas";
+import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import {
   idleCompactionOf,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
+import type { OrchestratorMcpUserOnlyRequest } from "@t3tools/contracts/orchestratorMcp";
 import { ProviderRequestKind } from "@t3tools/contracts/providerPolicy";
 import { reportLabel } from "@t3tools/provider-core/server/notification";
 import * as DateTime from "effect/DateTime";
@@ -265,8 +267,22 @@ export function changedUserRequestId(
   return undefined;
 }
 
+/** The request as agents and linked environments see it. */
+export const namedUserOnlyRequest = (
+  request: PendingUserOnlyRequest,
+): OrchestratorMcpUserOnlyRequest => {
+  const { id: requestId, runId } = request;
+  return request.type === "approval"
+    ? { requestId, type: "approval", kind: request.kind, runId }
+    : { requestId, type: "card", kind: request.kind, label: request.label, runId };
+};
+
+/** Names a set of requests, so a wait on another environment ends only when that set changes. */
+export const userOnlyCursor = (requests: ReadonlyArray<OrchestratorMcpUserOnlyRequest>) =>
+  canonicalJsonDigest(requests.map(({ requestId }) => requestId).toSorted());
+
 /** What a parent agent and its user are told about a request the agent cannot answer. */
-export function describeUserOnlyRequest(request: PendingUserOnlyRequest) {
+export function describeUserOnlyRequest(request: OrchestratorMcpUserOnlyRequest) {
   if (request.type === "approval") {
     return {
       need: "needs your approval",
@@ -287,4 +303,26 @@ export function describeUserOnlyRequest(request: PendingUserOnlyRequest) {
         situation: `asked the user to link an environment${named}`,
         limit: "You cannot link it.",
       };
+}
+
+/** The notice to a parent agent. `target` names the request the way t3_pending_request takes it. */
+export function requestNotice(
+  taskId: NodeId,
+  request: Pick<PendingQuestion, "type" | "live"> | OrchestratorMcpUserOnlyRequest,
+  target: string,
+) {
+  if (request.type === "question") {
+    const situation = request.live
+      ? "is blocked on a question and cannot continue until it is answered"
+      : "asked a question and is still working";
+    return {
+      need: "has a question",
+      text: `Delegated task ${taskId} ${situation}. Read it with t3_pending_request action read, ${target}. Answer it with action respond when the answer follows from the task or the user's instructions; otherwise ask the user, then answer it. If it is no longer pending, it was answered or dismissed.`,
+    };
+  }
+  const { need, situation, limit } = describeUserOnlyRequest(request);
+  return {
+    need,
+    text: `Delegated task ${taskId} ${situation}. Only the user can answer it, in that task's thread. ${limit} Tell the user what waits there, or cancel the task and delegate it again if it should not wait. See what it asks for with t3_pending_request action read, ${target}. If it is no longer pending, it was answered or dismissed.`,
+  };
 }

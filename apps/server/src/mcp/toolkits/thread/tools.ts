@@ -20,13 +20,12 @@ import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   OrchestratorMcpModelSelection,
-  OrchestratorMcpUserCardKind,
+  OrchestratorMcpUserOnlyRequest,
   clampedPositiveInt,
 } from "@t3tools/contracts/orchestratorMcp";
 import {
   RuntimeMode,
   ProviderInteractionMode,
-  ProviderRequestKind,
   ProviderUserInputAnswers,
 } from "@t3tools/contracts/providerPolicy";
 import { ScheduledTask } from "@t3tools/contracts/scheduledTask";
@@ -161,12 +160,6 @@ const question = Schema.Struct({
   initialAnswer: Schema.optional(Schema.String),
   required: Schema.optional(Schema.Boolean),
 });
-/** An approval, or a card that asks for a secret or a link. The agent may name it, not answer it. */
-const userOnlyRequest = Schema.Struct({
-  requestId: RuntimeRequestId,
-  type: Schema.Literals(["approval", "card"]),
-  kind: Schema.Union([ProviderRequestKind, OrchestratorMcpUserCardKind]),
-});
 const PendingRequestTool = Tool.make("t3_pending_request", {
   ...commandTool,
   description:
@@ -182,12 +175,11 @@ const PendingRequestTool = Tool.make("t3_pending_request", {
     Schema.Struct({
       requestIds: Schema.Array(RuntimeRequestId),
       // Omitted by a linked environment too old to list them.
-      userOnly: Schema.optional(Schema.Array(userOnlyRequest)),
+      userOnly: Schema.optional(Schema.Array(OrchestratorMcpUserOnlyRequest)),
     }),
     Schema.Struct({ requestId: RuntimeRequestId, questions: Schema.Array(question) }),
     Schema.Struct({
-      ...userOnlyRequest.fields,
-      label: Schema.optional(Schema.String),
+      request: OrchestratorMcpUserOnlyRequest,
       prompt: Schema.optional(Schema.String),
       reason: Schema.optional(Schema.String),
     }),

@@ -7,6 +7,7 @@ import { AuthMcpClientAccess } from "./auth.ts";
 import {
   ContextTransferId,
   EnvironmentId,
+  ForwardCompatibleArray,
   GitRefName,
   IsoDateTime,
   MessageId,
@@ -294,8 +295,26 @@ const OrchestratorMcpExecutedModel = Schema.NullOr(Schema.String).annotate({
     "Model the provider reported running, or null when unavailable. Can differ from the requested `model`.",
 });
 
-/** A card in the child's thread that asks its user for a secret, or to link an environment. */
-export const OrchestratorMcpUserCardKind = Schema.Literals(["secret", "link"]);
+/**
+ * What a thread waits on that only its user can answer: an approval, or a card that asks for a
+ * secret or to link an environment. It names the request and never carries a value or a URL.
+ */
+export const OrchestratorMcpUserOnlyRequest = Schema.Union([
+  Schema.Struct({
+    requestId: RuntimeRequestId,
+    type: Schema.Literal("approval"),
+    kind: ProviderRequestKind,
+    runId: Schema.NullOr(RunId),
+  }),
+  Schema.Struct({
+    requestId: RuntimeRequestId,
+    type: Schema.Literal("card"),
+    kind: Schema.Literals(["secret", "link"]),
+    label: Schema.NullOr(Schema.String),
+    runId: Schema.NullOr(RunId),
+  }),
+]);
+export type OrchestratorMcpUserOnlyRequest = typeof OrchestratorMcpUserOnlyRequest.Type;
 
 export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   taskId: NodeId,
@@ -338,7 +357,7 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
     Schema.NullOr(
       Schema.Struct({
         requestId: RuntimeRequestId,
-        kind: OrchestratorMcpUserCardKind,
+        kind: Schema.Literals(["secret", "link"]),
         label: Schema.NullOr(Schema.String),
         runId: Schema.NullOr(RunId),
       }),
@@ -789,6 +808,16 @@ export type OrchestratorMcpThreadWaitInput = typeof OrchestratorMcpThreadWaitInp
 
 export const OrchestratorMcpThreadWaitResult = Schema.Struct({
   pendingQuestionRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
+  /**
+   * Kept apart from the questions, whose cursor an older linked environment also computes. The
+   * caller sends `cursor` back, so a request kind it cannot read never ends every wait at once.
+   */
+  pendingUserOnly: Schema.optional(
+    Schema.Struct({
+      cursor: Schema.String,
+      requests: ForwardCompatibleArray(OrchestratorMcpUserOnlyRequest),
+    }),
+  ),
   threadId: ThreadId,
   runId: Schema.NullOr(RunId),
   status: OrchestratorMcpThreadStatus,

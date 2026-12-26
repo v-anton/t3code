@@ -171,7 +171,7 @@ import * as Stream from "effect/Stream";
 
 import * as ProjectStore from "./ProjectStore.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
-import { remoteQuestionMessagePrefix } from "../peer/remoteQuestion.ts";
+import { parseRemoteNotice } from "../peer/remoteRequestNotice.ts";
 import {
   isCheckpointRestoreIsolated,
   SHARED_WORKSPACE_RESTORE_MESSAGE,
@@ -2989,7 +2989,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (task === undefined) return false;
     const childThreadId = task.childThreadId;
     // The linked task's follower withdraws its wake when the request closes there.
-    if (childThreadId === null) return isSettledTask(task) || task.remoteChild === undefined;
+    if (childThreadId === null) {
+      return (
+        task.remoteChild === undefined ||
+        (isSettledTask(task) && parseRemoteNotice(messageId)?.outlivesTask !== true)
+      );
+    }
     const requests = yield* loadPendingUserRequests(
       projectionStore.getThreadRecords,
       childThreadId,
@@ -12911,17 +12916,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         } as OrchestrationV2TurnItem,
       });
     }
-    const questionPrefix = remoteQuestionMessagePrefix(task.id);
-    const queuedQuestionRuns = parentProjection.runs.filter(
-      (run) => run.status === "queued" && run.userMessageId?.startsWith(questionPrefix) === true,
-    );
-    if (queuedQuestionRuns.length > 0) {
-      const questionRecords = yield* projectionStore
+    const queuedNoticeRuns = parentProjection.runs.filter((run) => {
+      if (run.status !== "queued" || run.userMessageId === null) return false;
+      const notice = parseRemoteNotice(run.userMessageId);
+      return notice?.isFor(task.id) === true && !notice.outlivesTask;
+    });
+    if (queuedNoticeRuns.length > 0) {
+      const noticeRecords = yield* projectionStore
         .getThreadRecords(command.parentThreadId, ["nodes", "attempts"], {
-          nodeIds: queuedQuestionRuns.flatMap((run) =>
+          nodeIds: queuedNoticeRuns.flatMap((run) =>
             run.rootNodeId === null ? [] : [run.rootNodeId],
           ),
-          attemptIds: queuedQuestionRuns.flatMap((run) =>
+          attemptIds: queuedNoticeRuns.flatMap((run) =>
             run.activeAttemptId === null ? [] : [run.activeAttemptId],
           ),
         })
@@ -12930,11 +12936,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             (cause) => new OrchestratorProjectionError({ threadId: command.parentThreadId, cause }),
           ),
         );
-      for (const run of queuedQuestionRuns) {
+      for (const run of queuedNoticeRuns) {
         yield* emitQueuedRunCancellation({
           command,
           events,
-          projection: questionRecords,
+          projection: noticeRecords,
           run,
           now,
         });

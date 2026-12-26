@@ -2413,6 +2413,266 @@ it.effect("a linked question wakes its parent once and an answer withdraws the q
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("a linked approval and cards each wake the parent once, across a restart", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
+      const now = yield* DateTime.now;
+      type Laptop = Effect.Success<ReturnType<typeof makeLaptop>>;
+      const wakesOf = (on: Laptop) =>
+        on.orchestrator.getThreadProjection(parentThreadId).pipe(
+          Effect.map((parent) =>
+            parent.messages.flatMap((message) =>
+              message.notification?.outcome === "updated"
+                ? [
+                    {
+                      text: message.text,
+                      summary: message.notification.summary,
+                      status: parent.runs.find((run) => run.userMessageId === message.id)?.status,
+                    },
+                  ]
+                : [],
+            ),
+          ),
+        );
+      /** The parent's notices, once they stand as `expected`. */
+      const wakes = (on: Laptop, expected: Record<string, string>) =>
+        Stream.merge(
+          on.orchestrator.streamStoredEventsFrom({
+            threadId: parentThreadId,
+            afterSequence: 0,
+            eventType: "run.updated",
+          }),
+          on.orchestrator.streamStoredEventsFrom({
+            threadId: parentThreadId,
+            afterSequence: 0,
+            eventType: "run.created",
+          }),
+        ).pipe(
+          Stream.mapEffect(() => wakesOf(on)),
+          Stream.filter(
+            (seen) =>
+              seen.length === Object.keys(expected).length &&
+              seen.every(({ summary, status }) => expected[summary] === status),
+          ),
+          Stream.runHead,
+          Effect.map(Option.getOrThrow),
+        );
+      const statusOf = (on: Laptop, taskId: NodeId) =>
+        on.call("task_status", { taskId }).pipe(Effect.map((read) => read.structuredContent));
+      const approval = {
+        id: "request:npm-publish",
+        summary: "Delegated task needs your approval",
+      };
+      const secret = { id: "item:npm-token", summary: "Delegated task needs a secret from you" };
+      const link = { id: "item:link", summary: "Delegated task asks you to link an environment" };
+
+      const { taskId, there, close } = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const before = yield* makeLaptop(database, offers, linking);
+          yield* linkTo(before.links, b, "full-access");
+          yield* seedParent(before);
+          yield* Ref.set(thread.runless, true);
+          yield* Ref.set(
+            thread.afterLaunch,
+            Effect.gen(function* () {
+              const threadId = (yield* Ref.get(thread.launched))!;
+              yield* before.orchestrator.dispatch({
+                type: "thread.create",
+                commandId: CommandId.make("command:create:box-asks"),
+                createdBy: "user",
+                creationSource: "web",
+                threadId,
+                projectId: boxProject,
+                title: "Publish from the box",
+                modelSelection,
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                branch: null,
+                worktreePath: null,
+              });
+              yield* before.orchestrator.dispatch({
+                type: "message.dispatch",
+                commandId: CommandId.make("command:send:box-asks"),
+                createdBy: "agent",
+                creationSource: "mcp",
+                threadId,
+                messageId: MessageId.make("message:box-asks"),
+                text: "Publish the package.",
+                attachments: [],
+                dispatchMode: { type: "start_immediately" },
+              });
+              yield* Ref.set(thread.real, before.threads);
+            }).pipe(Effect.orDie),
+          );
+          const delegated = yield* delegateToBox(before);
+          const threadId = delegated.remoteChild.threadId;
+          const run = (yield* before.orchestrator.getThreadProjection(threadId)).runs[0]!;
+          const event = { threadId, runId: run.id, occurredAt: now };
+          const request = {
+            ...event,
+            type: "runtime-request.updated",
+            payload: {
+              id: RuntimeRequestId.make(approval.id),
+              nodeId: run.rootNodeId!,
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "command",
+              status: "pending",
+              responseCapability: {
+                type: "live",
+                providerSessionId: ProviderSessionId.make("session:box"),
+              },
+              createdAt: now,
+              resolvedAt: null,
+            },
+          } as const;
+          const item = {
+            threadId,
+            runId: run.id,
+            nodeId: run.rootNodeId,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            status: "waiting",
+            title: null,
+            startedAt: now,
+            completedAt: null,
+            updatedAt: now,
+            reason: "To publish",
+          } as const;
+          const secretCard = {
+            ...event,
+            type: "turn-item.updated",
+            payload: {
+              ...item,
+              id: TurnItemId.make(secret.id),
+              ordinal: 101,
+              type: "secret_request",
+              label: "npm token",
+              url: "https://npm.example/tokens?invite=private-code",
+              secretStatus: "pending",
+            },
+          } as const;
+          yield* before.sink.write({
+            events: [
+              { ...request, id: EventId.make("event:approval") },
+              { ...secretCard, id: EventId.make("event:secret") },
+              {
+                ...event,
+                id: EventId.make("event:link"),
+                type: "turn-item.updated",
+                payload: {
+                  ...item,
+                  id: TurnItemId.make(link.id),
+                  ordinal: 102,
+                  type: "link_request",
+                  label: "Build server",
+                  linkStatus: "pending",
+                },
+              },
+            ],
+          });
+          const asked = yield* wakes(before, {
+            [approval.summary]: "queued",
+            [secret.summary]: "queued",
+            [link.summary]: "queued",
+          });
+          for (const { id, summary } of [approval, secret, link]) {
+            const wake = asked.find((candidate) => candidate.summary === summary);
+            expect(wake?.text).toContain(
+              JSON.stringify({ environmentId: box.environmentId, threadId, requestId: id }),
+            );
+            expect(wake?.text).toContain("Only the user can answer it");
+            expect(wake?.text).not.toContain("private-code");
+          }
+          expect(yield* statusOf(before, delegated.taskId)).toMatchObject({
+            hasPendingQuestion: false,
+            pendingApproval: { requestId: approval.id, kind: "command", runId: run.id },
+            pendingCard: { requestId: secret.id, kind: "secret", label: "npm token" },
+          });
+          return {
+            taskId: delegated.taskId,
+            there: run,
+            close: {
+              approval: {
+                ...request,
+                id: EventId.make("event:approved"),
+                payload: { ...request.payload, status: "resolved", resolvedAt: now },
+              },
+              secret: {
+                ...secretCard,
+                id: EventId.make("event:secret-given"),
+                payload: {
+                  ...secretCard.payload,
+                  status: "completed",
+                  secretStatus: "saved",
+                  completedAt: now,
+                },
+              },
+            } as const,
+          };
+        }),
+      );
+
+      // The user approves while the laptop is down, so its queued notice has to go after the restart.
+      const after = yield* makeLaptop(database, offers, linking);
+      yield* after.sink.write({ events: [close.approval] });
+      yield* Ref.set(thread.real, after.threads);
+      yield* after.remote.start();
+      yield* wakes(after, {
+        [approval.summary]: "cancelled",
+        [secret.summary]: "queued",
+        [link.summary]: "queued",
+      });
+      expect(yield* statusOf(after, taskId)).toMatchObject({
+        pendingApproval: null,
+        pendingCard: { requestId: secret.id, kind: "secret", label: "npm token" },
+      });
+      yield* after.sink.write({ events: [close.secret] });
+      yield* wakes(after, {
+        [approval.summary]: "cancelled",
+        [secret.summary]: "cancelled",
+        [link.summary]: "queued",
+      });
+      expect(yield* statusOf(after, taskId)).toMatchObject({
+        pendingApproval: null,
+        pendingCard: { requestId: link.id, kind: "link", label: "Build server" },
+      });
+
+      // The link card still asks once its task is done, so its notice outlives both.
+      const parentRun = (yield* after.orchestrator.getThreadProjection(parentThreadId)).runs.find(
+        (run) => run.id === parentRunId,
+      )!;
+      const ended = (run: typeof parentRun) =>
+        ({
+          id: EventId.make(`event:ended:${run.id}`),
+          type: "run.updated",
+          threadId: run.threadId,
+          runId: run.id,
+          occurredAt: now,
+          payload: { ...run, status: "completed", completedAt: now },
+        }) as const;
+      yield* after.sink.write({ events: [ended(there)] });
+      expect(yield* taskResult(after, taskId)).toMatchObject({ status: "completed" });
+      yield* after.sink.write({ events: [ended(parentRun)] });
+      yield* after.orchestrator.resumeQueuedRuns;
+      yield* wakes(after, {
+        [approval.summary]: "cancelled",
+        [secret.summary]: "cancelled",
+        [link.summary]: "starting",
+      });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect(
   "cancelling a queued remote task leaves the rest of the queue unheld after a failed read",
   () =>

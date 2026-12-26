@@ -17,11 +17,12 @@ import * as Orchestrator from "./Orchestrator.ts";
 import {
   blocksAgent,
   changedUserRequestId,
-  describeUserOnlyRequest,
   isSettledTask,
   loadPendingUserRequests,
+  namedUserOnlyRequest,
   noticedRequestId,
   type PendingUserRequest,
+  requestNotice,
   requestNoticeId,
   taskAwaits,
 } from "./pendingUserRequests.ts";
@@ -46,20 +47,11 @@ const make = Effect.gen(function* () {
     if (task.childThreadId === null) return;
     const key = `${task.threadId}:${request.id}`;
     const label = reportLabel(task.title?.trim() || task.prompt);
-    const target = `threadId ${task.childThreadId}, and requestId ${request.id}`;
-    const closed = "If it is no longer pending, it was answered or dismissed.";
-    let need = "has a question";
-    let text: string;
-    if (request.type === "question") {
-      const situation = request.live
-        ? `Delegated task ${task.id} is blocked on a question and cannot continue until it is answered.`
-        : `Delegated task ${task.id} asked a question and is still working.`;
-      text = `${situation} Read it with t3_pending_request action read, ${target}. Answer it with action respond when the answer follows from the task or the user's instructions; otherwise ask the user, then answer it. ${closed}`;
-    } else {
-      const described = describeUserOnlyRequest(request);
-      need = described.need;
-      text = `Delegated task ${task.id} ${described.situation}. Only the user can answer it, in that task's thread. ${described.limit} Tell the user what waits there, or cancel the task and delegate it again if it should not wait. See what it asks for with t3_pending_request action read, ${target}. ${closed}`;
-    }
+    const { need, text } = requestNotice(
+      task.id,
+      request.type === "question" ? request : namedUserOnlyRequest(request),
+      `threadId ${task.childThreadId}, and requestId ${request.id}`,
+    );
     yield* engine.dispatch({
       type: "message.dispatch",
       commandId: CommandId.make(`server:delegated-task-question:${key}`),

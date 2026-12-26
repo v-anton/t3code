@@ -69,6 +69,7 @@ import {
   type OrchestratorMcpThreadTimelineItem,
   type OrchestratorMcpThreadWaitInput,
   type OrchestratorMcpThreadWaitResult,
+  type OrchestratorMcpUserOnlyRequest,
 } from "@t3tools/contracts/orchestratorMcp";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { type ProviderInteractionMode, type RuntimeMode } from "@t3tools/contracts/providerPolicy";
@@ -149,6 +150,7 @@ import {
   blocksAgent,
   changedUserRequestId,
   loadPendingUserRequests,
+  namedUserOnlyRequest,
   pendingUserRequests,
   taskAwaits,
 } from "../orchestration-v2/pendingUserRequests.ts";
@@ -787,6 +789,23 @@ function isTerminalTaskStatus(
     status === "cancelled" ||
     status === "interrupted"
   );
+}
+
+/** How a task's result names what its child waits on the user for. A card that stops it goes first. */
+function userOnlyFields(requests: ReadonlyArray<OrchestratorMcpUserOnlyRequest>) {
+  const approval = requests.find((request) => request.type === "approval");
+  const cards = requests.filter((request) => request.type === "card");
+  const card = cards.find(({ kind }) => kind === "secret") ?? cards[0];
+  return {
+    pendingApproval:
+      approval === undefined || approval.runId === null
+        ? null
+        : { requestId: approval.requestId, kind: approval.kind, runId: approval.runId },
+    pendingCard:
+      card === undefined
+        ? null
+        : { requestId: card.requestId, kind: card.kind, label: card.label, runId: card.runId },
+  } satisfies Partial<OrchestratorMcpDelegateTaskResult>;
 }
 
 function endsTaskWait(result: OrchestratorMcpDelegateTaskResult): boolean {
@@ -2525,9 +2544,6 @@ const make = Effect.gen(function* () {
               request.taskId === task.id &&
               taskAwaits({ status, completedAt: task.completedAt }, request),
           );
-    const approval = awaited.find((request) => request.type === "approval");
-    const cards = awaited.filter((request) => request.type === "card");
-    const card = cards.find(blocksAgent) ?? cards[0];
     const result = {
       taskId: task.id,
       childThreadId: task.childThreadId,
@@ -2558,14 +2574,11 @@ const make = Effect.gen(function* () {
         !isTerminalTaskStatus(status) &&
         (recoveredQuestion ||
           requests.some((request) => request.type === "question" && blocksAgent(request))),
-      pendingApproval:
-        approval === undefined || approval.runId === null
-          ? null
-          : { requestId: approval.id, kind: approval.kind, runId: approval.runId },
-      pendingCard:
-        card === undefined
-          ? null
-          : { requestId: card.id, kind: card.kind, label: card.label, runId: card.runId },
+      ...userOnlyFields(
+        awaited.flatMap((request) =>
+          request.type === "question" ? [] : [namedUserOnlyRequest(request)],
+        ),
+      ),
       waitTimedOut,
     } satisfies OrchestratorMcpDelegateTaskResult;
     const response: OrchestratorMcpDelegateTaskResult =
@@ -2694,6 +2707,7 @@ const make = Effect.gen(function* () {
           ? task.status
           : "completed";
     const terminal = isTerminalTaskStatus(status);
+    const requests = terminal ? [] : remoteDelegation.pendingRequests(task.id);
     if (
       acknowledgeTerminal &&
       terminal &&
@@ -2753,9 +2767,8 @@ const make = Effect.gen(function* () {
         : null,
       latestTerminalSummary: null,
       latestTerminalResultContextTransferId: null,
-      // Its questions and approvals are answered in the environment it runs in.
-      hasPendingQuestion: false,
-      pendingApproval: null,
+      hasPendingQuestion: requests.some((request) => request.type === "question"),
+      ...userOnlyFields(requests.filter((request) => request.type !== "question")),
       waitTimedOut,
     } satisfies OrchestratorMcpDelegateTaskResult;
   });
@@ -4623,6 +4636,7 @@ const make = Effect.gen(function* () {
           threadId: input.threadId,
           ...(input.runId === undefined ? {} : { runId: input.runId }),
           ...(scope.questionCursor !== undefined ? { questionCursor: scope.questionCursor } : {}),
+          ...(scope.userOnlyCursor !== undefined ? { userOnlyCursor: scope.userOnlyCursor } : {}),
           timeoutMs,
           ...(input.untilDelegatedWorkSettled === true ? { untilDelegatedWorkSettled: true } : {}),
           ...(input.untilOutput === true ? { untilOutput: true } : {}),
@@ -4681,6 +4695,9 @@ const make = Effect.gen(function* () {
         ...(result.pendingQuestionRequestIds === undefined
           ? {}
           : { pendingQuestionRequestIds: result.pendingQuestionRequestIds }),
+        ...(result.pendingUserOnly === undefined
+          ? {}
+          : { pendingUserOnly: result.pendingUserOnly }),
         timedOut: result.timedOut,
         ...(wakesCaller ? { next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT } : {}),
         ...(result.resultRun === undefined

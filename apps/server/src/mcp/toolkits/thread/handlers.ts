@@ -40,6 +40,7 @@ import {
   describeUserOnlyRequest,
   isUserCard,
   loadPendingUserRequests,
+  namedUserOnlyRequest,
   type PendingUserOnlyRequest,
 } from "../../../orchestration-v2/pendingUserRequests.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
@@ -213,10 +214,7 @@ const describeRequest = Effect.fn("mcp.describeRequest")(function* ({
   const reason = approval?.type === "approval_request" ? approval.reason : card?.reason;
   // A card's URL can carry a credential, so it stays with the user.
   return {
-    requestId: request.id,
-    type: request.type,
-    kind: request.kind,
-    ...(request.type === "card" && request.label !== null ? { label: request.label } : {}),
+    request: namedUserOnlyRequest(request),
     ...(prompt === undefined ? {} : { prompt }),
     ...(reason === undefined ? {} : { reason }),
   };
@@ -417,9 +415,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               request.type === "question" ? [request.id] : [],
             ),
             userOnly: requests.flatMap((request) =>
-              request.type === "question"
-                ? []
-                : [{ requestId: request.id, type: request.type, kind: request.kind }],
+              request.type === "question" ? [] : [namedUserOnlyRequest(request)],
             ),
           };
         }
@@ -437,7 +433,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         if (userOnly !== undefined) {
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
-            message: `Only the user can answer this. ${describeUserOnlyRequest(userOnly.request).limit} Tell the user what waits in thread ${userOnly.threadId}.`,
+            message: `Only the user can answer this. ${describeUserOnlyRequest(namedUserOnlyRequest(userOnly.request)).limit} Tell the user what waits in thread ${userOnly.threadId}.`,
           });
         }
         const answers = yield* required(input.answers, "answers");
