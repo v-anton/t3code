@@ -8,6 +8,7 @@ import type { ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
 import type {
   OrchestrationV2AppThread,
   OrchestrationV2DomainEvent,
+  OrchestrationV2Run,
 } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerSettings } from "@t3tools/contracts/settings";
@@ -17,6 +18,7 @@ import {
   mergeCapabilityProfiles,
   type CapabilityCeiling,
 } from "@t3tools/shared/capabilityProfile";
+import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
@@ -94,24 +96,33 @@ export const targetCapabilityRefusal = (
     ? undefined
     : `Thread ${threadId} can use T3 tools that this call's T3 tool profile does not allow, so the call cannot act on it. Work in this thread, start a thread of your own, or tell the user what you needed.`;
 
+export interface ThreadLookup<E, R> {
+  readonly thread: (threadId: ThreadId) => Effect.Effect<OrchestrationV2AppThread | null, E, R>;
+  readonly runs: (threadId: ThreadId) => Effect.Effect<ReadonlyArray<OrchestrationV2Run>, E, R>;
+}
+
 /** Why a caller kept to its workspace may not act on a thread: it works in another folder, and neither the caller nor a thread of its own started it. */
 export const targetOutsideWorkspace = Effect.fnUntraced(function* <E, R>(
   { ceiling, workspace }: ProfiledCaller,
   target: OrchestrationV2AppThread,
-  findThread: (threadId: ThreadId) => Effect.Effect<OrchestrationV2AppThread | null, E, R>,
+  lookup: ThreadLookup<E, R>,
 ) {
   if (workspace === undefined || pathLimit(ceiling) === undefined) return undefined;
   if (target.id === workspace.threadId) return undefined;
   if (target.projectId === workspace.projectId) {
     if (target.worktreePath === workspace.worktreePath) return undefined;
+    // A thread whose new worktree was cancelled would work in the project's own folder.
+    const hasFolder =
+      target.worktreePath !== null ||
+      orchestrationV2WorktreePending(null, yield* lookup.runs(target.id));
     const seen = new Set<ThreadId>();
-    let started: OrchestrationV2AppThread | null = target;
+    let started: OrchestrationV2AppThread | null = hasFolder ? target : null;
     while (started !== null && !seen.has(started.id)) {
       seen.add(started.id);
       const starter: ThreadId | undefined =
         started.lineage.parentThreadId ?? started.launchedFrom?.threadId;
       if (starter === workspace.threadId) return undefined;
-      started = starter === undefined ? null : yield* findThread(starter);
+      started = starter === undefined ? null : yield* lookup.thread(starter);
     }
   }
   return `This thread's T3 tool profile keeps it to its own workspace, and thread ${target.id} works in another folder. Work in this thread, start a thread of your own, or tell the user what you needed.`;
@@ -124,7 +135,7 @@ export const refusalUnderCapabilityLimit = Effect.fnUntraced(function* <E, R>(
     ServerSettingsService.ServerSettingsService["Service"],
     "getSettings" | "managedPolicy"
   >,
-  findThread: (threadId: ThreadId) => Effect.Effect<OrchestrationV2AppThread | null, E, R>,
+  lookup: ThreadLookup<E, R>,
 ) {
   const caller = yield* CapabilityLimit;
   if (caller === undefined) return undefined;
@@ -135,7 +146,7 @@ export const refusalUnderCapabilityLimit = Effect.fnUntraced(function* <E, R>(
   );
   const refusal =
     targetCapabilityRefusal(caller, target.id, ceiling) ??
-    (yield* targetOutsideWorkspace(caller, target, findThread));
+    (yield* targetOutsideWorkspace(caller, target, lookup));
   if (refusal !== undefined && caller.refused !== undefined) {
     yield* Ref.set(caller.refused, refusal);
   }
@@ -144,6 +155,13 @@ export const refusalUnderCapabilityLimit = Effect.fnUntraced(function* <E, R>(
 
 export const ELSEWHERE =
   "This thread's T3 tool profile keeps it to its own workspace, so the threads it starts work there or, when they get a first message, in a new worktree of the same project. Pass one of those, or tell the user what you needed.";
+
+type ThreadStateEvent = Extract<
+  OrchestrationV2DomainEvent,
+  { readonly payload: OrchestrationV2AppThread }
+>;
+const isThreadState = (event: OrchestrationV2DomainEvent): event is ThreadStateEvent =>
+  "lineage" in event.payload;
 
 /** Judges the planned events, not the command, so every command that creates a thread is covered. */
 export const underCapabilityLimit = (
@@ -155,9 +173,16 @@ export const underCapabilityLimit = (
   const inherited = inheritedProfiles(caller);
   const staysInWorkspace = pathLimit(caller.ceiling) !== undefined;
   const stamped: Array<OrchestrationV2DomainEvent> = [];
+  const created = new Map<ThreadId, CapabilityProfiles>();
   for (const event of events) {
     if (event.type !== "thread.created") {
-      stamped.push(event);
+      // A first message writes the new thread again, whole, from before it was stamped.
+      const capabilityProfiles = created.get(event.threadId);
+      stamped.push(
+        capabilityProfiles !== undefined && isThreadState(event)
+          ? { ...event, payload: { ...event.payload, capabilityProfiles } }
+          : event,
+      );
       continue;
     }
     const thread: OrchestrationV2AppThread = event.payload;
@@ -182,6 +207,7 @@ export const underCapabilityLimit = (
         refusal: `A thread can be under at most ${CAPABILITY_PROFILES_MAX} T3 tool profiles, and this one would be under ${profiles.length}. Leave out capabilityProfile: a thread you start already has every limit you have.`,
       };
     }
+    created.set(event.threadId, [...profiles]);
     stamped.push({ ...event, payload: { ...thread, capabilityProfiles: [...profiles] } });
   }
   return { events: stamped };

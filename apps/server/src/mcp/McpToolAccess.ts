@@ -819,6 +819,7 @@ const declaredTools = <Tools extends Record<string, Tool.Any>>(
         ) {
           if (scope.linkedEnvironments === false)
             return yield* PeerForwarding.linkedEnvironmentsOff;
+          yield* PeerForwarding.linkingCaller;
           yield* remote?.(rest as never) ?? Effect.void;
           return { elsewhere: true as const };
         }

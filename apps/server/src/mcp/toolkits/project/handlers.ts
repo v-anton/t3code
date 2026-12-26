@@ -23,6 +23,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import { ELSEWHERE } from "../../../orchestration-v2/CapabilityLimit.ts";
 import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
 import { outputRequestProblem } from "../../../orchestration-v2/runOutput.ts";
 import { runOutcome } from "../../../orchestration-v2/RestartBackgroundNote.ts";
@@ -46,6 +47,7 @@ import {
   resolveProjectFileBackedSetting,
   resolveProjectSettings,
 } from "@t3tools/shared/projectSettings";
+import { pathLimit } from "@t3tools/shared/capabilityProfile";
 import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
 import { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
 import {
@@ -59,6 +61,7 @@ import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as SpawnGroup from "../../spawnGroup.ts";
+import * as ToolFailures from "../../ToolFailures.ts";
 import {
   launchCommandId,
   loadCaller,
@@ -792,7 +795,22 @@ const launchesThread = McpToolAccess.startsThreads(
 export const layer = McpToolAccess.toLayer("orchestration", ProjectToolkit, {
   t3_thread_launch: McpToolAccess.afterForwarding(
     McpToolAccess.withFacts(launchesThread, (input) =>
-      requestedProfiles(input.capabilityProfile).pipe(Effect.as({})),
+      Effect.gen(function* () {
+        yield* requestedProfiles(input.capabilityProfile);
+        const { profiled } = yield* McpInvocationContext.McpInvocationContext;
+        if (
+          profiled?.workspace === undefined ||
+          pathLimit(profiled.ceiling) === undefined ||
+          input.workspaceStrategy?.type !== "worktree"
+        ) {
+          return {};
+        }
+        // No project has no Git, so the launch would make a folder of its own instead.
+        const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
+        if (yield* folders.isScratchProject(profiled.workspace.projectId))
+          return yield* ToolFailures.profileRefusal(ELSEWHERE, "workspace_paths");
+        return {};
+      }),
     ),
     (input, environmentId, launched) =>
       Effect.gen(function* () {

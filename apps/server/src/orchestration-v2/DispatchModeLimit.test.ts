@@ -340,10 +340,14 @@ const layerWithProfiles = Layer.mergeAll(
 
 const profileProjectId = ProjectId.make("project:dispatch-mode-limit");
 const callerId = ThreadId.make("thread:profiled-caller");
-const under = (profile: CapabilityProfile, source: "thread" | "provider" = "thread") =>
+const under = (
+  profile: CapabilityProfile,
+  source: "thread" | "provider" = "thread",
+  worktreePath: string | null = null,
+) =>
   Effect.provideService(CapabilityLimit, {
     ceiling: [{ source, profile }],
-    workspace: { threadId: callerId, projectId: profileProjectId, worktreePath: null },
+    workspace: { threadId: callerId, projectId: profileProjectId, worktreePath },
   });
 
 const threadCreate = (
@@ -373,30 +377,59 @@ it.layer(layerWithProfiles)("CapabilityLimit", (it) => {
       const profilesOf = (threadId: ThreadId) =>
         Effect.map(projections.getThreadShell(threadId), (shell) => shell?.capabilityProfiles);
       const implementer = { preset: "implementer" } as const;
-
-      const childId = ThreadId.make("thread:profiled-child");
-      yield* orchestrator.dispatch(threadCreate(childId)).pipe(under(implementer));
-      assert.deepEqual(yield* profilesOf(childId), [implementer]);
-
-      const widerId = ThreadId.make("thread:profiled-wider");
       const deployer = { preset: "deployer" } as const;
-      yield* orchestrator
-        .dispatch(threadCreate(widerId, { capabilityProfiles: [deployer] }))
-        .pipe(under(implementer));
-      assert.deepEqual(yield* profilesOf(widerId), [implementer]);
-
-      const narrowerId = ThreadId.make("thread:profiled-narrower");
       const reviewer = { preset: "reviewer" } as const;
-      yield* orchestrator
-        .dispatch(threadCreate(narrowerId, { capabilityProfiles: [reviewer] }))
-        .pipe(under(implementer));
-      assert.deepEqual(yield* profilesOf(narrowerId), [reviewer]);
 
-      const providerChildId = ThreadId.make("thread:profiled-by-provider");
+      for (const [id, asked, source, stored] of [
+        ["nothing", undefined, "thread", implementer],
+        ["wider", [deployer], "thread", implementer],
+        ["narrower", [reviewer], "thread", reviewer],
+        ["by-provider", undefined, "provider", implementer],
+      ] as const) {
+        for (const starts of [false, true]) {
+          const threadId = ThreadId.make(`thread:profiled-${id}-${starts}`);
+          const initialMessage = {
+            messageId: MessageId.make(`message:first-${threadId}`),
+            text: "Look",
+            titleSeed: "Look",
+            attachments: [],
+          };
+          yield* orchestrator
+            .dispatch(
+              threadCreate(threadId, {
+                ...(asked === undefined ? {} : { capabilityProfiles: [...asked] }),
+                ...(starts ? { initialMessage } : {}),
+              }),
+            )
+            .pipe(under(implementer, source));
+          assert.deepEqual(yield* profilesOf(threadId), [stored], threadId);
+        }
+      }
+
+      const parentId = ThreadId.make("thread:profiled-parent");
+      yield* orchestrator.dispatch(
+        threadCreate(parentId, {
+          modelSelection: { instanceId: reviewerInstanceId, model: "gpt-5" },
+        }),
+      );
+      yield* orchestrator.dispatch(sendMessage(parentId, "profiled-parent"));
+      const parent = yield* orchestrator.getThreadRecords(parentId, ["runs", "nodes"]);
       yield* orchestrator
-        .dispatch(threadCreate(providerChildId))
+        .dispatch({
+          type: "delegated_task.request",
+          commandId: CommandId.make("delegate:profiled-parent"),
+          parentThreadId: parentId,
+          parentRunId: parent.runs[0]!.id,
+          parentNodeId: parent.nodes[0]!.id,
+          task: "Look",
+          modelSelection: { instanceId, model: "gpt-5" },
+          ...supervised,
+          createdBy: "agent",
+          creationSource: "mcp",
+        })
         .pipe(under(implementer, "provider"));
-      assert.deepEqual(yield* profilesOf(providerChildId), [implementer]);
+      const { subagents } = yield* orchestrator.getThreadRecords(parentId, ["subagents"]);
+      assert.deepEqual(yield* profilesOf(subagents[0]!.childThreadId!), [implementer]);
     }),
   );
 
@@ -550,6 +583,34 @@ it.layer(layerWithProfiles)("CapabilityLimit", (it) => {
           threadId,
         );
       }
+
+      const preparingId = ThreadId.make("thread:driven-preparing");
+      yield* orchestrator.dispatch(
+        threadCreate(preparingId, {
+          capabilityProfiles: [kept],
+          launchedFrom,
+          initialMessage: {
+            messageId: MessageId.make("message:driven-preparing"),
+            text: "Look",
+            attachments: [],
+            workspaceStrategy: { type: "worktree", baseRef: "main" },
+          },
+        }),
+      );
+      const asCaller = under(kept, "thread", worktreePath);
+      for (const type of ["thread.archive", "thread.unarchive"] as const) {
+        yield* orchestrator
+          .dispatch({ type, commandId: CommandId.make(type), threadId: preparingId })
+          .pipe(asCaller, Effect.exit);
+      }
+      yield* orchestrator
+        .dispatch(sendMessage(preparingId, "driven-into-project-folder"))
+        .pipe(asCaller, Effect.exit);
+      const { thread, runs } = yield* orchestrator.getThreadRecords(preparingId, ["runs"]);
+      assert.deepEqual(
+        [thread.worktreePath, runs.map(({ status }) => status)],
+        [null, ["cancelled"]],
+      );
     }),
   );
 

@@ -96,7 +96,8 @@ model.
     checks what it opened. It refuses a file with a second hard link, and a browser upload, because
     another process opens that file after the check. A caller under it starts and drives work only in
     its own workspace, in a new worktree of the project, or in threads that it or one of its threads
-    started, since an agent working elsewhere would open the files for it.
+    started, since an agent working elsewhere would open the files for it. A started thread whose
+    worktree was cancelled no longer counts, because it would work in the project's own folder.
   - A thread may cancel a task that it started on a linked environment even with `paths`, as it may
     here, because that only ends its own work. T3's own follower of such a task has no caller, so it
     has no profile. A cancel under a profile therefore fails unless that environment confirms it, and
