@@ -1038,6 +1038,24 @@ describe("V2 environment commands", () => {
       }).pipe(Effect.provide(layerTestRandom)),
   );
 
+  it.effect("a turn-only stop never sends the queue hold that also stops subagents", () =>
+    Effect.gen(function* () {
+      const runId = RunId.make("run-active");
+      const commands: OrchestrationV2Command[] = [];
+      const supervisor = yield* makeSupervisor({
+        commands,
+        projects: [],
+        advertiseThreadStop: true,
+      });
+      yield* interruptThreadTurn({ threadId: v2ThreadId, runId, keepSubagents: true }).pipe(
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+      );
+      expect(commands).toEqual([
+        { type: "run.interrupt", commandId: expect.any(String), threadId: v2ThreadId, runId },
+      ]);
+    }).pipe(Effect.provide(layerTestRandom)),
+  );
+
   it.effect(
     "a native subagent stop targets its owning run rather than holding the parent queue",
     () =>

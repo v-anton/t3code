@@ -174,10 +174,10 @@ export function armLiveActivityForThread(ref: ThreadRef, fallbackTitle = "") {
   });
 }
 
-export function stopThread(ref: ThreadRef, runId: RunId) {
+export function stopThread(ref: ThreadRef, runId: RunId, keepSubagents = false) {
   return runAtomCommand(appAtomRegistry, threadEnvironment.interruptTurn, {
     environmentId: ref.environmentId,
-    input: { threadId: ref.threadId, runId },
+    input: { threadId: ref.threadId, runId, ...(keepSubagents ? { keepSubagents } : {}) },
   });
 }
 

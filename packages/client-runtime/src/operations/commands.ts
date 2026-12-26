@@ -245,11 +245,22 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
   readonly onSent?: () => void;
 }
 
-export interface InterruptThreadTurnInput extends ThreadCommandInput {
-  readonly runId?: RunId;
-  readonly subagentId?: NodeId;
-  readonly turnId?: string;
-}
+export type InterruptThreadTurnInput = ThreadCommandInput &
+  (
+    | {
+        readonly runId?: RunId;
+        readonly subagentId?: NodeId;
+        readonly turnId?: string;
+        readonly keepSubagents?: never;
+      }
+    | {
+        readonly runId: RunId;
+        readonly subagentId?: never;
+        readonly turnId?: never;
+        /** Offer this only where `turnOnlyStopSubagentCount` is above zero. */
+        readonly keepSubagents: true;
+      }
+  );
 
 export interface RespondToThreadApprovalInput extends ThreadCommandInput {
   readonly requestId: RuntimeRequestId;
@@ -1131,7 +1142,7 @@ export const interruptThreadTurn = Effect.fn("EnvironmentCommands.interruptThrea
     commandId: yield* allocateCommandId(input),
     threadId,
     runId,
-    holdQueue: true,
+    ...(input.keepSubagents === true ? {} : { holdQueue: true }),
   });
 });
 

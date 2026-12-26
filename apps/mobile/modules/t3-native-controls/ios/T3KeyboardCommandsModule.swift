@@ -57,6 +57,7 @@ public final class T3KeyboardCommandsView: ExpoView {
         action: #selector(copyThreadReference),
         title: "Copy PR Link or Thread"
       ),
+      enabledCommand("thread.stopTurn", input: ".", modifiers: .command, action: #selector(stopTurn), title: "Stop Turn, Keep Subagents"),
       enabledCommand("toggleSidebar", input: "\\", modifiers: .command, action: #selector(handleToggleSidebar), title: "Toggle Sidebar"),
       enabledCommand("cycleHost", input: "h", modifiers: [.command, .shift], action: #selector(cycleHost), title: "Next Machine"),
     ].compactMap { $0 }
@@ -163,6 +164,7 @@ public final class T3KeyboardCommandsView: ExpoView {
   @objc private func openTerminal() { emit("terminal") }
   @objc private func openReview() { emit("review") }
   @objc private func copyThreadReference() { emit("copyThreadReference") }
+  @objc private func stopTurn() { emit("thread.stopTurn") }
   @objc private func handleToggleSidebar() { emit("toggleSidebar") }
   @objc private func cycleHost() { emit("cycleHost") }
 

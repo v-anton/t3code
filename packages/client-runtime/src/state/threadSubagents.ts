@@ -1,5 +1,6 @@
 import * as DateTime from "effect/DateTime";
 import type { EnvironmentId, NodeId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ExecutionEnvironmentCapabilities } from "@t3tools/contracts/environment";
 import {
   canStopNativeSubagent,
   isOrchestrationV2WorkActive,
@@ -268,6 +269,34 @@ export function resolveSubagentStopTarget(
     };
   }
   return null;
+}
+
+/**
+ * How many subagents a Stop that ends only the turn would keep running. Zero hides that choice: no
+ * turn runs, the server would drop their results, or the only live ones are the provider's own,
+ * which end with the turn.
+ */
+export function turnOnlyStopSubagentCount(
+  projection: Pick<Projection, "runs" | "subagents"> | null | undefined,
+  capabilities: Pick<ExecutionEnvironmentCapabilities, "turnOnlyStop"> | null | undefined,
+): number {
+  if (!projection || capabilities?.turnOnlyStop !== true) return 0;
+  if (resolveActiveThreadRun(projection) === null) return 0;
+  return projection.subagents.filter(
+    (subagent) => subagent.origin === "app_owned" && isActiveSubagentStatus(subagent.status),
+  ).length;
+}
+
+export function turnOnlyStopLabel(count: number, resolve: M = mSource): string {
+  return resolve(
+    msg`${plural(
+      { count },
+      {
+        one: part`Stop turn, keep ${{ count }} subagent`,
+        other: part`Stop turn, keep ${{ count }} subagents`,
+      },
+    )}`,
+  );
 }
 
 const VALID_SUBAGENT_STATUSES = new Set<string>([

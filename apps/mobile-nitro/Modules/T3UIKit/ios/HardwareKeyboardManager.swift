@@ -62,6 +62,7 @@ public final class T3HardwareKeyboardManager {
     add("terminal", "t", [.command, .shift], "Open Terminal")
     add("review", "r", [.command, .shift], "Open Review")
     add("copyThreadReference", "c", [.command, .shift], "Copy PR Link or Thread")
+    add("thread.stopTurn", ".", .command, "Stop Turn, Keep Subagents")
     add("toggleSidebar", "\\", .command, "Toggle Sidebar")
     add("toggleInspector", "i", [.command, .alternate], "Toggle Inspector")
     add("cycleHost", "h", [.command, .shift], "Next Machine")

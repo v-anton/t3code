@@ -70,6 +70,7 @@ import {
   filterNonRolledBackSubagentShells,
   hasAnyThreadSubagents,
   partitionProjectionSubagents,
+  turnOnlyStopSubagentCount,
 } from "@t3tools/client-runtime/state/thread-subagents";
 import {
   deriveProactiveSubagentsKey,
@@ -2258,15 +2259,23 @@ export default function ChatView(props: ChatViewProps) {
     useComposerFocus(composerRef);
   const canInterruptRunningThread =
     canOperateThread && deriveCanInterruptRunningThread(activeThread !== undefined, activeRuntime);
-  const onInterrupt = async () => {
+  const keptSubagentCount = canInterruptRunningThread
+    ? turnOnlyStopSubagentCount(serverProjection, serverConfig?.environment.capabilities)
+    : 0;
+  const onInterrupt = async (keepSubagents: boolean) => {
     if (
       !activeThread ||
       !readEnvironmentScope(activeThread.environmentId, AuthOrchestrationOperateScope)
     )
       return;
+    const runId = activeRuntime?.activeRunId ?? null;
+    if (keepSubagents && runId === null) return;
     const result = await interruptThreadTurn({
       environmentId,
-      input: { threadId: activeThread.id },
+      input:
+        keepSubagents && runId !== null
+          ? { threadId: activeThread.id, runId, keepSubagents }
+          : { threadId: activeThread.id },
     });
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
@@ -3470,7 +3479,13 @@ export default function ChatView(props: ChatViewProps) {
         ) {
           return false;
         }
-        if (!event.repeat && composerRef.current?.requestStop() !== true) void onInterruptStable();
+        if (!event.repeat && composerRef.current?.requestStop(false) !== true)
+          void onInterruptStable(false);
+      },
+      "thread.stopTurn": ({ event }) => {
+        if (keptSubagentCount === 0) return false;
+        if (!event.repeat && composerRef.current?.requestStop(true) !== true)
+          void onInterruptStable(true);
       },
     },
     fallback: (command) => {
@@ -4567,6 +4582,7 @@ export default function ChatView(props: ChatViewProps) {
                                 phase={phase}
                                 canSteer={canSteer}
                                 canInterrupt={canInterruptRunningThread}
+                                keptSubagentCount={keptSubagentCount}
                                 isSendBusy={
                                   (isSendBusy && !sendQueuesBehindSetup) ||
                                   (setupQueueSendThreadKey !== null &&

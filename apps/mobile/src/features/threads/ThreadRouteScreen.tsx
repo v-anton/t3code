@@ -73,6 +73,10 @@ import { useDelayedStatus } from "../../lib/useDelayedStatus";
 import { useStableCallback } from "../../lib/useStableCallback";
 import { connectionRetryLabel } from "./floating-working-status";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  turnOnlyStopLabel,
+  turnOnlyStopSubagentCount,
+} from "@t3tools/client-runtime/state/thread-subagents";
 import { useQuietThreadShell } from "../../state/entities";
 import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
 import { connectionTone } from "../connection/connectionTone";
@@ -207,6 +211,7 @@ function useRouteConnectionState(
 }
 const EMPTY_THREAD_KEYBOARD_COMMANDS: ReadonlyArray<never> = [];
 const AGENTS_THREAD_KEYBOARD_COMMANDS = ["agents"] as const;
+const STOP_TURN_KEYBOARD_COMMANDS = ["thread.stopTurn"] as const;
 const UNREACHABLE_WAIT_SETTLE_MS = 1_000;
 
 // The inspector pane's bar belongs to ThreadInspectorHeader; the fallback must not draw its own.
@@ -1398,10 +1403,55 @@ function ThreadRouteContent(
       composer.interruptibleRunId,
     );
   });
+  // Leaves the target unconfirmed: a second tap must ask again, not stop the kept subagents.
+  const stopTurnOnly = useStableCallback((runId: RunId) => {
+    if (
+      !selectedThread ||
+      !readEnvironmentScope(selectedThread.environmentId, AuthOrchestrationOperateScope) ||
+      composer.interruptibleRunId !== runId
+    )
+      return;
+    void interruptThreadTurn({
+      environmentId: selectedThread.environmentId,
+      input: { threadId: selectedThread.id, runId, keepSubagents: true },
+    });
+  });
+  const keptSubagentCount = turnOnlyStopSubagentCount(
+    selectedThreadDetail,
+    routeEnvironmentRuntime?.serverConfig?.environment.capabilities,
+  );
+  // Registered only while it can act: a registered key is listed on iPadOS and kept from the system.
+  useHardwareKeyboardCommand(
+    canOperateThread && !props.inspectorPresentation && keptSubagentCount > 0
+      ? STOP_TURN_KEYBOARD_COMMANDS
+      : EMPTY_THREAD_KEYBOARD_COMMANDS,
+    () => {
+      const runId = composer.interruptibleRunId;
+      if (runId === null || !navigation.isFocused()) return false;
+      stopTurnOnly(runId);
+      return true;
+    },
+  );
   const handleRequestStopThread = () => {
     if (!selectedThread || stopTarget === null) return;
     if (confirmedStopTargetsRef.current.has(stopTarget)) {
       void stopConfirmedRun(stopTarget);
+      return;
+    }
+    const runId = composer.interruptibleRunId;
+    if (runId !== null && keptSubagentCount > 0) {
+      Dialog.alert(gt`Stop agent?`, gt`Stop ${{ label: selectedThread.title }}?`, [
+        { text: gt`Cancel`, style: "cancel" },
+        {
+          text: turnOnlyStopLabel(keptSubagentCount, m),
+          onPress: () => stopTurnOnly(runId),
+        },
+        {
+          text: gt`Stop everything`,
+          style: "destructive",
+          onPress: () => void stopConfirmedRun(stopTarget),
+        },
+      ]);
       return;
     }
     Dialog.confirm({

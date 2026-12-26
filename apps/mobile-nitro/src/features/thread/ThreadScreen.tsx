@@ -1,4 +1,8 @@
 import { resolveThreadRequest } from "@t3tools/client-runtime/state/thread-status";
+import {
+  turnOnlyStopLabel,
+  turnOnlyStopSubagentCount,
+} from "@t3tools/client-runtime/state/thread-subagents";
 import { hasPendingMergeBack } from "@t3tools/client-runtime/state/thread-workflows";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import {
@@ -504,24 +508,52 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
 
   // This screen shows one thread of one environment for its lifetime, so the run names the target.
   const confirmedStopRunIds = useRef(new Set<RunId>());
+  const keptSubagentCount = turnOnlyStopSubagentCount(
+    thread?.projection,
+    useAtomValue(
+      serverEnvironment.configValueAtom(environmentId),
+      (config) => config?.environment.capabilities,
+    ),
+  );
+  // Registered only while it can act: a registered key is listed on iPadOS and kept from the system.
+  const canStopTurnOnly = canOperate && inspectorPreview === undefined && keptSubagentCount > 0;
+  useHardwareKeyboardCommand(canStopTurnOnly ? "thread.stopTurn" : [], () => {
+    const runId = runControls.interruptibleRunId;
+    if (runId === null) return false;
+    void stopThread(threadRef, runId, true);
+  });
   const stop = async () => {
     const runId = runControls.interruptibleRunId;
     if (runId === null) return;
+    let keepSubagents = false;
     if (!confirmedStopRunIds.current.has(runId)) {
-      const confirmed = await confirm({
-        title: m(msg("Stop agent?")),
-        message: m(msg`Stop ${{ label: shell?.title ?? params.title }}?`),
-        confirmText: m(msg({ context: "verb, confirm button" })`Stop`),
-        destructive: true,
-      });
-      if (!confirmed) return;
+      const title = m(msg("Stop agent?"));
+      const message = m(msg`Stop ${{ label: shell?.title ?? params.title }}?`);
+      if (keptSubagentCount > 0) {
+        const choice = await showAlert(title, message, [
+          { title: m(msg("Cancel")), style: "cancel" },
+          { title: turnOnlyStopLabel(keptSubagentCount, m) },
+          { title: m(msg("Stop everything")), style: "destructive" },
+        ]);
+        if (choice !== 1 && choice !== 2) return;
+        keepSubagents = choice === 1;
+      } else {
+        const confirmed = await confirm({
+          title,
+          message,
+          confirmText: m(msg({ context: "verb, confirm button" })`Stop`),
+          destructive: true,
+        });
+        if (!confirmed) return;
+      }
       // The run can end, or another start, while the alert is up.
       const current = appAtomRegistry.get(environmentThreadDetails.threadAtom(threadRef));
       const runtime = current === null ? null : deriveThreadRuntime(current.projection);
       if (!threadRuntimeHasInterruptibleRun(runtime) || runtime?.activeRunId !== runId) return;
-      confirmedStopRunIds.current.add(runId);
+      // Not after a turn-only stop: a second tap must ask again, not stop the kept subagents.
+      if (!keepSubagents) confirmedStopRunIds.current.add(runId);
     }
-    void stopThread(threadRef, runId);
+    void stopThread(threadRef, runId, keepSubagents);
   };
   const missingWorkspace = useMissingWorkspace(shell);
   const resume = async () => {
