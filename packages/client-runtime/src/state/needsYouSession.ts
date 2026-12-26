@@ -195,6 +195,23 @@ function answered(session: NeedsYouSession, sent: NeedsYouEntry, now: number): N
     : pickFirst(kept, now);
 }
 
+function failed(
+  session: NeedsYouSession,
+  sent: NeedsYouEntry,
+  error: string,
+  now: number,
+): NeedsYouSession {
+  const settled = { ...session, sending: without(session.sending, sent.id) };
+  const entry = needsYouRows(session).find((candidate) => candidate.id === sent.id);
+  if (entry === undefined) return settled;
+  if (asksTheSame(entry, sent)) {
+    return pickFirst({ ...settled, errors: new Map(session.errors).set(sent.id, error) }, now);
+  }
+  return session.focused?.id === sent.id
+    ? { ...settled, answersFrom: now + SETTLE_MS }
+    : pickFirst(settled, now);
+}
+
 function listed(
   session: NeedsYouSession,
   entries: ReadonlyArray<NeedsYouEntry>,
@@ -274,10 +291,8 @@ export function needsYouSession(session: NeedsYouSession, event: NeedsYouEvent):
       return sent === undefined ? session : answered(session, sent, event.now);
     }
     case "failed": {
-      const settled = { ...session, sending: without(session.sending, event.id) };
-      if (!isListed(session, event.id) && session.focused?.id !== event.id) return settled;
-      const errors = new Map(session.errors).set(event.id, event.error);
-      return pickFirst({ ...settled, errors }, event.now);
+      const sent = session.sending.get(event.id);
+      return sent === undefined ? session : failed(session, sent, event.error, event.now);
     }
     case "typed":
       // A card's fields hold a secret or a pairing code, which is never stored.

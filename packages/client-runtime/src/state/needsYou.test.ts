@@ -766,6 +766,11 @@ describe("the queue's focus and answers", () => {
     // It paused again before the reply to the first answer: that answer does not hide it.
     const raced = apply(first, sending("paused"), list(2_000, paused(5), b));
     expect(ids(apply(raced, answered("paused", 2_100)))).toEqual(["paused", "b"]);
+    // Nor does its failure say anything about the new pause, which nobody could answer until now.
+    const late = apply(raced, failed("paused", 9_000));
+    expect(late.errors.size).toBe(0);
+    expect(needsYouTakesAnswer(late, null, 9_499)).toBe(false);
+    expect(needsYouTakesAnswer(late, null, 9_500)).toBe(true);
   });
 
   it("stays on a guest's messages until the last one is handled", () => {
