@@ -1,6 +1,6 @@
+import type { SnoozeChoice } from "@t3tools/client-runtime/state/thread-settled";
 import { create } from "zustand";
 
-export type SnoozeChoice = { readonly snoozedUntil: string };
 type Request = { readonly resolve: (choice: SnoozeChoice | null) => void };
 
 export const useCustomSnoozeRequest = create<{ request: Request | null }>(() => ({

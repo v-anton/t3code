@@ -4103,6 +4103,7 @@
   "d3136d981487784d": "Twój DNS lub firewall może blokować T3 Connect. Spróbuj innej sieci, np. innego Wi-Fi lub danych komórkowych.",
   "6fe2a1d2cdd2b639": "Może być przeciążony, uśpiony lub poza siecią.",
   "94bf1f38fc8b649e": [["host"], " nie potwierdził wiadomości w ciągu 60 sekund."],
+  "4effa4bc83da6a53": "To środowisko nie może wybudzić wątku po zmianie w jego pull requeście. Zaktualizuj na nim T3 Code.",
   "43f8b64a91308514": "Git URL",
   "6e7f53f8debf9323": "URL",
   "ea08b989910e23f7": "Podaj pełną nazwę właściciel/repozytorium.",
@@ -4557,6 +4558,9 @@
   "8d962e28492f3fd6": [["minutes"], " min"],
   "410d2dafa1c24692": [["hours"], " godz."],
   "82e06f1c9780e8ed": [["days"], " d."],
+  "a14e7d77f271bd6a": "Uśpione do zmiany w pull requeście",
+  "28b9ab2fb372233a": ["Uśpione, pozostało ", ["remaining"]],
+  "5d941e754e3b1b2f": "Uśpione",
   "758efd84eae21704": [
     [
       "kind",
@@ -7449,8 +7453,6 @@
   ],
   "4ae5ac137a95b084": "Nie udało się zaktualizować celu",
   "8464aaadfb90bbfd": "Zatrzymaj pracę w tle",
-  "21e816caa15266ba": "Uśpione",
-  "c92b6506debbe40f": ["Uśpione, pozostało ", ["time"]],
   "26eefc67379c4b39": "Dokończone",
   "a94e98bb5f6ae323": "Obudzone z uśpienia",
   "4a837115df4980bb": "Budzenie...",

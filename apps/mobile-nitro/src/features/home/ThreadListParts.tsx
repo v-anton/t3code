@@ -146,6 +146,8 @@ export function ThreadGroupHeader(props: {
   readonly canSettle: boolean;
   /** Every machine under the heading supports snoozing and lets this connection triage. */
   readonly canSnooze: boolean;
+  /** One snooze can wait for the pull requests of every thread under the heading. */
+  readonly canSnoozeUntilPullRequest: boolean;
   /** The snooze presets of the heading's first machine. */
   readonly snoozePresetSettings: ReadonlyArray<SnoozePresetSetting> | undefined;
   /** The projects and machines a new thread in the group can start in. */
@@ -233,7 +235,12 @@ export function ThreadGroupHeader(props: {
           };
     if (snoozed) return [newThreadEntry, ...leadingEntries, wakeEntry, ...editEntries];
     const presets = resolveThreadListSnoozePresets(
-      { secondary: "snooze", now: new Date().toISOString(), presets: props.snoozePresetSettings },
+      {
+        secondary: "snooze",
+        now: new Date().toISOString(),
+        presets: props.snoozePresetSettings,
+        pullRequest: props.canSnoozeUntilPullRequest,
+      },
       m,
     );
     shownSnoozePresets.current = presets;
@@ -317,8 +324,8 @@ export function ThreadGroupHeader(props: {
     }
     if (!props.canSnooze) return;
     if (id === GROUP_MENU_ACTION_IDS.snoozeCustom) {
-      void chooseCustomSnooze().then((snoozedUntil) => {
-        if (snoozedUntil !== undefined) void runThreadGroupHeadingAction(heading, { snoozedUntil });
+      void chooseCustomSnooze({ pullRequest: props.canSnoozeUntilPullRequest }).then((choice) => {
+        if (choice !== undefined) void runThreadGroupHeadingAction(heading, choice);
       });
       return;
     }
@@ -330,7 +337,7 @@ export function ThreadGroupHeader(props: {
       resolve: m,
     });
     if (selection._tag === "selected") {
-      void runThreadGroupHeadingAction(heading, { snoozedUntil: selection.preset.snoozedUntil });
+      void runThreadGroupHeadingAction(heading, selection.preset);
     } else if (selection._tag === "expired") {
       alert(
         m(msg("Could not snooze group")),

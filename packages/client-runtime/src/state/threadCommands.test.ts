@@ -106,6 +106,8 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
   readonly loadEarlier?: () => Effect.Effect<ThreadHistoryController.ThreadHistoryLoadEarlierResult>;
   readonly reconcilePendingWork?: (threadId: ThreadId) => Effect.Effect<void>;
   readonly connected?: boolean;
+  /** A server from before a snooze could wait for a pull request. */
+  readonly olderServer?: boolean;
   /** Shared between harnesses to stand in for a restart. */
   readonly storage?: { value: string | null };
   /** Another tab's writes to `storage`. */
@@ -130,6 +132,11 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
       [ORCHESTRATION_V2_WS_METHODS.getThreadFamily]: (input: { threadId: ThreadId }) =>
         options?.family?.(input) ?? Effect.die("unused"),
     },
+    initialConfig: Effect.succeed({
+      environment: {
+        capabilities: options?.olderServer ? {} : { threadSnoozeUntilPullRequest: true },
+      },
+    }),
   } as unknown as RpcSession);
   const session = yield* SubscriptionRef.make(
     options?.connected === false ? Option.none<RpcSession>() : liveSession,
@@ -634,6 +641,22 @@ describe("settle and snooze while the environment is offline", () => {
       yield* Deferred.succeed(request.reply, { sequence: 2 });
       yield* nothingPending(h);
       expect(yield* queued(h)).toEqual([]);
+      yield* expectNothingSent(h);
+    }),
+  );
+
+  // An older server drops the condition, so the thread would sleep to the 30-day limit.
+  it.effect.each([
+    ["live", true],
+    ["queued on the device", false],
+  ] as const)("does not send a pull request wait to an older server, %s", ([, connected]) =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({ connected, olderServer: true });
+      const sent = yield* Effect.exit(h.commands.snooze.run(h.registry, snooze));
+      expect(Exit.isSuccess(sent)).toBe(!connected);
+      if (!connected) yield* h.reconnect();
+      yield* nothingPending(h);
+      expect(h.registry.get(h.visibleAtom)?.threads[0]?.snoozedUntil).toBeUndefined();
       yield* expectNothingSent(h);
     }),
   );

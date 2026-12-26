@@ -29,23 +29,37 @@ export function isThreadListRowItem(value: { readonly type: string }): value is 
   );
 }
 
+export interface ThreadListSnoozePresets {
+  readonly timed: ReadonlyArray<SnoozePreset>;
+  /** For threads that can also wait for a pull request. */
+  readonly withPullRequest: ReadonlyArray<SnoozePreset>;
+}
+
 export function resolveThreadListSnoozePresetsByEnvironment(
   presetsByEnvironment: ReadonlyMap<EnvironmentId, ReadonlyArray<SnoozePresetSetting> | undefined>,
   now: string,
   resolve: MessageResolver,
   // Keep the memo keyed to the catalog even if its resolver retains its identity.
   _locale: string,
-): ReadonlyMap<EnvironmentId, ReadonlyArray<SnoozePreset>> {
+): ReadonlyMap<EnvironmentId, ThreadListSnoozePresets> {
   const bySettings = new Map<
     ReadonlyArray<SnoozePresetSetting> | undefined,
-    ReadonlyArray<SnoozePreset>
+    ThreadListSnoozePresets
   >();
   const date = new Date(now);
   return new Map(
     Array.from(presetsByEnvironment, ([environmentId, settings]) => {
       let presets = bySettings.get(settings);
       if (!presets) {
-        presets = resolveSnoozePresets(date, settings ? { presets: settings } : {}, resolve);
+        const withPullRequest = resolveSnoozePresets(
+          date,
+          { ...(settings ? { presets: settings } : {}), pullRequest: true },
+          resolve,
+        );
+        presets = {
+          timed: withPullRequest.filter((preset) => !preset.untilPullRequestChanges),
+          withPullRequest,
+        };
         bySettings.set(settings, presets);
       }
       return [environmentId, presets];

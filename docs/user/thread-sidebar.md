@@ -104,6 +104,16 @@ On web and desktop, set **Settings → General → Project order** to **Manual**
 
 Customize presets in **Settings → Threads → Snooze options** (durations like `3 hours` or times like `9:00 PM tomorrow`), or pick **Snooze → Custom…** for an exact date/time or duration. **Snooze → Indefinitely** keeps a thread snoozed until you wake it (it still wakes early on approvals, questions, errors, or new messages). Choose **Wake thread** to bring a thread back early.
 
+**Snooze → Until pull request changes** keeps a thread snoozed until something happens on its [linked pull request](#link-a-pull-request). In place of a wake time, the thread shows that it waits for the pull request. If it has several open pull requests, a change on any of them wakes it.
+
+- **It wakes when**: Checks fail or all pass, someone else reviews or comments, a merge conflict appears, the branch needs a rebase, or the pull request leaves the merge queue, merges, or closes. It also wakes early like any other snoozed thread.
+- **It stays snoozed when**: Checks start, are still running, or wait for approval. A merge conflict that was there when you snoozed does not wake it either.
+- **It ends after 30 days** if nothing happens before then.
+
+The thread returns with a note that says what changed. No agent runs and no message is sent, so you decide what to do next. If you unlink its last open pull request, the snooze ends.
+
+You see this choice only when the thread has an open linked pull request and its server is up to date. For several threads or a group, every thread you snooze must have one.
+
 ## Link a pull request
 
 The server automatically links open PRs matching an unsettled thread's branch. On web/desktop, right-click any PR link in a thread and choose **Link to thread** or **Unlink from thread** to override it.

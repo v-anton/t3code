@@ -3816,6 +3816,7 @@
   "d3136d981487784d": "Seu DNS ou firewall pode estar bloqueando o T3 Connect. Tente outra rede, como outro Wi-Fi ou dados móveis.",
   "6fe2a1d2cdd2b639": "Ele pode estar sobrecarregado, em repouso ou fora da rede.",
   "94bf1f38fc8b649e": [["host"], " não confirmou a mensagem em 60 segundos."],
+  "4effa4bc83da6a53": "Este ambiente não consegue despertar uma thread quando o pull request dela muda. Atualize o T3 Code nele.",
   "43f8b64a91308514": "URL do Git",
   "6e7f53f8debf9323": "URL",
   "ea08b989910e23f7": "Digite o nome completo no formato proprietário/repositório.",
@@ -4256,6 +4257,9 @@
   "8d962e28492f3fd6": [["minutes"], " min"],
   "410d2dafa1c24692": [["hours"], "h"],
   "82e06f1c9780e8ed": [["days"], "d"],
+  "a14e7d77f271bd6a": "Adiada até o pull request mudar",
+  "28b9ab2fb372233a": ["Adiada, faltam ", ["remaining"]],
+  "5d941e754e3b1b2f": "Adiada",
   "758efd84eae21704": [
     [
       "kind",
@@ -6944,8 +6948,6 @@
   ],
   "4ae5ac137a95b084": "Não foi possível atualizar a meta",
   "8464aaadfb90bbfd": "Parar trabalho em segundo plano",
-  "21e816caa15266ba": "Adiada",
-  "c92b6506debbe40f": ["Adiada, faltam ", ["time"]],
   "26eefc67379c4b39": "Concluída",
   "a94e98bb5f6ae323": "Despertada após o adiamento",
   "4a837115df4980bb": "Despertando...",

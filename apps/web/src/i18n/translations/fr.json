@@ -731,6 +731,7 @@
   "d3136d981487784d": "Votre DNS ou votre pare-feu bloque peut-être T3 Connect. Essayez un autre réseau, comme un autre Wi-Fi ou les données mobiles.",
   "6fe2a1d2cdd2b639": "Il est peut-être surchargé, en veille ou hors réseau.",
   "94bf1f38fc8b649e": [["host"], " n’a pas confirmé le message dans les 60 secondes."],
+  "4effa4bc83da6a53": "Cet environnement ne peut pas réveiller un fil quand sa pull request change. Mettez-y T3 Code à jour.",
   "43f8b64a91308514": "URL Git",
   "6e7f53f8debf9323": "URL",
   "ea08b989910e23f7": "Saisissez le nom complet propriétaire/dépôt.",
@@ -1188,6 +1189,7 @@
   "8d962e28492f3fd6": [["minutes"], " min"],
   "410d2dafa1c24692": [["hours"], " h"],
   "82e06f1c9780e8ed": [["days"], " j"],
+  "a14e7d77f271bd6a": "Reporté jusqu’à ce que la pull request change",
   "758efd84eae21704": [
     [
       "kind",

@@ -3,6 +3,7 @@ import {
   resolveThreadListSnoozePresets,
 } from "@t3tools/client-runtime/state/thread-list";
 import type { BulkThreadActionsPlan } from "@t3tools/client-runtime/state/thread-selection";
+import type { SnoozeChoice } from "@t3tools/client-runtime/state/thread-settled";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { msg, part, plural } from "gt-i18n";
 import { useEffect, useLayoutEffect, useRef } from "react";
@@ -33,7 +34,7 @@ export function ThreadListSelectionBar(props: {
   readonly onToggleSelectAll: () => void;
   readonly onSettle: () => void;
   readonly onUnsettle: () => void;
-  readonly onSnooze: (snoozedUntil: string) => void;
+  readonly onSnooze: (choice: SnoozeChoice) => void;
   readonly onUnsnooze: () => void;
   readonly onPin: () => void;
   readonly onUnpin: () => void;
@@ -107,7 +108,12 @@ export function ThreadListSelectionBar(props: {
   const displayedSnoozePresets =
     plan.snooze.length > 0
       ? resolveThreadListSnoozePresets(
-          { secondary: "snooze", now: props.now, presets: props.snoozePresetSettings },
+          {
+            secondary: "snooze",
+            now: props.now,
+            presets: props.snoozePresetSettings,
+            pullRequest: plan.snoozeUntilPullRequest,
+          },
           m,
         )
       : [];
@@ -127,13 +133,16 @@ export function ThreadListSelectionBar(props: {
     },
   ];
 
+  const chooseCustomSnooze = (pullRequest: boolean) => {
+    const token = barAliveRef.current;
+    void Actions.chooseCustomSnooze({ pullRequest }).then((choice) => {
+      if (!token.alive || choice === undefined) return;
+      onSnoozeRef.current(choice);
+    });
+  };
   const handleSnoozeSelection = (id: string) => {
     if (id === "snooze:custom") {
-      const token = barAliveRef.current;
-      void Actions.chooseCustomSnooze().then((snoozedUntil) => {
-        if (!token.alive || snoozedUntil === undefined) return;
-        onSnoozeRef.current(snoozedUntil);
-      });
+      chooseCustomSnooze(false);
       return;
     }
     const selection = resolveThreadListSnoozeMenuSelection({
@@ -144,7 +153,7 @@ export function ThreadListSelectionBar(props: {
       resolve: m,
     });
     if (selection._tag === "selected") {
-      props.onSnooze(selection.preset.snoozedUntil);
+      props.onSnooze(selection.preset);
     } else if (selection._tag === "expired") {
       alert(
         m(msg("Could not snooze thread")),
@@ -252,7 +261,7 @@ export function ThreadListSelectionBar(props: {
     else if (id === "mark-unread") props.onMarkUnread();
     else if (id === "archive") props.onArchive();
     else if (id === "delete") props.onDelete();
-    else if (id.startsWith("snooze:")) handleSnoozeSelection(id);
+    else if (id === "snooze:custom") chooseCustomSnooze(plan.snoozeUntilPullRequest);
   };
 
   const countLabel =

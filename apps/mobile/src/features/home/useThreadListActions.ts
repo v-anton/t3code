@@ -5,7 +5,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import { getThreadListOrderedSection } from "@t3tools/client-runtime/state/thread-list";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import { showThreadUndoNotice } from "./thread-undo-notice";
-import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
+import { canSnooze, type SnoozeChoice } from "@t3tools/client-runtime/state/thread-settled";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import * as Cause from "effect/Cause";
 import * as Haptics from "expo-haptics";
@@ -276,7 +276,7 @@ export function useThreadListActions(): {
   readonly archiveThread: (thread: EnvironmentThreadShell) => Promise<boolean>;
   readonly confirmDeleteThread: (thread: EnvironmentThreadShell) => void;
   readonly settleThread: (thread: EnvironmentThreadShell) => Promise<boolean>;
-  readonly snoozeThread: (thread: EnvironmentThreadShell, snoozedUntil: string) => Promise<boolean>;
+  readonly snoozeThread: (thread: EnvironmentThreadShell, choice: SnoozeChoice) => Promise<boolean>;
   readonly unsnoozeThread: (thread: EnvironmentThreadShell) => Promise<boolean>;
   readonly unsettleThread: (thread: EnvironmentThreadShell) => Promise<boolean>;
   readonly pinThread: (thread: EnvironmentThreadShell) => Promise<boolean>;
@@ -296,7 +296,7 @@ export function useThreadListActions(): {
   readonly unsettleThreads: (threads: ReadonlyArray<EnvironmentThreadShell>) => Promise<number>;
   readonly snoozeThreads: (
     threads: ReadonlyArray<EnvironmentThreadShell>,
-    snoozedUntil: string,
+    choice: SnoozeChoice,
   ) => Promise<number>;
   readonly unsnoozeThreads: (threads: ReadonlyArray<EnvironmentThreadShell>) => Promise<number>;
   readonly pinThreads: (threads: ReadonlyArray<EnvironmentThreadShell>) => Promise<number>;
@@ -387,7 +387,11 @@ export function useThreadListActions(): {
             const result = await ThreadUndo.restoreSnooze(plan, step, () =>
               snoozeMutation({
                 environmentId: thread.environmentId,
-                input: { threadId: thread.id, snoozedUntil: step.snoozedUntil },
+                input: {
+                  threadId: thread.id,
+                  snoozedUntil: step.snoozedUntil,
+                  untilPullRequestChanges: step.untilPullRequestChanges,
+                },
               }),
             );
             if (result === "wake") return unsnoozeThread(thread);
@@ -494,7 +498,7 @@ export function useThreadListActions(): {
     }
     return succeeded;
   };
-  const snoozeThread = async (thread: EnvironmentThreadShell, snoozedUntil: string) => {
+  const snoozeThread = async (thread: EnvironmentThreadShell, choice: SnoozeChoice) => {
     if (!checkThreadOperationPermission(m, thread, m(msg("Could not snooze thread")), true)) {
       return false;
     }
@@ -543,7 +547,8 @@ export function useThreadListActions(): {
             environmentId: thread.environmentId,
             input: {
               threadId: thread.id,
-              snoozedUntil,
+              snoozedUntil: choice.snoozedUntil,
+              untilPullRequestChanges: choice.untilPullRequestChanges,
             },
           }),
         (result) => result._tag === "Success",
@@ -1118,7 +1123,7 @@ export function useThreadListActions(): {
 
   const snoozeThreads = async (
     inputThreads: ReadonlyArray<EnvironmentThreadShell>,
-    snoozedUntil: string,
+    choice: SnoozeChoice,
   ) => {
     const threads = deduplicateLiveThreads(inputThreads);
     if (threads.length === 0) return 0;
@@ -1174,7 +1179,11 @@ export function useThreadListActions(): {
         return (async () => {
           const result = await snoozeMutation({
             environmentId: thread.environmentId,
-            input: { threadId: thread.id, snoozedUntil },
+            input: {
+              threadId: thread.id,
+              snoozedUntil: choice.snoozedUntil,
+              untilPullRequestChanges: choice.untilPullRequestChanges,
+            },
           });
           if (result._tag === "Failure") {
             claim.finish();
@@ -1753,8 +1762,8 @@ export function useThreadListActions(): {
     settleThread: useStableCallback((thread: EnvironmentThreadShell) =>
       settleThread(liveThread(thread)),
     ),
-    snoozeThread: useStableCallback((thread: EnvironmentThreadShell, snoozedUntil: string) =>
-      snoozeThread(liveThread(thread), snoozedUntil),
+    snoozeThread: useStableCallback((thread: EnvironmentThreadShell, choice: SnoozeChoice) =>
+      snoozeThread(liveThread(thread), choice),
     ),
     unsnoozeThread: useStableCallback((thread: EnvironmentThreadShell) =>
       unsnoozeThread(liveThread(thread)),

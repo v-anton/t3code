@@ -9,7 +9,12 @@ import {
   threadDropLifecycle,
   type ThreadMoveDestination,
 } from "@t3tools/client-runtime/state/thread-order";
-import { canSnooze, resolveCustomSnooze } from "@t3tools/client-runtime/state/thread-settled";
+import {
+  canSnooze,
+  pullRequestSnoozePreset,
+  resolveCustomSnooze,
+  type SnoozeChoice,
+} from "@t3tools/client-runtime/state/thread-settled";
 import { pinOrderKeyBetween } from "@t3tools/client-runtime/state/thread-sort";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
@@ -245,7 +250,11 @@ async function runUndoPlan(
               threadEnvironment.snooze,
               {
                 environmentId: thread.environmentId,
-                input: { threadId: thread.id, snoozedUntil: step.snoozedUntil },
+                input: {
+                  threadId: thread.id,
+                  snoozedUntil: step.snoozedUntil,
+                  untilPullRequestChanges: step.untilPullRequestChanges,
+                },
               },
               { reportFailure: false },
             ),
@@ -388,22 +397,29 @@ const SNOOZE_UNITS = [
 ] as const;
 
 /**
- * apps/mobile's CustomSnoozeSheet: a date and time, or a duration from now. Resolves the wake
- * time, or undefined when cancelled.
+ * apps/mobile's CustomSnoozeSheet: a date and time, or a duration from now. Resolves the choice,
+ * or undefined when cancelled. `pullRequest` adds the wait for a pull request, for menus that open
+ * this without listing the presets.
  */
-export async function chooseCustomSnooze(): Promise<string | undefined> {
+export async function chooseCustomSnooze(
+  options: { readonly pullRequest?: boolean } = {},
+): Promise<SnoozeChoice | undefined> {
+  const pullRequest = options.pullRequest ? pullRequestSnoozePreset(new Date(), m) : undefined;
   const mode = await chooseOption(m(msg("Custom snooze")), [
     { title: m(msg("Date and time")), selected: false },
     { title: m(msg("Duration")), selected: false },
+    ...(pullRequest ? [{ title: pullRequest.label, selected: false }] : []),
   ]);
+  if (mode === 2) return pullRequest;
   if (mode === 0) {
     const now = new Date();
-    return pickDate({
+    const snoozedUntil = await pickDate({
       title: m(msg("Snooze until")),
       confirmText: m(msg({ context: "verb, confirm button" })`Snooze`),
       initial: new Date(now.getTime() + 3_600_000),
       minimum: now,
     });
+    return snoozedUntil === undefined ? undefined : { snoozedUntil };
   }
   if (mode !== 1) return undefined;
   const unit =
@@ -428,12 +444,12 @@ export async function chooseCustomSnooze(): Promise<string | undefined> {
     alert(m(msg("Could not snooze thread")), m(msg("Enter a positive duration.")));
     return undefined;
   }
-  return snoozedUntil;
+  return { snoozedUntil };
 }
 
 const snoozesInFlight = new Set<string>();
 
-export async function snoozeThread(input: Thread, snoozedUntil: string) {
+export async function snoozeThread(input: Thread, choice: SnoozeChoice) {
   const thread = liveThread(input);
   const title = m(msg("Could not snooze thread"));
   if (!checkPermission(thread, title, true)) return false;
@@ -475,7 +491,14 @@ export async function snoozeThread(input: Thread, snoozedUntil: string) {
     const result = await runAtomCommand(
       appAtomRegistry,
       threadEnvironment.snooze,
-      { environmentId: thread.environmentId, input: { threadId: thread.id, snoozedUntil } },
+      {
+        environmentId: thread.environmentId,
+        input: {
+          threadId: thread.id,
+          snoozedUntil: choice.snoozedUntil,
+          untilPullRequestChanges: choice.untilPullRequestChanges,
+        },
+      },
       { reportFailure: false },
     );
     if (result._tag === "Failure") {
@@ -1047,7 +1070,7 @@ export async function unsettleThreads(inputThreads: ReadonlyArray<Thread>): Prom
 
 export async function snoozeThreads(
   inputThreads: ReadonlyArray<Thread>,
-  snoozedUntil: string,
+  choice: SnoozeChoice,
 ): Promise<number> {
   const threads = deduplicateLiveThreads(inputThreads);
   if (threads.length === 0) return 0;
@@ -1104,7 +1127,14 @@ export async function snoozeThreads(
         const result = await runAtomCommand(
           appAtomRegistry,
           threadEnvironment.snooze,
-          { environmentId: thread.environmentId, input: { threadId: thread.id, snoozedUntil } },
+          {
+            environmentId: thread.environmentId,
+            input: {
+              threadId: thread.id,
+              snoozedUntil: choice.snoozedUntil,
+              untilPullRequestChanges: choice.untilPullRequestChanges,
+            },
+          },
           { reportFailure: false },
         );
         if (result._tag === "Failure") {

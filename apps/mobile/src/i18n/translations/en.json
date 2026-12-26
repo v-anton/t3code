@@ -3807,6 +3807,7 @@
   "d3136d981487784d": "Your DNS or firewall may be blocking T3 Connect. Try another network, such as a different Wi-Fi or mobile data.",
   "6fe2a1d2cdd2b639": "It may be overloaded, asleep, or off the network.",
   "94bf1f38fc8b649e": [["host"], " did not confirm the message within 60 seconds."],
+  "4effa4bc83da6a53": "This environment cannot wake a thread when its pull request changes. Update T3 Code on it.",
   "43f8b64a91308514": "Git URL",
   "6e7f53f8debf9323": "URL",
   "ea08b989910e23f7": "Enter the full owner/repository name.",
@@ -4223,6 +4224,9 @@
   "8d962e28492f3fd6": [["minutes"], "m"],
   "410d2dafa1c24692": [["hours"], "h"],
   "82e06f1c9780e8ed": [["days"], "d"],
+  "a14e7d77f271bd6a": "Snoozed until pull request changes",
+  "28b9ab2fb372233a": ["Snoozed, ", ["remaining"], " left"],
+  "5d941e754e3b1b2f": "Snoozed",
   "758efd84eae21704": [
     ["kind", "select", { "other": [["need", "select", { "approval": "Subagent needs approval", "input": "Subagent needs input", "other": "Subagent needs you" }]], "sideChat": [["need", "select", { "approval": "Side chat needs approval", "input": "Side chat needs input", "other": "Side chat needs you" }]] }]
   ],
@@ -6496,8 +6500,6 @@
   "411fb2e2b165a38c": [["count", "plural", { "=0": "It is shared with other working threads. Stop those to free it.", "one": ["It is shared with ", ["count"], " working thread. Stop that thread to free it."], "other": ["It is shared with ", ["count"], " working threads. Stop those to free it."] }]],
   "4ae5ac137a95b084": "Could not update goal",
   "8464aaadfb90bbfd": "Stop background work",
-  "21e816caa15266ba": "Snoozed",
-  "c92b6506debbe40f": ["Snoozed, ", ["time"], " left"],
   "26eefc67379c4b39": "Settled",
   "a94e98bb5f6ae323": "Woke from snooze",
   "4a837115df4980bb": "Waking...",

@@ -21,6 +21,7 @@ import {
 import { iosThreadMenuTitle } from "@t3tools/client-runtime/mobile-thread-title";
 import { resolveProjectDisplayTitle } from "@t3tools/client-runtime/state/project-grouping";
 import { scratchProjectDefaultLabel } from "@t3tools/client-runtime/state/scratch-project-title";
+import { effectiveSnoozed, snoozeStatusLabel } from "@t3tools/client-runtime/state/thread-settled";
 import {
   executeAtomQuery,
   isAtomCommandInterrupted,
@@ -123,6 +124,7 @@ import {
 } from "../../state/server.ts";
 import { shellEnvironment } from "../../state/shell.ts";
 import { resumeThreadRun, stopThread, useThreadRunControls } from "../../state/threadRun.ts";
+import { useThreadListNow } from "../../state/threadList.ts";
 import { type PendingThreadMessage, threadPendingMessageAtom } from "../../state/threadOutbox.ts";
 import {
   composerSettingsAtom,
@@ -494,6 +496,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   const syncingMessages = useSyncingMessages(threadRef, thread !== null);
   const shell = useAtomValue(environmentThreadShells.quietThreadShellAtom(threadRef));
   const titleMenu = useThreadTitleMenu(environmentId, inspectorPreview ? null : shell);
+  const listNow = useThreadListNow(shell ? [shell] : []);
   const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId));
   const requests = useAtomValue(environmentThreadDetails.pendingRequestsAtom(threadRef));
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
@@ -1236,9 +1239,11 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     gitMenu.busy ??
     (syncingMessages
       ? m(msg("Syncing messages…"))
-      : environmentLabel !== undefined
-        ? `${projectTitle} · ${environmentLabel}`
-        : projectTitle);
+      : shell?.snoozedUntilPullRequest && effectiveSnoozed(shell, { now: listNow })
+        ? snoozeStatusLabel(shell, { now: listNow }, m)
+        : environmentLabel !== undefined
+          ? `${projectTitle} · ${environmentLabel}`
+          : projectTitle);
   const header =
     titleMenu && Platform.OS === "ios" && !posture.startsWith("duo")
       ? iosThreadMenuTitle(

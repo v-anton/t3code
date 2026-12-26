@@ -3806,6 +3806,7 @@
   "d3136d981487784d": "Puede que tu DNS o tu firewall estén bloqueando T3 Connect. Prueba con otra red, como otra Wi-Fi o datos móviles.",
   "6fe2a1d2cdd2b639": "Puede que esté sobrecargado, en reposo o fuera de la red.",
   "94bf1f38fc8b649e": [["host"], " no confirmó el mensaje en 60 segundos."],
+  "4effa4bc83da6a53": "Este entorno no puede reactivar un hilo cuando cambia su pull request. Actualiza T3 Code en él.",
   "43f8b64a91308514": "URL de Git",
   "6e7f53f8debf9323": "URL",
   "ea08b989910e23f7": "Introduce el nombre completo propietario/repositorio.",
@@ -4242,6 +4243,9 @@
   "8d962e28492f3fd6": [["minutes"], " min"],
   "410d2dafa1c24692": [["hours"], " h"],
   "82e06f1c9780e8ed": [["days"], " d"],
+  "a14e7d77f271bd6a": "Pospuesto hasta que cambie la pull request",
+  "28b9ab2fb372233a": ["Pospuesto, quedan ", ["remaining"]],
+  "5d941e754e3b1b2f": "Pospuesto",
   "758efd84eae21704": [
     [
       "kind",
@@ -6978,8 +6982,6 @@
   "411fb2e2b165a38c": [["count", "plural", { "=0": "Se comparte con otros hilos en curso. Detenlos para liberarlo.", "one": ["Se comparte con ", ["count"], " hilo en curso. Detenlo para liberarlo."], "other": ["Se comparte con ", ["count"], " hilos en curso. Detenlos para liberarlo."] }]],
   "4ae5ac137a95b084": "No se pudo actualizar el objetivo",
   "8464aaadfb90bbfd": "Detener el trabajo en segundo plano",
-  "21e816caa15266ba": "Pospuesto",
-  "c92b6506debbe40f": ["Pospuesto, quedan ", ["time"]],
   "26eefc67379c4b39": "Resuelto",
   "a94e98bb5f6ae323": "Reactivado tras posponer",
   "4a837115df4980bb": "Reactivando...",

@@ -3844,6 +3844,7 @@
   "d3136d981487784d": "Dein DNS oder deine Firewall blockiert möglicherweise T3 Connect. Versuche ein anderes Netzwerk, etwa ein anderes WLAN oder mobile Daten.",
   "6fe2a1d2cdd2b639": "Er ist möglicherweise überlastet, im Ruhezustand oder nicht im Netzwerk.",
   "94bf1f38fc8b649e": [["host"], " hat die Nachricht nicht innerhalb von 60 Sekunden bestätigt."],
+  "4effa4bc83da6a53": "Diese Umgebung kann einen Thread nicht wecken, wenn sich sein Pull Request ändert. Aktualisiere T3 Code dort.",
   "43f8b64a91308514": "Git-URL",
   "6e7f53f8debf9323": "URL",
   "ea08b989910e23f7": "Gib den vollständigen Namen im Format Besitzer/Repository ein.",
@@ -4289,6 +4290,9 @@
   "8d962e28492f3fd6": [["minutes"], " Min."],
   "410d2dafa1c24692": [["hours"], " Std."],
   "82e06f1c9780e8ed": [["days"], " T."],
+  "a14e7d77f271bd6a": "Zurückgestellt, bis sich der Pull Request ändert",
+  "28b9ab2fb372233a": ["Zurückgestellt, noch ", ["remaining"]],
+  "5d941e754e3b1b2f": "Zurückgestellt",
   "758efd84eae21704": [
     [
       "kind",
@@ -7138,8 +7142,6 @@
   ],
   "4ae5ac137a95b084": "Ziel konnte nicht aktualisiert werden",
   "8464aaadfb90bbfd": "Hintergrundarbeit stoppen",
-  "21e816caa15266ba": "Zurückgestellt",
-  "c92b6506debbe40f": ["Zurückgestellt, noch ", ["time"]],
   "26eefc67379c4b39": "Erledigt",
   "a94e98bb5f6ae323": "Aus dem Zurückstellen geweckt",
   "4a837115df4980bb": "Wird geweckt...",

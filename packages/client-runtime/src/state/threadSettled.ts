@@ -7,6 +7,7 @@ import {
   type SnoozePresetSetting,
 } from "@t3tools/contracts/settings";
 
+import { awaitablePullRequests } from "../threadPullRequests.ts";
 import type { EnvironmentThreadShell, PendingSubagentRequest } from "./models.ts";
 import { mSource, msg, plural, part } from "gt-i18n";
 import type { M } from "gt-i18n";
@@ -161,6 +162,22 @@ export function canSnooze(
   return true;
 }
 
+/** Whether one snooze can wait for the pull requests of all of `threads`. */
+export function canSnoozeUntilPullRequest(
+  threads: ReadonlyArray<
+    Pick<EnvironmentThreadShell, "environmentId"> & Parameters<typeof awaitablePullRequests>[0]
+  >,
+  /** Servers with the capability; an older one drops the condition and keeps the time limit. */
+  supported: (environmentId: EnvironmentThreadShell["environmentId"]) => boolean,
+): boolean {
+  return (
+    threads.length > 0 &&
+    threads.every(
+      (thread) => supported(thread.environmentId) && awaitablePullRequests(thread).length > 0,
+    )
+  );
+}
+
 export function effectiveSnoozed(
   shell: ThreadSnoozeShell,
   options: { readonly now: string },
@@ -226,6 +243,12 @@ export interface SnoozePreset {
   readonly snoozedUntil: string;
   readonly untilPullRequestChanges?: true;
 }
+
+/**
+ * What a snooze menu or picker returns. Pass it on whole: `snoozedUntil` alone turns a wait for a
+ * pull request into a plain snooze to its time limit.
+ */
+export type SnoozeChoice = Pick<SnoozePreset, "snoozedUntil" | "untilPullRequestChanges">;
 
 export interface SnoozePresetOptions {
   readonly presets?: ReadonlyArray<SnoozePresetSetting>;
@@ -393,6 +416,19 @@ export function resolveSnoozePreset(
   };
 }
 
+/** The choice that ends when a pull request changes. Its time is only the limit. */
+export function pullRequestSnoozePreset(now: Date, resolve: M = mSource): SnoozePreset {
+  return {
+    id: "pull-request",
+    label: resolve(msg("Until pull request changes")),
+    whenLabel: "",
+    snoozedUntil: DateTime.formatIso(
+      DateTime.makeUnsafe(now.getTime() + MAX_SNOOZE_PRESET_MINUTES * 60_000),
+    ),
+    untilPullRequestChanges: true,
+  };
+}
+
 /** The snooze menu: soonest first, one row per wake minute. */
 export function resolveSnoozePresets(
   now: Date,
@@ -416,19 +452,7 @@ export function resolveSnoozePresets(
         seen.add(wakeMinute(preset));
         return true;
       })
-      .concat(
-        options.pullRequest === true
-          ? {
-              id: "pull-request",
-              label: resolve(msg("Until pull request changes")),
-              whenLabel: "",
-              snoozedUntil: DateTime.formatIso(
-                DateTime.makeUnsafe(now.getTime() + MAX_SNOOZE_PRESET_MINUTES * 60_000),
-              ),
-              untilPullRequestChanges: true as const,
-            }
-          : [],
-      )
+      .concat(options.pullRequest === true ? pullRequestSnoozePreset(now, resolve) : [])
       .concat({
         id: "indefinite",
         label: resolve(msg({ context: "snooze until woken by hand" })`Indefinitely`),
@@ -490,6 +514,19 @@ export function snoozeWakeLabel(
     return resolve(msg`${{ hours: String(Math.ceil(minutes / 60)) }}h`);
   }
   return resolve(msg`${{ days: String(Math.ceil(minutes / (24 * 60))) }}d`);
+}
+
+/** What the open thread says about its snooze. */
+export function snoozeStatusLabel(
+  thread: Pick<ThreadSnoozeShell, "snoozedUntil" | "snoozedUntilPullRequest">,
+  options: { readonly now: string },
+  resolve: M = mSource,
+): string {
+  if (thread.snoozedUntilPullRequest) return resolve(msg`Snoozed until pull request changes`);
+  const until = thread.snoozedUntil;
+  return until != null && !isIndefiniteSnooze(until) && Date.parse(until) > Date.parse(options.now)
+    ? resolve(msg`Snoozed, ${{ remaining: snoozeWakeLabel(until, options, resolve) }} left`)
+    : resolve(msg({ context: "thread status" })`Snoozed`);
 }
 
 export type CustomSnoozeInput =

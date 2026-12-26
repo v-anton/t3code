@@ -1,5 +1,5 @@
 import { msg } from "gt-i18n";
-import { translatableMessage } from "../errors/translatable.ts";
+import { MarkedText, translatableMessage } from "../errors/translatable.ts";
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
 import type { ThreadToolOverrides } from "@t3tools/contracts/agentTools";
 import {
@@ -46,6 +46,7 @@ import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
@@ -757,9 +758,27 @@ export const unsettleThread = Effect.fn("EnvironmentCommands.unsettleThread")(fu
   });
 });
 
+export class PullRequestSnoozeUnsupportedError extends Schema.TaggedError<PullRequestSnoozeUnsupportedError>()(
+  "PullRequestSnoozeUnsupportedError",
+  { message: Schema.String, i18nMessage: MarkedText },
+) {}
+
 export const snoozeThread = Effect.fn("EnvironmentCommands.snoozeThread")(function* (
   input: SnoozeThreadInput,
 ) {
+  if (input.untilPullRequestChanges) {
+    const config = yield* getInitialServerConfig();
+    // An older server drops the condition and would keep the thread asleep to the time limit.
+    if (config.environment.capabilities.threadSnoozeUntilPullRequest !== true) {
+      return yield* new PullRequestSnoozeUnsupportedError(
+        translatableMessage(
+          msg(
+            "This environment cannot wake a thread when its pull request changes. Update T3 Code on it.",
+          ),
+        ),
+      );
+    }
+  }
   return yield* dispatch({
     type: "thread.snooze",
     commandId: yield* allocateCommandId(input),

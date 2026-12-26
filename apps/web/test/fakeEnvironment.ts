@@ -76,6 +76,8 @@ const descriptor = {
     worktreeLaunchWithoutBaseRef: true,
     fileAttachments: { maxUploadBytes: 10_000_000 },
     threadStop: true,
+    threadSnooze: true,
+    threadSnoozeUntilPullRequest: true,
   },
 };
 const auth = {

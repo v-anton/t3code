@@ -11,7 +11,11 @@ import {
   scopedThreadKey,
 } from "@t3tools/client-runtime/environment";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { canSnooze, threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
+import {
+  canSnooze,
+  threadWokeAt,
+  type SnoozeChoice,
+} from "@t3tools/client-runtime/state/thread-settled";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
 import {
   AuthOrchestrationOperateScope,
@@ -1176,7 +1180,7 @@ export function useThreadActions() {
     });
   };
 
-  const snoozeThread = async (target: ScopedThreadRef, snoozedUntil: string) => {
+  const snoozeThread = async (target: ScopedThreadRef, choice: SnoozeChoice) => {
     if (!readEnvironmentServerConfigLoaded(target.environmentId)) {
       return AsyncResult.failure(
         Cause.fail(
@@ -1203,7 +1207,11 @@ export function useThreadActions() {
     const action = ThreadUndo.begin("snooze", scopedThreadKey(target));
     const result = await snoozeThreadMutation({
       environmentId: target.environmentId,
-      input: { threadId: target.threadId, snoozedUntil },
+      input: {
+        threadId: target.threadId,
+        snoozedUntil: choice.snoozedUntil,
+        untilPullRequestChanges: choice.untilPullRequestChanges,
+      },
     });
     if (result._tag !== "Success") {
       action.finish();
@@ -1249,7 +1257,11 @@ export function useThreadActions() {
             const result = await ThreadUndo.restoreSnooze(plan, step, () =>
               snoozeThreadMutation({
                 environmentId: target.environmentId,
-                input: { threadId: target.threadId, snoozedUntil: step.snoozedUntil },
+                input: {
+                  threadId: target.threadId,
+                  snoozedUntil: step.snoozedUntil,
+                  untilPullRequestChanges: step.untilPullRequestChanges,
+                },
               }),
             );
             if (result === "wake") return unsnoozeThread(target);

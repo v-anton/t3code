@@ -51,6 +51,7 @@ import type { ThreadListProvider } from "./threadListEnvironments.ts";
 import { filterSearchableThreads, threadSearchMatchKey } from "./threadSearch.ts";
 import {
   canSnooze,
+  canSnoozeUntilPullRequest,
   effectiveSnoozed,
   hasQueuedTurnStart,
   pickSnoozePreset,
@@ -599,6 +600,8 @@ export interface ThreadListGroupHeading {
   readonly pullRequestCount: number;
   /** Every thread under a Snoozed heading wakes at this time. */
   readonly sharedWakeAt: string | null;
+  /** Every thread under the heading has a pull request a snooze can wait for. */
+  readonly allAwaitPullRequest: boolean;
   /** The machines of the threads under the heading, sorted. */
   readonly environmentIds: ReadonlyArray<EnvironmentId>;
   /** `<environment id>:<thread id>` of the threads under the heading, also while collapsed. */
@@ -638,13 +641,14 @@ function snoozeBlockedReason(thread: EnvironmentThreadShell) {
 
 /** Which of a group heading's menu items this connection may use on every machine under it. */
 export function threadGroupHeadingPermissions(input: {
-  readonly heading: Pick<ThreadListGroupHeading, "environmentIds">;
+  readonly heading: Pick<ThreadListGroupHeading, "environmentIds" | "allAwaitPullRequest">;
   readonly canOperate: (environmentId: EnvironmentId) => boolean;
   /** Settle, snooze and their undo, which a triage-only connection may also do. */
   readonly canTriage: (environmentId: EnvironmentId) => boolean;
   readonly pinningEnvironmentIds: ReadonlySet<EnvironmentId>;
   readonly settlementEnvironmentIds: ReadonlySet<EnvironmentId>;
   readonly snoozeEnvironmentIds: ReadonlySet<EnvironmentId>;
+  readonly pullRequestSnoozeEnvironmentIds: ReadonlySet<EnvironmentId>;
 }) {
   const every = (allowed: (environmentId: EnvironmentId) => boolean) =>
     input.heading.environmentIds.every(allowed);
@@ -653,6 +657,9 @@ export function threadGroupHeadingPermissions(input: {
     canPin: every((id) => input.canOperate(id) && input.pinningEnvironmentIds.has(id)),
     canSettle: every((id) => input.canTriage(id) && input.settlementEnvironmentIds.has(id)),
     canSnooze: every((id) => input.canTriage(id) && input.snoozeEnvironmentIds.has(id)),
+    canSnoozeUntilPullRequest:
+      input.heading.allAwaitPullRequest &&
+      every((id) => input.pullRequestSnoozeEnvironmentIds.has(id)),
   };
 }
 
@@ -717,6 +724,7 @@ export function threadGroupHeadingsEqual(a: ThreadListGroupHeading, b: ThreadLis
     a.dot === b.dot &&
     a.pullRequestCount === b.pullRequestCount &&
     a.sharedWakeAt === b.sharedWakeAt &&
+    a.allAwaitPullRequest === b.allAwaitPullRequest &&
     a.environmentIds.join("\n") === b.environmentIds.join("\n") &&
     a.threadKeys.join("\n") === b.threadKeys.join("\n")
   );
@@ -787,6 +795,7 @@ function layoutThreadGroupSection(input: {
             )
               ? wake
               : null,
+          allAwaitPullRequest: canSnoozeUntilPullRequest(members, () => true),
           environmentIds: [...new Set(members.map((member) => member.environmentId))].sort(),
           threadKeys: members.map((member) => `${member.environmentId}:${member.id}`),
         },

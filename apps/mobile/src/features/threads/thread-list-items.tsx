@@ -47,7 +47,11 @@ import { issueChoiceLabels } from "@t3tools/client-runtime/issue-presentation";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { canMarkThreadUnread } from "@t3tools/client-runtime/state/thread-selection";
-import { canSnooze, type SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
+import {
+  canSnooze,
+  canSnoozeUntilPullRequest,
+  type SnoozeChoice,
+} from "@t3tools/client-runtime/state/thread-settled";
 import { shouldRecedeThreadListRow } from "@t3tools/client-runtime/state/thread-status";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import type { MenuAction } from "@react-native-menu/menu";
@@ -165,6 +169,7 @@ import {
 import {
   threadListRowAccessibilityLabel,
   threadListShowMoreAccessibilityLabel,
+  type ThreadListSnoozePresets,
 } from "./threadList";
 import { QueuedMessageIcon } from "./queued-message-icon";
 import { shouldFadeThreadRow } from "./thread-row-emphasis";
@@ -793,8 +798,10 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
   readonly canSettle: boolean;
   /** Every machine under the heading supports snoozing and lets this connection triage. */
   readonly canSnooze: boolean;
+  /** One snooze can wait for the pull requests of every thread under the heading. */
+  readonly canSnoozeUntilPullRequest: boolean;
   /** The snooze choices of the heading's first machine. */
-  readonly snoozePresets: ReadonlyArray<SnoozePreset> | undefined;
+  readonly snoozePresets: ThreadListSnoozePresets | undefined;
   readonly snoozePresetSettings: ReadonlyArray<SnoozePresetSetting> | undefined;
   readonly actions: ThreadGroupHeadingActions;
   /** The projects and machines a new thread in the group can start in. */
@@ -827,6 +834,8 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
   const pinned = heading.section === "pinned";
   const destinations = props.newThreadDestinations;
   const newThreadTitle = gt`New thread in group`;
+  const snoozePresets =
+    props.snoozePresets?.[props.canSnoozeUntilPullRequest ? "withPullRequest" : "timed"] ?? [];
   const menuActions: MenuAction[] = [
     destinations.length > 1
       ? {
@@ -875,7 +884,7 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
           attributes: { disabled: !props.canSnooze },
           // Native submenus do not inherit the parent's disabled state.
           subactions: [
-            ...(props.snoozePresets ?? []).map((preset) => ({
+            ...snoozePresets.map((preset) => ({
               id: `snooze:${preset.id}`,
               title: preset.label,
               subtitle: preset.whenLabel,
@@ -924,12 +933,12 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
     }
     const selection = resolveThreadListSnoozeMenuSelection({
       event,
-      displayedPresets: props.snoozePresets ?? [],
+      displayedPresets: snoozePresets,
       now: new Date(),
       presets: props.snoozePresetSettings,
       resolve: m,
     });
-    if (selection._tag === "selected") run({ snoozedUntil: selection.preset.snoozedUntil });
+    if (selection._tag === "selected") run(selection.preset);
     else if (selection._tag === "expired") {
       Dialog.alert(
         gt`Could not snooze group`,
@@ -1490,7 +1499,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   /** The list's minute when this row last rendered; the row resolves later minutes itself. */
   readonly snoozePresetMinute: string | undefined;
   /** The thread's machine snooze presets resolved at `snoozePresetMinute`. */
-  readonly resolvedSnoozePresets: ReadonlyArray<SnoozePreset> | undefined;
+  readonly resolvedSnoozePresets: ThreadListSnoozePresets | undefined;
   readonly project: EnvironmentProject | null;
   readonly projectDisplayName: string | null;
   /** Projects whose icons the row tries, in order, when its own checkout has none. */
@@ -1519,7 +1528,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   readonly onRenameThread: (thread: EnvironmentThreadShell) => void;
   readonly onRegenerateThreadTitle: (thread: EnvironmentThreadShell) => void;
   readonly onSettleThread: (thread: EnvironmentThreadShell) => Promise<boolean>;
-  readonly onSnoozeThread: (thread: EnvironmentThreadShell, snoozedUntil: string) => void;
+  readonly onSnoozeThread: (thread: EnvironmentThreadShell, choice: SnoozeChoice) => void;
   readonly onUnsnoozeThread: (thread: EnvironmentThreadShell) => void;
   readonly onUnsettleThread: (thread: EnvironmentThreadShell) => void;
   readonly onArchiveThread: (thread: EnvironmentThreadShell) => void;
@@ -1528,6 +1537,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   readonly onSetThreadAutoSettle: (thread: EnvironmentThreadShell, enabled: boolean) => void;
   readonly settlementSupported: boolean;
   readonly snoozeSupported: boolean;
+  readonly pullRequestSnoozeSupported: boolean;
   readonly snoozePresets: ReadonlyArray<SnoozePresetSetting> | undefined;
   readonly pinningSupported: boolean;
   readonly autoSettleOptOutSupported: boolean;
@@ -1776,7 +1786,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     setCustomSnoozeOpen(false);
   }
   const handleSnooze = useCallback(
-    (snoozedUntil: string) => onSnoozeThread(thread, snoozedUntil),
+    (choice: SnoozeChoice) => onSnoozeThread(thread, choice),
     [onSnoozeThread, thread],
   );
   const handleUnsnooze = useCallback(() => onUnsnoozeThread(thread), [onUnsnoozeThread, thread]);
@@ -1817,18 +1827,34 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       ? touchedSnoozeMinute
       : (listSnoozeMinute ?? snoozeGateNow);
   const snoozeSecondary = swipeActions.secondary;
+  const { pullRequestSnoozeSupported } = props;
+  const pullRequestSnooze = canSnoozeUntilPullRequest([thread], () => pullRequestSnoozeSupported);
   const sharedSnoozePresets =
-    snoozeMinute === listSnoozeMinute ? props.resolvedSnoozePresets : undefined;
+    snoozeMinute === listSnoozeMinute
+      ? props.resolvedSnoozePresets?.[pullRequestSnooze ? "withPullRequest" : "timed"]
+      : undefined;
   const snoozePresetSettings = props.snoozePresets;
   const snoozePresets = useMemo(
     () =>
       snoozeSecondary === "snooze" && sharedSnoozePresets
         ? sharedSnoozePresets
         : resolveThreadListSnoozePresets(
-            { secondary: snoozeSecondary, now: snoozeMinute, presets: snoozePresetSettings },
+            {
+              secondary: snoozeSecondary,
+              now: snoozeMinute,
+              presets: snoozePresetSettings,
+              pullRequest: pullRequestSnooze,
+            },
             m,
           ),
-    [m, sharedSnoozePresets, snoozeMinute, snoozePresetSettings, snoozeSecondary],
+    [
+      m,
+      pullRequestSnooze,
+      sharedSnoozePresets,
+      snoozeMinute,
+      snoozePresetSettings,
+      snoozeSecondary,
+    ],
   );
   const refreshSnoozeMinute = () => {
     if (snoozeSecondary !== "snooze") return;
@@ -2225,7 +2251,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         resolve: m,
       });
       if (snoozeSelection._tag === "selected") {
-        handleSnooze(snoozeSelection.preset.snoozedUntil);
+        handleSnooze(snoozeSelection.preset);
       } else if (snoozeSelection._tag === "expired") {
         Dialog.alert(
           gt`Could not snooze thread`,
@@ -2322,6 +2348,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
               secondary: snoozeSecondary,
               now: threadListMinute(new Date().toISOString()),
               presets: snoozePresetSettings,
+              pullRequest: pullRequestSnooze,
             },
             m,
           );
@@ -2884,7 +2911,10 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   return (
     <View collapsable={false} onTouchStart={refreshSnoozeMinute}>
       {customSnoozeOpen && (
-        <CustomSnoozeSheet onClose={() => setCustomSnoozeOpen(false)} onSnooze={handleSnooze} />
+        <CustomSnoozeSheet
+          onClose={() => setCustomSnoozeOpen(false)}
+          onSnooze={(snoozedUntil) => handleSnooze({ snoozedUntil })}
+        />
       )}
       {!primaryAction ? (
         <View style={swipeContainerStyle}>{withMenu(() => {})}</View>

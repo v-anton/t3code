@@ -5,6 +5,7 @@ import {
   threadTitleActions,
   threadTitleDeadline,
 } from "@t3tools/client-runtime/state/thread-list";
+import { canSnoozeUntilPullRequest } from "@t3tools/client-runtime/state/thread-settled";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { msg } from "gt-i18n";
@@ -53,7 +54,15 @@ export function useThreadTitleMenu(
       if (id === pin.id) return void Actions[pin.id](thread);
       if (id === primary.id) return void Actions[primary.id](thread);
       if (id !== snooze.id || !menu.snooze) return;
-      const choices = threadTitleSnoozes(new Date(), config.settings.snoozePresets, m);
+      const choices = threadTitleSnoozes(
+        new Date(),
+        config.settings.snoozePresets,
+        m,
+        canSnoozeUntilPullRequest(
+          [thread],
+          () => config.environment.capabilities.threadSnoozeUntilPullRequest === true,
+        ),
+      );
       const index = await chooseOption(snooze.title, [
         ...choices.map(({ title, subtitle }) => ({
           title: [title, subtitle].filter(Boolean).join(" · "),
@@ -62,11 +71,8 @@ export function useThreadTitleMenu(
         { title: m(msg({ context: "custom snooze time" })`Custom…`), selected: false },
       ]);
       const preset = choices[index];
-      const until =
-        index === choices.length
-          ? await Actions.chooseCustomSnooze()
-          : preset?.pick()?.snoozedUntil;
-      if (!until) {
+      const choice = index === choices.length ? await Actions.chooseCustomSnooze() : preset?.pick();
+      if (!choice) {
         if (preset)
           alert(
             m(msg("Could not snooze thread")),
@@ -83,7 +89,7 @@ export function useThreadTitleMenu(
         alert(m(msg("Could not snooze thread")), m(msg("This action is unavailable.")));
         return;
       }
-      await Actions.snoozeThread(current, until);
+      await Actions.snoozeThread(current, choice);
     },
   };
 }

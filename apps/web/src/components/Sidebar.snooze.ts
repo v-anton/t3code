@@ -1,30 +1,44 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { mSource, msg } from "gt-react";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
+  canSnoozeUntilPullRequest,
   pickSnoozePreset as pickSharedSnoozePreset,
   resolveSnoozePresets as resolveSharedSnoozePresets,
   snoozeWakeLabel,
+  type SnoozeChoice,
   type SnoozePreset,
 } from "@t3tools/client-runtime/state/thread-settled";
 
 import type { MessageResolver } from "../i18n/messages";
 import { getFormattingLocale } from "../i18n/runtime";
 import { appAtomRegistry } from "../rpc/atomRegistry";
+import { readEnvironmentSupportsPullRequestSnooze } from "../state/entities";
 import { serverEnvironment } from "../state/server";
 import { formatShortTimestamp } from "../timestampFormat";
 import { toastManager } from "./ui/toast";
 
-export { snoozeWakeLabel, type SnoozePreset };
+export { snoozeWakeLabel, type SnoozeChoice, type SnoozePreset };
 
-/** The snooze menu for a thread, from its environment's presets, read when the menu opens. */
+/**
+ * The snooze menu for one or more threads, read when the menu opens. Presets sync across
+ * environments, so the first thread's stand for all.
+ */
 export function resolveSnoozePresets(
   now: Date,
   timestampFormat: TimestampFormat,
-  environmentId: EnvironmentId,
+  threads: ReadonlyArray<EnvironmentThreadShell>,
   resolve: MessageResolver = mSource,
 ): ReadonlyArray<SnoozePreset> {
-  return resolveSharedSnoozePresets(now, snoozeOptions(timestampFormat, environmentId), resolve);
+  return resolveSharedSnoozePresets(
+    now,
+    {
+      ...snoozeOptions(timestampFormat, threads[0]!.environmentId),
+      pullRequest: canSnoozeUntilPullRequest(threads, readEnvironmentSupportsPullRequestSnooze),
+    },
+    resolve,
+  );
 }
 
 /** A shown menu choice as picked; see the shared `pickSnoozePreset`. */

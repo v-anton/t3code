@@ -5,6 +5,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 // The thread route loads ChatView lazily; its first transform would eat the test's timeout.
 import "~/components/ChatView";
 import {
+  dispatchedCommands,
   ENVIRONMENT_ID,
   installFakeEnvironment,
   threadWithHistory,
@@ -72,4 +73,51 @@ it("keeps custom thread shortcuts working after the composer takes focus", async
   input.focus();
   await userEvent.keyboard("{Meta>}1{/Meta}");
   expect(app.router.history.location.pathname).toBe(path(second.id));
+});
+
+it("snoozes a thread until its pull request changes, only where it has one", async () => {
+  const waiting = {
+    ...threadWithHistory("thread-with-pr", 1),
+    pullRequests: [
+      {
+        host: "github.com",
+        repository: "example/repo",
+        number: 42,
+        url: "https://github.com/example/repo/pull/42",
+        source: "manual" as const,
+        linkedAt: "2026-03-17T19:12:28.000Z",
+        snapshot: null,
+        stack: null,
+      },
+    ],
+  };
+  const plain = threadWithHistory("thread-without-pr", 1);
+  using _environment = installFakeEnvironment([waiting, plain], { acceptCommands: true });
+  await page.viewport(1400, 900);
+  await using app = await openApp(`/${ENVIRONMENT_ID}/${waiting.id}`);
+  const openSnoozeMenu = async (threadId: string) => {
+    const row = page.getByTestId("sidebar-row-card").filter({ hasText: threadId });
+    await userEvent.hover(row);
+    await userEvent.click(row.getByRole("button", { name: "Snooze thread" }));
+    await expect.element(page.getByRole("menuitem", { name: /Custom/ })).toBeVisible();
+  };
+  const option = page.getByRole("menuitem", { name: /Until pull request changes/ });
+
+  await openSnoozeMenu(plain.id);
+  expect(option.elements()).toHaveLength(0);
+  await userEvent.keyboard("{Escape}");
+
+  await openSnoozeMenu(waiting.id);
+  await userEvent.click(option);
+  await vi.waitFor(() =>
+    expect(dispatchedCommands()).toContainEqual(
+      expect.objectContaining({
+        type: "thread.snooze",
+        threadId: waiting.id,
+        untilPullRequestChanges: true,
+      }),
+    ),
+  );
+  await app.router.navigate({ href: `/${ENVIRONMENT_ID}/${waiting.id}` });
+  await expect.element(page.getByText("Snoozed until pull request changes")).toBeVisible();
 });

@@ -1,9 +1,8 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
-import { awaitablePullRequests } from "../threadPullRequests.ts";
 import { threadRuntimeCanArchive } from "./models.ts";
 import type { EnvironmentThreadShell } from "./shell.ts";
-import { canSnooze, effectiveSnoozed } from "./threadSettled.ts";
+import { canSnooze, canSnoozeUntilPullRequest, effectiveSnoozed } from "./threadSettled.ts";
 
 export type ThreadSelectionState =
   | { readonly active: false }
@@ -150,7 +149,7 @@ export function resolveBulkThreadActions(input: {
   readonly now: string;
   readonly settlementEnvironmentIds: ReadonlySet<EnvironmentId>;
   readonly snoozeEnvironmentIds: ReadonlySet<EnvironmentId>;
-  readonly pullRequestSnoozeEnvironmentIds?: ReadonlySet<EnvironmentId>;
+  readonly pullRequestSnoozeEnvironmentIds: ReadonlySet<EnvironmentId>;
   readonly pinningEnvironmentIds: ReadonlySet<EnvironmentId>;
   readonly titleRegenerationEnvironmentIds: ReadonlySet<EnvironmentId>;
   readonly canOperateEnvironment: (environmentId: EnvironmentId) => boolean;
@@ -228,13 +227,9 @@ export function resolveBulkThreadActions(input: {
     settle,
     unsettle,
     snooze,
-    snoozeUntilPullRequest:
-      snooze.length > 0 &&
-      snooze.every(
-        (thread) =>
-          input.pullRequestSnoozeEnvironmentIds?.has(thread.environmentId) === true &&
-          awaitablePullRequests(thread).length > 0,
-      ),
+    snoozeUntilPullRequest: canSnoozeUntilPullRequest(snooze, (environmentId) =>
+      input.pullRequestSnoozeEnvironmentIds.has(environmentId),
+    ),
     unsnooze,
     pin,
     unpin,
