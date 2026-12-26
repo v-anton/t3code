@@ -263,7 +263,7 @@ function leftToCoordinatorUntil(ask: ThreadAsk, coordinator: TaskCoordinator): n
  * nobody known here can answer for the user. `heldUntil` hears when a question held back for
  * now becomes the user's.
  */
-export function asksForUser(
+function asksForUser(
   thread: OrchestrationV2ThreadShell,
   coordinator: TaskCoordinator | undefined,
   now: number,

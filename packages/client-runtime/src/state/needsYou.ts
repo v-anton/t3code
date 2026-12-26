@@ -39,7 +39,7 @@ import {
 import type { AskingThread, AskingThreadParent } from "./threadShell.ts";
 
 /** The queue's sections, in the order it lists them. */
-export const NEEDS_YOU_SECTIONS = [
+const NEEDS_YOU_SECTIONS = [
   "approvals",
   "questions",
   "workflows",

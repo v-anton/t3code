@@ -219,7 +219,7 @@ export function needsYouSession(session: NeedsYouSession, event: NeedsYouEvent):
 }
 
 /** The provider that asked can no longer take the answer, so the user goes to the thread. */
-export const needsYouNotResumable = (body: NeedsYouBody | null | undefined): boolean =>
+const needsYouNotResumable = (body: NeedsYouBody | null | undefined): boolean =>
   (body?.kind === "approval" && body.approval.responseCapability === "not_resumable") ||
   (body?.kind === "question" && body.question.responseCapability === "not_resumable");
 
