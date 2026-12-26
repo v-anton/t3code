@@ -6,6 +6,7 @@ import {
   DesktopEnvironmentBootstrapSchema,
   DesktopMediaReadSchema,
   DesktopThemeSchema,
+  DesktopUserPresenceSchema,
   PickedThemeFileSchema,
   PickFolderOptionsSchema,
   PRIMARY_LOCAL_ENVIRONMENT_ID,
@@ -48,6 +49,7 @@ import * as ElectronShell from "../../electron/ElectronShell.ts";
 import * as ElectronTheme from "../../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
 import * as WslImagePaste from "../../window/WslImagePaste.ts";
+import * as DesktopUserPresence from "../../window/DesktopUserPresence.ts";
 import * as DesktopWindow from "../../window/DesktopWindow.ts";
 import * as Electron from "electron";
 import { msg } from "gt-i18n";
@@ -187,6 +189,15 @@ export const getPreferredSystemLanguages = DesktopIpc.makeSyncIpcMethod({
   handler: Effect.fn("desktop.ipc.window.getPreferredSystemLanguages")(function* () {
     const electronApp = yield* ElectronApp.ElectronApp;
     return yield* electronApp.preferredSystemLanguages;
+  }),
+});
+
+export const getUserPresence = DesktopIpc.makeSyncIpcMethod({
+  channel: IpcChannels.GET_USER_PRESENCE_CHANNEL,
+  result: DesktopUserPresenceSchema,
+  handler: Effect.fn("desktop.ipc.window.getUserPresence")(function* () {
+    const userPresence = yield* DesktopUserPresence.DesktopUserPresence;
+    return yield* userPresence.current;
   }),
 });
 
