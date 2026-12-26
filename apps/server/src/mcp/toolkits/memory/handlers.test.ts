@@ -45,7 +45,6 @@ import { MemoryToolkit } from "./tools.ts";
 const environmentId = EnvironmentId.make("env-local");
 const decodeFailure = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
-/** Whichever fields the action answers with, or those of its failure. */
 interface MemoryReply {
   readonly hits?: ReadonlyArray<MemorySearchHit["card"] & { readonly score: number }>;
   readonly memories?: ReadonlyArray<MemoryRecord>;
@@ -54,7 +53,6 @@ interface MemoryReply {
 }
 const REPOSITORY = "github.com/acme/app";
 
-// Two checkouts of one repository, and a folder without a remote.
 const projects = {
   app: ProjectId.make("project:app"),
   appCopy: ProjectId.make("project:app-copy"),
@@ -88,7 +86,6 @@ const layerSupport = Layer.mergeAll(MemoryService.layer, layerIdentities).pipe(
 const threadOf = (name: string) => ThreadId.make(`thread:${name}`);
 const runOf = (name: string) => RunId.make(`run:${name}`);
 
-/** Serves the memory tool on a real `/mcp`, with an agent in a live run of each project. */
 const serve = Effect.gen(function* () {
   const support = yield* Layer.build(layerSupport);
   const registryContext = yield* Layer.build(McpSessionRegistry.layer).pipe(
@@ -255,7 +252,6 @@ const serve = Effect.gen(function* () {
       rpc(caller, "tools/list", {}).pipe(
         Effect.map(({ result }) => result?.tools?.map(({ name }) => name)),
       ),
-    /** The tool's result, or what it failed with. */
     call: (caller: Caller, input: object) =>
       rpc(caller, "tools/call", { name: "t3_memory", arguments: input }).pipe(
         Effect.map(
@@ -335,7 +331,6 @@ it.effect("shares a memory with the repository's threads until an agent forgets 
   }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
 );
 
-// A full-access link is not fenced: its agents already run as this environment's user.
 it.effect("lets a link below full access read memories but not change them", () =>
   Effect.gen(function* () {
     const { settings, call } = yield* serve;
@@ -388,7 +383,6 @@ it.effect("follows the calling thread's own switch and its project's Labs settin
     yield* memories.setThreadOptOut(threadOf("notes"), false);
     expect(yield* offered).toEqual({ app: [], notes: ["t3_memory"], link: ["t3_memory"] });
 
-    // Guest-shared and subagent threads never see or reach t3_memory even when memory is on.
     yield* settings.updateSettings({
       memory: { enabled: true },
       projectSettingsOverrides: { [projects.app]: { memoryEnabled: true } },
@@ -400,7 +394,6 @@ it.effect("follows the calling thread's own switch and its project's Labs settin
       message: "Tool 't3_memory' not found",
     });
 
-    // The handler refuses a call that gets past the listing.
     const refused = yield* Effect.gen(function* () {
       const toolkit = yield* MemoryToolkit;
       return yield* toolkit

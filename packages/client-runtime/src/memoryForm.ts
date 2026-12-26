@@ -130,7 +130,6 @@ export function memoryUpdateInput(draft: MemoryDraft, memory: MemoryRecord): Mem
     ...(draft.pinned === memory.pinned ? {} : { pinned: draft.pinned }),
     ...(draft.symbols === before.symbols ? {} : { symbols: terms(draft.symbols) }),
     ...(draft.cues === before.cues ? {} : { cues: terms(draft.cues) }),
-    // Someone who edited a memory has read it.
     ...(memory.reviewedAt === null ? { reviewed: true } : {}),
   };
 }

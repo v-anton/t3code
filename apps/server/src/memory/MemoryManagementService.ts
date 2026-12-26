@@ -150,7 +150,6 @@ const make = Effect.gen(function* () {
   ) {
     if (sourcePath !== undefined) {
       const expanded = expandHomePath(sourcePath, yield* HostProcess.HomeDirectory);
-      // A relative path would start from wherever the server happened to be launched.
       return path.isAbsolute(expanded)
         ? expanded
         : yield* new MemoryImportPathError({ sourcePath });

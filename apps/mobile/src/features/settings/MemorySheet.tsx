@@ -33,11 +33,9 @@ const SCOPE_TYPES = ["project", "path", "global"] as const;
 export interface MemoryForm {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId | null;
-  /** Null to add one. */
   readonly memory: MemoryRecord | null;
 }
 
-/** Adds a memory, or edits one. Without a project, a new memory applies to all of them. */
 export function MemorySheet({
   form: { environmentId, projectId, memory },
   onClose,

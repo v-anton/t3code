@@ -184,7 +184,6 @@ export class MemoryService extends Context.Service<
       },
       MemoryStorageError | MemoryIoError
     >;
-    /** Whether the user turned memory off for this one thread. */
     readonly isThreadOptedOut: (threadId: ThreadId) => Effect.Effect<boolean, MemoryStorageError>;
     /** The thread does not have to exist yet, so it can start without memory. */
     readonly setThreadOptOut: (
@@ -221,7 +220,6 @@ const decodeCards = Schema.decodeUnknownEffect(
 );
 type Candidate = Effect.Success<ReturnType<typeof decodeCards>>[number];
 
-/** The scope columns. A path that names the project root is a project scope. */
 const scopeColumns = (scope: MemoryScope) => {
   if (scope.type === "global") return { type: "global", key: "", pathPrefix: null };
   const pathPrefix = scope.type === "path" ? normalizePathPrefix(scope.pathPrefix) : "";
@@ -250,10 +248,6 @@ const boostOf = (
   );
 };
 
-/**
- * Adds a word match, weighted by how much of the query it covers, to a substring match on the
- * title and symbols. Returns 0 for a memory too weakly related to show.
- */
 const relevance = (
   { memory, cues, lexical }: Candidate,
   terms: ReadonlyArray<string>,
@@ -293,7 +287,6 @@ const isDomainError = Schema.is(
   Schema.Union([MemoryStorageError, MemoryNotFoundError, MemoryIoError]),
 );
 
-/** Wraps database and row decoding failures, and passes domain errors through. */
 const storageErrors =
   (operation: string) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -460,10 +453,8 @@ const make = Effect.gen(function* () {
         }
 
         const uuid = yield* random.uuidV4();
-        // Hints and the index spend their byte budget on IDs, so a memory gets a short one.
         const id = MemoryId.make(`mem_${uuid.replaceAll("-", "").slice(0, 12)}`);
         const scope = scopeColumns(input.scope);
-        // What the user typed needs no review.
         const reviewedAt = origin === "user_ui" ? at : null;
         yield* sql`
           INSERT INTO memories (
@@ -498,12 +489,10 @@ const make = Effect.gen(function* () {
       });
       return yield* sql.withTransaction(write);
     },
-    // The transaction just wrote the record it reads back, so a missing one is a defect.
     Effect.catchTags({ MemoryNotFoundError: Effect.die }),
     storageErrors("save"),
   );
 
-  /** Every memory related to the query, best first. */
   const rank = Effect.fn("MemoryService.rank")(function* (input: {
     readonly query: string;
     readonly scopeKey?: string | undefined;
@@ -648,7 +637,6 @@ const make = Effect.gen(function* () {
       const at = yield* nowIso;
       const reviewedAt =
         reviewed === undefined ? current.reviewedAt : reviewed ? (current.reviewedAt ?? at) : null;
-      // A review alone does not make the memory newer, as with `markReviewed`.
       const updatedAt = Object.keys(changes).length === 0 ? current.updatedAt : at;
       yield* sql`
           UPDATE memories
@@ -678,11 +666,9 @@ const make = Effect.gen(function* () {
     function* ({ id, reason, actor = SYSTEM_ACTOR }) {
       const write = Effect.gen(function* () {
         const current = yield* requireRecord(id);
-        // Repeating it would restart the wait before the memory is deleted.
         if (current.status === "retracted") return current;
         const at = yield* nowIso;
         yield* sql`UPDATE memories SET status = 'retracted', updated_at = ${at} WHERE id = ${id}`;
-        // People retract a memory because it holds a secret, and the reason can repeat it.
         const safe =
           reason !== undefined &&
           detectMemorySecret({ title: "", summary: "", body: reason }) === null;
@@ -819,7 +805,6 @@ const make = Effect.gen(function* () {
       yield* sql`DELETE FROM memories WHERE id IN (${ids})`;
       return expired.length;
     });
-    // One transaction per batch, so a large cleanup does not hold the writer throughout.
     const drain = Effect.fn("MemoryService.drainRetention")(function* <E, R>(
       batch: Effect.Effect<number, E, R>,
     ) {

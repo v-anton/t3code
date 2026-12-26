@@ -188,7 +188,6 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
   },
 ];
 
-/** Sidebar groups. Secrets and Memory show only when some environment uses them. */
 export function settingsNavGroups(
   hasSecretProvidersEnvironment: boolean,
   hasMemoryEnvironment: boolean,
@@ -691,7 +690,6 @@ const SETTINGS_SEARCH_ITEMS = [
     id: "memory-auto-capture",
     title: msg("Auto-capture from finished threads"),
     to: "/settings/labs",
-    // The rows below show only while memory is on, so search lands on the switch that turns it on.
     targetId: "universal-memory-beta",
     scope: "environment-defaults",
     searchTerms: [msg("memory memories learn extract automatically background model")],

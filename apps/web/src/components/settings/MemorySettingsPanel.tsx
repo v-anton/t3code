@@ -110,7 +110,6 @@ function MemoryManager({
       input: { ...target, ...filter, status: "active", limit: MEMORY_LIST_LIMIT },
     }),
   );
-  // The rows stay while another filter loads, so the page does not flash.
   const [lastList, setLastList] = useState<MemoryListRpcResult | null>(null);
   if (list.data !== null && list.data !== lastList) setLastList(list.data);
   const loaded = list.data ?? lastList;
@@ -265,7 +264,6 @@ function MemoryManager({
           environmentId={environmentId}
           projectId={projectId}
           memory={dialog.memory}
-          // A save that finishes after this dialog was replaced leaves the new one open.
           onClose={() => setDialog((current) => (current === dialog ? null : current))}
         />
       )}
@@ -299,7 +297,6 @@ function useMemoryCommands(environmentId: EnvironmentId): Omit<MemoryActions, "e
   };
 }
 
-/** Memories stay readable while memory is off, so the page says that agents don't use them. */
 function MemoryOffNotice({
   environment,
   projectId,

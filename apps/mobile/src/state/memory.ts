@@ -22,7 +22,6 @@ export const useNewMemoryCount = () => useAtomValue(memoryStatus.newCountAtom);
 
 const NOT_PAUSABLE_ATOM = Atom.make<boolean | null>(null);
 
-/** Null where there is nothing to pause: see `threadPausedAtom`. */
 export function useThreadMemoryPaused(
   thread: Pick<EnvironmentThreadShell, "environmentId" | "id" | "projectId"> | null,
 ): boolean | null {

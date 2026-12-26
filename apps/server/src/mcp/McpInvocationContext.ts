@@ -176,10 +176,6 @@ export interface McpInvocationScope {
   readonly workflows?: boolean;
   /** True while Labs → Thread groups is on here; `/mcp` reads it per request. Unset is off. */
   readonly threadGroups?: boolean;
-  /**
-   * True while Labs → Memory is on for the calling thread's project, or here for a client outside
-   * a thread; `/mcp` reads it per request. Unset is off.
-   */
   readonly memory?: boolean;
   /**
    * The origin this `/mcp` request reached, e.g. a T3 Connect tunnel. Hosted clients cannot
@@ -284,7 +280,6 @@ export const hiddenWhileThreadGroupsOff = (): boolean => {
   return scope?.threadGroups === true;
 };
 
-/** `McpSchema.EnabledWhen` for the memory tool. Discovery only: the handler refuses the call too. */
 export const hiddenWhileMemoryOff = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);

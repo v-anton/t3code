@@ -5,61 +5,84 @@ import type * as Statement from "effect/sql/Statement";
 
 import { splitIdentifiers } from "./memoryText.ts";
 
-/** Undoes what a run remembered. Run in order, in the transaction that rolls the run back. */
+const supersededChainCte = (sql: SqlClient.SqlClient, runId: RunId) => sql`
+  WITH RECURSIVE
+    chain(start_id, end_id) AS (
+      SELECT id, id FROM memories
+      WHERE source_run_id = ${runId} AND status IN ('active', 'superseded')
+      UNION
+      SELECT chain.start_id, memories.superseded_by
+      FROM chain JOIN memories ON memories.id = chain.end_id
+      WHERE memories.source_run_id = ${runId} AND memories.status = 'superseded'
+    ),
+    replaced(id, end_id, undone) AS (
+      SELECT earlier.id, ending.id, ending.source_run_id IS ${runId}
+      FROM chain
+      JOIN memories AS ending ON ending.id = chain.end_id
+      JOIN memories AS earlier ON earlier.superseded_by = chain.start_id
+      WHERE earlier.status = 'superseded' AND earlier.source_run_id IS NOT ${runId}
+        AND (ending.source_run_id IS NOT ${runId} OR ending.status = 'active')
+    )
+`;
+
+const auditRevivedPredecessors = (
+  sql: SqlClient.SqlClient,
+  chain: Statement.Statement<unknown>,
+  occurredAt: string,
+) => sql`
+  ${chain}
+  INSERT INTO memory_audit_log (memory_id, action, actor, created_at)
+  SELECT id, 'revived', 'system', ${occurredAt} FROM replaced WHERE undone
+`;
+
+const repointMidChainPredecessors = (
+  sql: SqlClient.SqlClient,
+  chain: Statement.Statement<unknown>,
+) => sql`
+  ${chain}
+  UPDATE memories
+  SET superseded_by = (SELECT end_id FROM replaced WHERE replaced.id = memories.id)
+  WHERE id IN (SELECT id FROM replaced WHERE NOT undone)
+`;
+
+const reviveUndonePredecessors = (
+  sql: SqlClient.SqlClient,
+  chain: Statement.Statement<unknown>,
+  occurredAt: string,
+) => sql`
+  ${chain}
+  UPDATE memories
+  SET status = 'active', superseded_by = NULL, updated_at = ${occurredAt}
+  WHERE id IN (SELECT id FROM replaced WHERE undone)
+`;
+
+const auditRolledBackMemories = (sql: SqlClient.SqlClient, runId: RunId, occurredAt: string) => sql`
+  INSERT INTO memory_audit_log (memory_id, action, actor, created_at)
+  SELECT id, 'rolled_back', 'system', ${occurredAt} FROM memories
+  WHERE source_run_id = ${runId} AND status IN ('active', 'superseded')
+`;
+
+const markRunMemoriesRolledBack = (
+  sql: SqlClient.SqlClient,
+  runId: RunId,
+  occurredAt: string,
+) => sql`
+  UPDATE memories SET status = 'rolled_back', updated_at = ${occurredAt}
+  WHERE source_run_id = ${runId} AND status IN ('active', 'superseded')
+`;
+
 export const rollbackMemoriesForRunStatements = (
   sql: SqlClient.SqlClient,
   input: { readonly runId: RunId; readonly occurredAt: string },
 ): ReadonlyArray<Statement.Statement<unknown>> => {
   const { runId, occurredAt } = input;
-  // A run can replace its own memory, and runs roll back oldest first. So an earlier memory follows
-  // the run's replacements to the last one: undone with it, the earlier memory is active again;
-  // replaced by a later run, that later memory now replaces the earlier one.
-  const replaced = sql`
-    WITH RECURSIVE
-      chain(start_id, end_id) AS (
-        SELECT id, id FROM memories
-        WHERE source_run_id = ${runId} AND status IN ('active', 'superseded')
-        UNION
-        SELECT chain.start_id, memories.superseded_by
-        FROM chain JOIN memories ON memories.id = chain.end_id
-        WHERE memories.source_run_id = ${runId} AND memories.status = 'superseded'
-      ),
-      replaced(id, end_id, undone) AS (
-        SELECT earlier.id, ending.id, ending.source_run_id IS ${runId}
-        FROM chain
-        JOIN memories AS ending ON ending.id = chain.end_id
-        JOIN memories AS earlier ON earlier.superseded_by = chain.start_id
-        WHERE earlier.status = 'superseded' AND earlier.source_run_id IS NOT ${runId}
-          AND (ending.source_run_id IS NOT ${runId} OR ending.status = 'active')
-      )
-  `;
+  const chain = supersededChainCte(sql, runId);
   return [
-    sql`
-      ${replaced}
-      INSERT INTO memory_audit_log (memory_id, action, actor, created_at)
-      SELECT id, 'revived', 'system', ${occurredAt} FROM replaced WHERE undone
-    `,
-    sql`
-      ${replaced}
-      UPDATE memories
-      SET superseded_by = (SELECT end_id FROM replaced WHERE replaced.id = memories.id)
-      WHERE id IN (SELECT id FROM replaced WHERE NOT undone)
-    `,
-    sql`
-      ${replaced}
-      UPDATE memories
-      SET status = 'active', superseded_by = NULL, updated_at = ${occurredAt}
-      WHERE id IN (SELECT id FROM replaced WHERE undone)
-    `,
-    sql`
-      INSERT INTO memory_audit_log (memory_id, action, actor, created_at)
-      SELECT id, 'rolled_back', 'system', ${occurredAt} FROM memories
-      WHERE source_run_id = ${runId} AND status IN ('active', 'superseded')
-    `,
-    sql`
-      UPDATE memories SET status = 'rolled_back', updated_at = ${occurredAt}
-      WHERE source_run_id = ${runId} AND status IN ('active', 'superseded')
-    `,
+    auditRevivedPredecessors(sql, chain, occurredAt),
+    repointMidChainPredecessors(sql, chain),
+    reviveUndonePredecessors(sql, chain, occurredAt),
+    auditRolledBackMemories(sql, runId, occurredAt),
+    markRunMemoriesRolledBack(sql, runId, occurredAt),
   ];
 };
 
@@ -124,7 +147,6 @@ const insertIndexed = (
     ]),
   );
 
-/** Call before the memories' rows are deleted. */
 export const unindexMemories = (
   sql: SqlClient.SqlClient,
   indexes: MemoryIndexes,
@@ -135,7 +157,6 @@ export const unindexMemories = (
     ...(indexes.trigram ? [sql`DELETE FROM memories_trigram WHERE rowid IN (${rowids})`] : []),
   ]);
 
-/** Indexes what the memory's row now holds. Call it in the transaction that wrote the row. */
 export const reindexMemory = Effect.fn("MemorySearchIndex.reindex")(function* (
   sql: SqlClient.SqlClient,
   indexes: MemoryIndexes,
@@ -147,13 +168,11 @@ export const reindexMemory = Effect.fn("MemorySearchIndex.reindex")(function* (
 
 const REBUILD_BATCH = 500;
 
-/** Refills the search indexes from the memories table. A database without them is left alone. */
 export const rebuildMemorySearch = Effect.fn("MemorySearchIndex.rebuild")(function* (
   sql: SqlClient.SqlClient,
 ) {
   const indexes = yield* readMemoryIndexes(sql);
   if (!indexes.words && !indexes.trigram) return;
-  // One transaction: an interrupt between clear and refill would leave an empty index.
   yield* sql.withTransaction(
     Effect.gen(function* () {
       if (indexes.words) yield* sql`DELETE FROM memories_fts`;

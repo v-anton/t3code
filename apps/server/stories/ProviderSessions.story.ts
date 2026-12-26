@@ -166,7 +166,6 @@ describe("Spec: Provider Sessions", () => {
       Story.emit(Provider.turnCompleted(t1)),
       Story.emit(Provider.streamEnded(t1)),
 
-      // A resumed native session still holds its index. One that is gone takes the index with it.
       Story.when(Thread.send(t1, "five")),
       Story.call(Provider.resumeThread, { threadId: t1 }),
       Story.succeed(Provider.resumeThread),

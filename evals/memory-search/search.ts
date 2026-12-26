@@ -1,5 +1,3 @@
-// Runs the cases through the real memory service: saves a corpus into the server's own database,
-// rolls a run back through the projection store, then searches it.
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { type MemoryId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -26,9 +24,7 @@ export const CaseResult = Schema.Struct({
   id: Schema.String,
   category: Schema.Literals(categories),
   query: Schema.String,
-  /** The expected memory's place, from 1, or null when it is not listed or none is expected. */
   rank: Schema.NullOr(Schema.Number),
-  /** Listed memories that must not be. */
   leaked: Schema.Array(Schema.String),
   hits: Schema.Array(Schema.String),
   ms: Schema.Number,
@@ -36,7 +32,6 @@ export const CaseResult = Schema.Struct({
 type CaseResult = typeof CaseResult.Type;
 
 const Share = Schema.NullOr(Schema.Number);
-/** A metric is null when the run left out the cases it needs. */
 export const Metrics = Schema.Struct({
   recallAt1: Share,
   recallAt5: Share,
@@ -66,7 +61,6 @@ export const THRESHOLDS = {
 >;
 type Gate = keyof typeof THRESHOLDS;
 
-/** The metrics that miss their threshold. A null metric is not graded. */
 export const gradeMetrics = (metrics: Metrics): ReadonlyArray<Gate> =>
   (Object.keys(THRESHOLDS) as Gate[]).filter((gate) => {
     const value = metrics[gate];
@@ -87,7 +81,6 @@ const NOW = DateTime.makeUnsafe("2026-12-25T12:00:00Z");
 const threadId = ThreadId.make("thread");
 const runId = RunId.make("rolled-back-run");
 
-/** Saves the corpus and returns each memory's key by its ID. */
 const seed = Effect.fn("memorySearch.seed")(function* (scale: number) {
   const memories = yield* MemoryService.MemoryService;
   const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -104,7 +97,6 @@ const seed = Effect.fn("memorySearch.seed")(function* (scale: number) {
       ...(supersedesId === undefined ? {} : { supersedesId }),
       ...(rolledBack === true ? { provenance: { threadId, runId, runOrdinal: 1 } } : {}),
     });
-    // A folded or refused memory would leave the corpus smaller than the scale it reports.
     const expected = supersedes === undefined ? "created" : "superseded";
     if (result.outcome !== expected) {
       return yield* Effect.die(`${key} was ${result.outcome}, not ${expected}`);
@@ -130,7 +122,6 @@ const measure = (results: ReadonlyArray<CaseResult>): Metrics => {
     mean(rows.map((row) => Number(test(row))));
   const within = (rows: ReadonlyArray<CaseResult>, places: number) =>
     shareOf(rows, ({ rank }) => rank !== null && rank <= places);
-  // The overall bars assume every category, so a run of one category has no overall score.
   const answerable = categories.every((category) => of(category).length > 0)
     ? results.filter((result) => result.category !== "negative")
     : [];
@@ -141,7 +132,6 @@ const measure = (results: ReadonlyArray<CaseResult>): Metrics => {
     mrr: mean(answerable.map(({ rank }) => (rank === null ? 0 : 1 / rank))),
     exact: within(of("exact"), 5),
     paraphrase: within(of("paraphrase"), 5),
-    // Its look-alikes also fit in five rows, so only the first row shows that the scope decided.
     scoped: shareOf(of("scoped"), ({ rank, leaked }) => rank === 1 && leaked.length === 0),
     contradiction: within(of("contradiction"), 5),
     contradictionLeakRate: shareOf(of("contradiction"), ({ leaked }) => leaked.length > 0),
@@ -151,10 +141,6 @@ const measure = (results: ReadonlyArray<CaseResult>): Metrics => {
   };
 };
 
-/**
- * Searches a corpus of `scale` active memories. Memory ages come from a fixed clock, so scores are
- * the same on every run. Latency comes from the caller's clock.
- */
 export const runCases = Effect.fn("memorySearch.runCases")(function* (
   scale: number,
   cases: ReadonlyArray<SearchCase>,
@@ -168,7 +154,6 @@ export const runCases = Effect.fn("memorySearch.runCases")(function* (
       const startedAt = stopwatch.monotonicTimeNanosUnsafe();
       const found = yield* memories.search({
         query,
-        // The most a caller can ask for, so a stale memory cannot hide below the default five.
         limit: 20,
         ...(scopeKey === undefined ? {} : { scopeKey }),
         ...(pathPrefix === undefined ? {} : { cwdPath: pathPrefix }),

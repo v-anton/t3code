@@ -18,7 +18,6 @@ import {
   createEnvironmentRpcQueryAtomFamily,
 } from "./runtime.ts";
 
-// Every open list and search filters differently, so a change bumps this instead of naming them.
 const memoryRevisions = Atom.family((_environmentId: EnvironmentId) =>
   Atom.make(0).pipe(Atom.keepAlive),
 );
@@ -40,14 +39,12 @@ export function createMemoryEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
 ) {
   const refreshTrigger = ({ environmentId }: EnvironmentTarget) => memoryRevisions(environmentId);
-  // In order per environment, so a quick pin and unpin ends the way the user left it.
   const mutation = {
     scheduler: createAtomCommandScheduler(),
     concurrency: {
       mode: "serial" as const,
       key: ({ environmentId }: EnvironmentTarget) => environmentId,
     },
-    // On failure too: a lost reply can hide a change the server made.
     onSettled: bump(memoryRevisions),
   };
   return {
@@ -112,7 +109,6 @@ export function createMemoryEnvironmentAtoms<R, E>(
 
 type MemoryConfig = { readonly settings: ServerSettings } | null | undefined;
 
-/** Whether memory is on for a project, which can differ from its environment. */
 export const isMemoryEnabledForProject = (
   config: MemoryConfig,
   projectId: ProjectId | null,
@@ -141,7 +137,6 @@ export function createMemoryStatusAtoms(input: {
   readonly serverConfigsAtom: Atom.Atom<ReadonlyMap<EnvironmentId, NonNullable<MemoryConfig>>>;
   readonly connectedEnvironmentIdsAtom: Atom.Atom<ReadonlyArray<EnvironmentId>>;
 }) {
-  // A key rather than a list, so a settings push that leaves memory alone renders nothing again.
   const environmentsKeyAtom = Atom.make((get) => {
     const configs = get(input.serverConfigsAtom);
     return get(input.connectedEnvironmentIdsAtom)
@@ -197,7 +192,6 @@ export function createMemoryStatusAtoms(input: {
   };
 }
 
-/** The agents that keep a memory of their own and follow `nativeMode`. */
 const NATIVE_MEMORY_DRIVERS: ReadonlySet<ProviderDriverKind> = new Set([
   ProviderDriverKind.make("claudeAgent"),
   ProviderDriverKind.make("githubCopilot"),
@@ -206,7 +200,6 @@ const NATIVE_MEMORY_DRIVERS: ReadonlySet<ProviderDriverKind> = new Set([
 export const hasNativeMemoryMode = (driver: ProviderDriverKind): boolean =>
   NATIVE_MEMORY_DRIVERS.has(driver);
 
-/** An environment's enabled agents that follow `nativeMode`, by the name the user gave them. */
 export const nativeMemoryAgents = (providers: ReadonlyArray<ServerProvider>) =>
   providers
     .filter((provider) => provider.enabled && hasNativeMemoryMode(provider.driver))
@@ -246,7 +239,6 @@ export function memoryManagerTargets<
   return inUse.length > 0 ? inUse : targets;
 }
 
-/** Matches the server's `unreviewedCount`: a memory that is gone needs no review. */
 const isUnreviewed = (memory: MemoryRecord) =>
   memory.status === "active" && memory.reviewedAt === null;
 
@@ -280,7 +272,6 @@ export function filterMemories(
   });
 }
 
-/** Pinned first, then the most recently changed. */
 export const sortMemoriesForManager = (
   memories: ReadonlyArray<MemoryRecord>,
 ): ReadonlyArray<MemoryRecord> =>
@@ -291,10 +282,6 @@ export const sortMemoriesForManager = (
       a.id.localeCompare(b.id),
   );
 
-/**
- * What a search shows of a loaded list: the server's matches in its order, then the rest that hold
- * every word. The server returns only its best few, and nothing yet while it is still searching.
- */
 function searchLoadedMemories(
   memories: ReadonlyArray<MemoryRecord>,
   hits: ReadonlyArray<MemorySearchHit>,
@@ -310,7 +297,6 @@ export const MEMORY_LIST_LIMIT = 500;
 export const MEMORY_SEARCH_LIMIT = 20;
 const MEMORY_SEARCH_MAX_CHARS = 400;
 
-/** What was typed as a search the server accepts. */
 export const memorySearchText = (typed: string) =>
   typed.trim().slice(0, MEMORY_SEARCH_MAX_CHARS).trim();
 

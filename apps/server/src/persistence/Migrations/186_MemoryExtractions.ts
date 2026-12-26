@@ -1,9 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
-// One row per model call: it counts toward the daily cap, and once completed it records how far
-// into the thread memories were extracted. In memory only, a restart would reset the cap and read
-// old runs again, bringing back memories the user retracted.
 export default Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`

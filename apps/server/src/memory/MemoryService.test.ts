@@ -51,7 +51,6 @@ const fromRun = (ordinal: number) => ({
   provenance: { threadId, runId: runIdOf(ordinal), runOrdinal: ordinal },
 });
 
-/** Saves a memory that is expected to be stored, and returns its record. */
 const remember = Effect.fn("remember")(function* (input: MemorySaveInput) {
   const memories = yield* MemoryService.MemoryService;
   const result = yield* memories.save(input);
@@ -159,7 +158,6 @@ it.effect("folds a repeated memory into the first, unless it names the one it re
     assert.deepEqual(merged?.symbols, ["compose.yml", "DATABASE_URL"]);
     assert.deepEqual(yield* titlesFor("DATABASE_URL"), ["Postgres port"]);
 
-    // The same words in another scope are another memory.
     const elsewhere = yield* memories.save(
       note("Postgres port", "Local Postgres listens on port 5432.", {
         scope: { type: "project", scopeKey: "other" },
@@ -178,7 +176,6 @@ it.effect("folds a repeated memory into the first, unless it names the one it re
       ["Local Postgres listens on port 5439."],
     );
 
-    // Corrections with different numbers or polarity never fold silently into the older memory.
     const changedPortWithoutLink = yield* memories.save(
       note("Postgres port", "Local Postgres listens on port 5440."),
     );
@@ -215,14 +212,12 @@ it.effect("rolling back a run undoes its memories and restores the ones they rep
       [original.id],
     );
 
-    // A background save can finish after the user rolled its run back.
     const late = yield* memories.save(note("Late lesson", "Learned too late.", fromRun(2)));
     assert.deepEqual(late, { outcome: "skipped_rolled_back", runId: runIdOf(2) });
     assert.deepEqual(yield* titlesFor("late lesson"), []);
   }).pipe(Effect.provide(layerTest)),
 );
 
-// Each entry is the run that saved the next replacement of the first memory.
 it.effect.each([
   { name: "a run replaced its own memory", saves: [1, 2, 2], undo: [2], active: 0 },
   { name: "two runs roll back oldest first", saves: [1, 2, 3], undo: [2, 3], active: 0 },
@@ -295,7 +290,6 @@ it.effect.each([
     ]) {
       assert.deepEqual(yield* titlesFor(query), ["Billing dates"], query);
     }
-    // The directory decides between two memories that match equally well.
     for (const [cwdPath, first] of [
       ["apps/web/src", "Web dev server"],
       ["apps/website", "Marketing dev server"],
@@ -305,7 +299,6 @@ it.effect.each([
     }
     assert.deepEqual(yield* titlesFor("kubernetes ingress certificate renewal"), []);
     assert.deepEqual(yield* titlesFor("how do I use it"), []);
-    // Only a search without a project sees every project.
     assert.sameMembers(yield* titlesFor("billing tests", {}), ["Billing dates", "Billing service"]);
   }).pipe(Effect.provide(layerTest)),
 );
@@ -355,7 +348,6 @@ it.effect("keeps the session index and turn hints within their byte budgets", ()
     assert.equal(manifest.includedIds[0], pinned.id);
     assert.isAbove(manifest.includedIds.length, 5);
     assert.notInclude(manifest.text, "another project");
-    // Another project's memories stay out of a session that has no project.
     assert.isUndefined(yield* memories.buildSessionManifest({}));
     assert.deepEqual(yield* memories.selectTurnHints({ query: "amber button" }), []);
 
@@ -367,7 +359,6 @@ it.effect("keeps the session index and turn hints within their byte budgets", ()
     assert.isAtMost(Buffer.byteLength(rendered), 600);
     for (const hint of hints) assert.include(rendered, hint.id);
 
-    // A memory the thread already saw gives its place to the next one.
     assert.isDefined(hints[1]);
     const excludeIds = new Set(hints.slice(0, 1).map((hint) => hint.id));
     const next = yield* memories.selectTurnHints({ ...turn, excludeIds });
@@ -400,7 +391,6 @@ it.effect("archives idle memories and deletes undone ones for good", () =>
       assert.equal(yield* statusOf(kept.id), "active", kept.title);
     }
 
-    // A repeated retraction does not restart the wait.
     yield* memories.retract({ id: mistake.id });
     yield* TestClock.setTime(181 * day);
     assert.deepEqual(yield* memories.runRetention(), { archivedCount: 0, purgedCount: 1 });
@@ -457,7 +447,6 @@ it.effect("exports active memories to Markdown, replacing the previous export", 
     assert.notInclude(text, "Heroku");
     assert.deepEqual(yield* fs.readDirectory(path.dirname(outputPath)), ["memory.md"]);
 
-    // A directory is in the way, so the write fails and leaves it alone.
     const failure = yield* Effect.flip(
       memories.exportMarkdown({ scopeKey: REPO, outputPath: directory }),
     );

@@ -4,8 +4,6 @@ import * as Effect from "effect/Effect";
 import { cases } from "./cases.ts";
 import { gradeMetrics, type Metrics, runCases } from "./search.ts";
 
-// Free and repeatable, so unlike the model evals every case runs in CI. The largest corpus takes
-// half a minute to save, so only the command searches it.
 it.effect.each([100, 1_000])("finds the right memory among %d", (scale) =>
   Effect.gen(function* () {
     expect(cases).toHaveLength(100);

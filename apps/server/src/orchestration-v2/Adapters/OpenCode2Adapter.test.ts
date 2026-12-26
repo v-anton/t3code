@@ -3791,7 +3791,6 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           ...entry,
           value: t3MemorySessionInstructions({ memoryEnabled: true, memoryManifest }),
         });
-      // The replay refuses a write no frame expects, so turns without an `index` prove there is none.
       const { thread } = yield* openResumed(
         [
           ...addT3,

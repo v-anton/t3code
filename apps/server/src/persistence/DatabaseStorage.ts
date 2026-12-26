@@ -278,7 +278,6 @@ const make = Effect.gen(function* () {
   yield* forkParked(
     Effect.sleep(firstCompactionDelay).pipe(
       Effect.andThen(
-        // Before compaction, which can take hours.
         retainMemories.pipe(
           Effect.andThen(compact),
           Effect.andThen(publishStatus),

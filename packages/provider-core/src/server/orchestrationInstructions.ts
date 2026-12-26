@@ -12,7 +12,6 @@ const THEME_ROUTING = `- A user who asks by name to restyle T3 Code itself means
 const WIDGET_ROUTING = `- A widget for the user's own phone Home Screen: \`t3_widget_set\`, never widget code. Code only for a widget their project's app ships.
 `;
 
-// Only sessions with universal memory on carry it, because only they can see `t3_memory`.
 const MEMORY_ROUTING = `- When a past convention, decision or pitfall of this repository may matter, check \`t3_memory\` (\`search\`, then \`get\`) before you ask or rediscover it. \`save\` lasting facts you learn, never secrets or task progress.
 `;
 
@@ -118,7 +117,6 @@ export function t3MemorySessionInstructions(input: {
   return parts.length === 0 ? undefined : parts.join("\n\n");
 }
 
-/** Puts a turn's memory hints before the user's words, where they cannot change earlier context. */
 export function prependMemoryHints(prompt: string, memoryHints: string | undefined): string {
   return memoryHints ? `${memoryHints}\n\n${prompt}` : prompt;
 }
@@ -231,7 +229,6 @@ function isT3RuntimeBlock(text: string): boolean {
   );
 }
 
-/** Drops the memory hints that open a prompt. */
 export const stripMemoryHints = (text: string): string => text.replace(T3_MEMORY_HINTS, "");
 
 /** Whether text opens like T3's prompt envelope, before its end has been seen. */

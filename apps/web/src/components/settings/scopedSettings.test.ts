@@ -659,7 +659,6 @@ describe("scoped settings writes", () => {
       overrides: 0,
     });
 
-    // The same value as the environment is still the project's own choice.
     const pinnedOff = applyServerSettingsPatch(
       initial,
       planScopedSettingsPatch(checkout, [environment("Server", { settings: initial })], {

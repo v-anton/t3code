@@ -419,7 +419,6 @@ export type SettingsRoutes = {
   ScheduledTaskBranch: undefined;
   ScheduledTaskThread: undefined;
   Memory: undefined;
-  /** Adds a memory, or edits `memory`. */
   MemoryForm: {
     readonly environmentId: EnvironmentId;
     readonly projectId: ProjectId | null;

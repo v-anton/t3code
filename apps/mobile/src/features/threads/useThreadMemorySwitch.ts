@@ -6,7 +6,6 @@ import { memoryEnvironment, useThreadMemoryPaused } from "../../state/memory";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { reportMemoryFailure } from "../settings/reportMemoryFailure";
 
-/** Pauses or resumes memory for a thread; null where the user has nothing to switch. */
 export function useThreadMemorySwitch(
   thread: Pick<EnvironmentThreadShell, "environmentId" | "id" | "projectId"> | null,
 ) {

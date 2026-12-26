@@ -23,7 +23,6 @@ const memoryStatus = createMemoryStatusAtoms({
 export const useMemoryEnvironmentIds = () => useAtomValue(memoryStatus.environmentIdsAtom);
 export const useNewMemoryCount = () => useAtomValue(memoryStatus.newCountAtom);
 
-/** The environment to open the memory page on: the wanted one if it uses memory, or else any. */
 export const memoryPageEnvironmentId = (
   memoryEnvironmentIds: ReadonlyArray<EnvironmentId>,
   wanted: EnvironmentId | null,
@@ -33,7 +32,6 @@ export const memoryPageEnvironmentId = (
 const NOT_PAUSABLE_ATOM = Atom.make<boolean | null>(null);
 const selectProjectId = (shell: EnvironmentThreadShell | null) => shell?.projectId ?? null;
 
-/** Null where there is nothing to pause: see `threadPausedAtom`. */
 export function useThreadMemoryPaused(ref: ScopedThreadRef | null): boolean | null {
   const projectId = useQuietThreadShellSelector(ref, selectProjectId);
   return useAtomValue(

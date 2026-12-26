@@ -69,7 +69,6 @@ const layerTest = (enabled = true) =>
     ),
   );
 
-/** Two projects, one of which Git cannot identify, and a thread with a run in progress. */
 const seed = Effect.gen(function* () {
   const projects = yield* ProjectStore.ProjectStoreV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;

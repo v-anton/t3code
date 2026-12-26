@@ -10,7 +10,6 @@ import { useThreadTitle } from "../../state/threadTitles";
 import { textDirection } from "../../textDirection";
 import { buildThreadRouteParams } from "../../threadRoutes";
 
-/** Links a settings row to the thread it came from, by the thread's current title. */
 export function SourceThreadLink({
   environmentId,
   reference,

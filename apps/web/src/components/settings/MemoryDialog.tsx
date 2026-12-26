@@ -39,7 +39,6 @@ const SCOPE_TYPES = ["project", "path", "global"] as const satisfies ReadonlyArr
   MemoryScope["type"]
 >;
 
-/** Adds a memory, or edits `memory`. Without a project, a new memory applies to all of them. */
 export function MemoryDialog({
   environmentId,
   projectId,

@@ -8,13 +8,9 @@ export interface SearchCase {
   readonly category: Category;
   readonly source: string;
   readonly query: string;
-  /** The project searched from. */
   readonly scopeKey?: string;
-  /** The directory searched from, inside the project. */
   readonly pathPrefix?: string;
-  /** The memory that answers the query. A `negative` case has none and must find nothing. */
   readonly expectedKey?: string;
-  /** Memories that must not be listed anywhere. */
   readonly forbiddenKeys: ReadonlyArray<string>;
 }
 
@@ -22,9 +18,7 @@ export interface CorpusMemory {
   readonly key: string;
   readonly daysAgo: number;
   readonly input: Omit<MemorySaveInput, "body" | "supersedesId" | "provenance">;
-  /** The key of the memory this one replaces. */
   readonly supersedes?: string;
-  /** Saved by the run that is rolled back before the searches. */
   readonly rolledBack?: boolean;
 }
 
@@ -164,7 +158,6 @@ const exactFacts: ReadonlyArray<Fact> = [
     symbols: ["@acme/wire-codec"],
   },
   {
-    // In lowercase it is not split into words, so only the substring index can find it.
     key: "part-of-cursor-symbol",
     query: "snapshotcursor",
     title: "Old page links",
@@ -361,7 +354,6 @@ const paraphraseFacts: ReadonlyArray<Fact> = [
   },
 ];
 
-// The same five facts in four places. `apps/web` is also a string prefix of `apps/website`.
 const places = [
   {
     key: "api",
@@ -444,11 +436,9 @@ interface History {
   readonly key: string;
   readonly query: string;
   readonly title: string;
-  /** Oldest first. Each summary replaced the one before it. */
   readonly summaries: ReadonlyArray<string>;
 }
 
-// The last summary is current.
 const superseded: ReadonlyArray<History> = [
   {
     key: "package-manager",
@@ -529,7 +519,6 @@ const superseded: ReadonlyArray<History> = [
   },
 ];
 
-// The first summary is current again: the rolled-back run saved every later one.
 const rolledBack: ReadonlyArray<History> = [
   {
     key: "job-queue",
@@ -597,7 +586,6 @@ const rolledBack: ReadonlyArray<History> = [
   },
 ];
 
-// Many share an ordinary word or two with stored memories, such as `index`, `table` or `guard`.
 const unrelatedQueries: Readonly<Record<string, string>> = {
   "kubernetes-certificates": "kubernetes ingress certificate renewal with cert-manager",
   "terraform-lock": "terraform state lock stuck on the eks node group",
@@ -764,7 +752,6 @@ const kinds: ReadonlyArray<MemoryKind> = [
   "preference",
   "reference",
 ];
-// Half of the corpus is in the project most cases search.
 const fillerScopes: ReadonlyArray<MemoryScope> = [
   inApp,
   inApp,
@@ -778,7 +765,6 @@ const fillerScopes: ReadonlyArray<MemoryScope> = [
   everywhere,
 ];
 
-/** Mulberry32. Written out, so an upgrade of a random library cannot change the corpus. */
 const seededRandom = (seed: number) => {
   let state = seed;
   return () => {
@@ -804,7 +790,6 @@ const fillerMemories = (count: number): ReadonlyArray<CorpusMemory> => {
         scope: pick(fillerScopes),
         kind: pick(kinds),
         title: `${capitalize(first)} ${second} ${action} the ${third}`,
-        // `save` folds memories that say nearly the same, unless their numbers differ.
         summary: `${symbol} ${action} each ${second} before the ${third} changes. See note ${index}.`,
         symbols: [symbol],
         cues: [first, `${second} ${third}`],
@@ -813,7 +798,6 @@ const fillerMemories = (count: number): ReadonlyArray<CorpusMemory> => {
   });
 };
 
-// A history leaves one memory active, whatever its length.
 const plantedActive =
   exactFacts.length +
   paraphraseFacts.length +
@@ -821,6 +805,5 @@ const plantedActive =
   superseded.length +
   rolledBack.length;
 
-/** Memories to save, oldest first, that leave `scale` of them active once the run is rolled back. */
 export const buildCorpus = (scale: number): ReadonlyArray<CorpusMemory> =>
   [...planted, ...fillerMemories(scale - plantedActive)].toSorted((a, b) => b.daysAgo - a.daysAgo);

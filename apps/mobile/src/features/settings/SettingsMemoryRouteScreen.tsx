@@ -247,7 +247,6 @@ function EnvironmentMemories({
       input: { ...target, ...filter, status: "active", limit: MEMORY_LIST_LIMIT },
     }),
   );
-  // The rows stay while another filter loads, so the page does not flash.
   const [lastList, setLastList] = useState<MemoryListRpcResult | null>(null);
   if (list.data !== null && list.data !== lastList) setLastList(list.data);
   const loaded = list.data ?? lastList;
@@ -272,7 +271,6 @@ function EnvironmentMemories({
     text === searchedText ? (search.data?.hits ?? []) : [],
     text,
   );
-  // Another search or filter starts from the first rows again.
   const viewKey = JSON.stringify([text, filter]);
   const [rows, setRows] = useState({ viewKey, limit: ROWS_STEP });
   const rowLimit = rows.viewKey === viewKey ? rows.limit : ROWS_STEP;
@@ -352,7 +350,6 @@ function EnvironmentMemories({
   );
 }
 
-/** Memories stay readable while memory is off, so the page says that agents don't use them. */
 function MemoryOffNotice({
   environment,
   projectId,
@@ -552,12 +549,10 @@ function MemoryTransferMenu({
 interface MemoryRowContext {
   readonly environmentId: EnvironmentId;
   readonly canOperate: boolean;
-  /** The list covers several projects, so a row names its own. */
   readonly showProject: boolean;
   readonly onEdit: (memory: MemoryRecord) => void;
 }
 
-/** A memory the search found beyond the end of the loaded list. */
 function UnlistedMemoryRow({
   id,
   filter,

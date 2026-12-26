@@ -142,7 +142,6 @@ export interface ThreadActionMenuState {
   /** The thread's machine offers links, this client may move threads, and no move is under way. */
   readonly canContinueElsewhere?: boolean;
   readonly canMoveWorkspace?: boolean;
-  /** Whether this thread's agent leaves memory alone. Null where memory is off or not known yet. */
   readonly memoryPaused?: boolean | null;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;

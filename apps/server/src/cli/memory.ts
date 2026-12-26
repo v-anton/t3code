@@ -43,7 +43,6 @@ const isMemoryError = Schema.is(
 const usageError = (userMessage: string) =>
   new CliError.UserError({ cause: "memory-usage", userMessage });
 
-/** Memories live in this environment's database, so these commands work with or without a server. */
 const withMemories = Effect.fn("cli.memory.withMemories")(function* <A, E, R>(
   flags: CliAuthLocationFlags,
   run: (memories: MemoryService.MemoryService["Service"]) => Effect.Effect<A, E, R>,
@@ -61,7 +60,6 @@ const withMemories = Effect.fn("cli.memory.withMemories")(function* <A, E, R>(
       MemoryService.layer.pipe(
         Layer.provide(layerCliConfig),
         Layer.provideMerge(ServerConfig.layer(config)),
-        // Migrations log to stdout, where --json prints.
         Layer.provide(Layer.succeed(References.MinimumLogLevel, "Error")),
       ),
     ),
@@ -69,7 +67,6 @@ const withMemories = Effect.fn("cli.memory.withMemories")(function* <A, E, R>(
   );
 });
 
-/** Holds the flags to the limits the other clients have. */
 const decodeInput = <S extends Schema.Codec<unknown, unknown>>(schema: S) => {
   const decode = Schema.decodeUnknownEffect(schema);
   return (input: unknown): Effect.Effect<S["Type"], CliError.UserError> =>
@@ -218,7 +215,6 @@ const SCOPE_FLAG_RULES = {
   path: "needs --scope-key and --path-prefix",
 } as const;
 
-/** Refuses flags that disagree, since a dropped `--scope-key` would share a memory everywhere. */
 const saveScope = (flags: {
   readonly scope: Option.Option<MemoryScope["type"]>;
   readonly scopeKey: Option.Option<string>;
@@ -293,7 +289,6 @@ const saveCommand = Command.make("save", {
         cues: flags.cues,
         ...(flags.pin ? { pinned: true } : {}),
         ...present({ supersedesId: flags.supersedes }),
-        // An agent's shell names its thread. What it saves still needs the user's review.
         ...(threadId
           ? {
               origin: "inline",
@@ -339,7 +334,6 @@ const forgetCommand = Command.make("forget", {
   ),
 );
 
-/** A path from the terminal, which starts from the folder the command runs in. */
 const resolvePath = Effect.fn("cli.memory.resolvePath")(function* (input: string) {
   const path = yield* Path.Path;
   return path.resolve(yield* HostProcess.WorkingDirectory, yield* expandHomePath(input));

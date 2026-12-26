@@ -12,7 +12,6 @@ export function ScopedSwitch({
   ...props
 }: ComponentProps<typeof Switch> & {
   settingKeys: readonly (keyof ServerSettings)[];
-  /** The field of an object setting this switch edits. */
   settingField?: SettingField;
 }) {
   const mixed = useScopedSettingsMixed(settingKeys, settingField);

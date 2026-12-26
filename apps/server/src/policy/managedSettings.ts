@@ -222,10 +222,6 @@ interface Lock extends Entry {
   readonly decodedValue: unknown;
 }
 
-/**
- * Projects override `memory.enabled` with a key of another name, which `lockTargets` would miss, so
- * a lock on that setting also locks this key.
- */
 const projectMemoryLock = (locks: ReadonlyArray<Entry>, settings: unknown): Lock | undefined => {
   const lock = locks.find(({ path }) => path === "memory" || path === "memory.enabled");
   if (lock === undefined) return undefined;

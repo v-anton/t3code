@@ -223,7 +223,6 @@ export interface ProviderReplayLayerOptions {
    * orchestrator offers. It is a reference, so the layer's type cannot name it.
    */
   readonly continuationRequests?: Layer.Layer<never>;
-  /** Decides the memory each turn carries. Left out, turns carry none. */
   readonly memoryDelivery?: MemoryDeliveryService.MemoryDeliveryService["Service"];
 }
 

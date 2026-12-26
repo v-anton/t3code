@@ -58,10 +58,8 @@ export class MemoryDeliveryService extends Context.Service<
 
 const MAX_DELIVERIES = 1_000;
 const MAX_HINTS_PER_TURN = 2;
-// "continue" and "yes, do it" match memories by accident.
 const MIN_PROMPT_TERMS = 2;
 
-/** Memories are the user's own: never for a guest's thread, nor a child that has its own brief. */
 export const isThreadEligibleForMemory = (
   thread: Pick<OrchestrationV2AppThread, "lineage" | "delegatedFrom" | "guestShare">,
 ): boolean =>
@@ -69,7 +67,6 @@ export const isThreadEligibleForMemory = (
   !isDelegatedAppThread(thread) &&
   thread.guestShare == null;
 
-/** What one native context was given. */
 interface Delivery {
   readonly projectId: ProjectId;
   readonly project: { readonly scopeKey: string; readonly cwdPath?: string };
@@ -85,7 +82,6 @@ const make = Effect.gen(function* () {
     | Effect.Services<ReturnType<typeof resolveMemoryProject>>
     | Effect.Services<ReturnType<typeof exportMemoryMarkdown>>
   >();
-  // Least recently used first. Lost on restart, when a resumed native context gets a new index.
   const deliveries = new Map<ProviderThreadId, Delivery>();
 
   const memorySettings = Effect.fn("MemoryDeliveryService.memorySettings")(function* (
@@ -96,7 +92,6 @@ const make = Effect.gen(function* () {
       yield* settings.getSettings,
       thread.projectId,
     ).settings;
-    // The setting comes first, so a thread costs no lookup while memory is off.
     return memory.enabled && !(yield* memories.isThreadOptedOut(thread.id)) ? memory : undefined;
   });
 
@@ -145,8 +140,6 @@ const make = Effect.gen(function* () {
       cause,
     }).pipe(Effect.as({}));
 
-  // The session can outlive the setting, the thread's own choice, a guest share or a project
-  // change, so each capture checks again.
   const makeNativeCaptureHandler = (threadId: ThreadId) =>
     Effect.fn("MemoryDeliveryService.captureNativeMemory")(
       function* (captured: ProviderAdapter.ProviderNativeMemoryCapture) {
@@ -223,10 +216,7 @@ const make = Effect.gen(function* () {
             excludeIds: delivery.deliveredIds,
             maxHints: MAX_HINTS_PER_TURN,
           })
-          .pipe(
-            // The index is frozen, so a turn without hints must still carry it.
-            Effect.catch((cause) => skipMemory(input)(cause).pipe(Effect.as([]))),
-          );
+          .pipe(Effect.catch((cause) => skipMemory(input)(cause).pipe(Effect.as([]))));
         const memoryHints = renderMemoryHints(hints);
         if (memoryHints === undefined) return session;
         for (const { id } of hints) delivery.deliveredIds.add(id);

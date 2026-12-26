@@ -431,18 +431,13 @@ export const McpToolUseCase = Schema.Struct({
     /** delegate_task `role` for a delegated child. T3 builds the child's first message from it. */
     delegateRole: Schema.optional(OrchestratorMcpTaskRole),
     context: Schema.optional(Schema.String),
-    /** true: T3 Code's memory is on, so T3 lists `t3_memory` and its text names the tool. */
     memory: Schema.optional(Schema.Boolean),
-    /** With `memory`, what the index that opens the session lists. T3's renderer writes it. */
     memoryManifest: Schema.optional(
       Schema.Struct({
-        /** Summaries of pinned memories. */
         pinned: Schema.optional(Schema.Array(Schema.String)),
-        /** Titles of other memories, which the index shows as topic slugs. */
         topics: Schema.optional(Schema.Array(Schema.String)),
       }),
     ),
-    /** With `memory`, the memories T3 puts ahead of `prompt`. T3's renderer writes them. */
     memoryHints: Schema.optional(Schema.Array(MemoryHint)),
     precedingScheduledResponse: Schema.optional(Schema.String),
     remoteQuestion: Schema.optional(
@@ -497,7 +492,6 @@ export const McpToolUseCase = Schema.Struct({
 export type McpToolUseCase = typeof McpToolUseCase.Type;
 
 type CaseMemory = { readonly manifest?: string | undefined; readonly hints?: string | undefined };
-/** T3's memory text for a case, or undefined when its thread runs with memory off. */
 export const caseMemory = ({ setup }: McpToolUseCase): CaseMemory | undefined => {
   if (setup.memory !== true) return undefined;
   const card = (title: string, summary: string): MemoryCard => ({
@@ -880,7 +874,6 @@ export const buildBase = (
     readonly browserAccess?: boolean;
     /** The Agent feedback mode: on, T3 lists its tools and its text includes the mode's line. */
     readonly agentFeedback?: AgentFeedbackMode;
-    /** T3's memory text. Undefined: memory is off, so T3 leaves out its tool and its text. */
     readonly memory?: CaseMemory | undefined;
     readonly arm?: Arm;
   },
@@ -988,7 +981,6 @@ const buildCodexBase = (
     readonly browserAccess?: boolean;
     /** The Agent feedback mode: on, T3 lists its tools and its text includes the mode's line. */
     readonly agentFeedback?: AgentFeedbackMode;
-    /** T3's memory text. Undefined: memory is off, so T3 leaves out its tool and its text. */
     readonly memory?: CaseMemory | undefined;
     readonly arm?: Arm;
   },

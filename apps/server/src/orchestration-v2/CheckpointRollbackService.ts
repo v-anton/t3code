@@ -670,7 +670,6 @@ export const layer: Layer.Layer<
         }),
       );
       if (committed === null) return;
-      // The rewind also rolled back the memories its runs saved, so the index is read again.
       if (Option.isSome(memoryDelivery)) {
         yield* memoryDelivery.value.invalidateProviderThread(providerThread.id);
       }

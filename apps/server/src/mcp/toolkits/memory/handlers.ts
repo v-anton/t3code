@@ -18,7 +18,6 @@ const required = <A>(value: A | undefined, name: string) =>
     ? Effect.fail(invalid(`This action needs \`${name}\`.`))
     : Effect.succeed(value);
 
-// The tool is hidden while the setting is off. A call that still arrives is refused here too.
 const memoryOn = McpInvocationContext.McpInvocationContext.pipe(
   Effect.filterOrFail(
     (scope) => scope.memory === true,
@@ -30,7 +29,6 @@ const memoryOn = McpInvocationContext.McpInvocationContext.pipe(
   ),
 );
 
-/** The calling thread and its project's scope, or undefined for a client outside a thread. */
 const callerThread = Effect.fn("t3_memory.callerThread")(function* (
   scope: McpInvocationContext.McpInvocationScope,
 ) {
@@ -43,7 +41,6 @@ const callerThread = Effect.fn("t3_memory.callerThread")(function* (
     shell === null
       ? undefined
       : yield* resolveMemoryProject(shell.projectId).pipe(Effect.mapError(unavailable));
-  // Without its project, a search would reach every project's memories.
   if (shell === null || project === undefined) {
     return yield* invalid("The calling thread's project was not found.");
   }
@@ -62,7 +59,6 @@ export const layer = McpToolAccess.toLayer(MemoryToolkit, {
           const found = yield* memories
             .get(ids, { touchRecalled: true })
             .pipe(Effect.mapError(unavailable));
-          // A forgotten memory stays stored for a while, and it may hold what the user wanted gone.
           return {
             memories: found.filter(
               ({ status }) => status !== "retracted" && status !== "rolled_back",
@@ -104,7 +100,6 @@ export const layer = McpToolAccess.toLayer(MemoryToolkit, {
                     : unavailable(error),
                 ),
               );
-            // It is already forgotten, so a caller without a project must not fail the call.
             const exported =
               forgotten.type === "global"
                 ? yield* callerThread(scope).pipe(

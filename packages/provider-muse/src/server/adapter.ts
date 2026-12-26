@@ -268,8 +268,23 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
       let thread: OrchestrationV2ProviderThread | undefined;
       let hasT3Mcp = false;
       let hasBrowserTools = false;
-      /** Whether the conversation holds the memory index, from a turn since it last compacted. */
-      let memoryDelivered = false;
+      const memoryDelivery = (() => {
+        let delivered = false;
+        return {
+          resetAfterCompaction: () => {
+            delivered = false;
+          },
+          claimForTurn: (turnInput: ProviderAdapter.ProviderAdapterTurnInput) => {
+            if (delivered) return undefined;
+            const text = t3MemorySessionInstructions({ ...turnInput, hasT3Mcp });
+            if (text !== undefined) delivered = true;
+            return text;
+          },
+          releaseFailedTurn: (claimed: string | undefined) => {
+            if (claimed !== undefined) delivered = false;
+          },
+        };
+      })();
       let active: ActiveTurn | undefined;
       let lastProviderTurn: OrchestrationV2ProviderTurn | undefined;
       let latestSubscriptionUsage: MuseSubscriptionUsage | undefined;
@@ -1358,7 +1373,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           ? (yield* decode(MuseItemEvent, params)).item
           : undefined;
         if (itemEvent?.kind === "compaction" && itemEvent.status === "completed")
-          memoryDelivered = false;
+          memoryDelivery.resetAfterCompaction();
         if (itemEvent) {
           const owner = observedChildren.get(itemEvent.itemId);
           if (owner && owner !== active && itemEvent.turnId === owner.nativeId) {
@@ -2160,12 +2175,8 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
               turnInput.runtimePolicy.workspace?.extraRoots ?? [],
               (root) => museCanonicalPath(root).pipe(Effect.flatMap(museWorkspaceRoot)),
             );
-            const memoryInstructions = memoryDelivered
-              ? undefined
-              : t3MemorySessionInstructions({ ...turnInput, hasT3Mcp });
             yield* turnInput.onPromptOffer ?? Effect.void;
-            // Set before the send, so a compaction this turn reports is not overwritten by its reply.
-            if (memoryInstructions !== undefined) memoryDelivered = true;
+            const memoryInstructions = memoryDelivery.claimForTurn(turnInput);
             const result = yield* request(
               "turn/start",
               {
@@ -2198,7 +2209,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
               Effect.flatMap((value) => decode(MuseTurnStartResult, value)),
               Effect.onError(() =>
                 Effect.sync(() => {
-                  if (memoryInstructions !== undefined) memoryDelivered = false;
+                  memoryDelivery.releaseFailedTurn(memoryInstructions);
                 }),
               ),
             );

@@ -600,7 +600,6 @@ export function useSettingsControlLock({
     : primaryCanWrite;
   const serverConfigs = useServerConfigs();
   // An administrator's lock on any target wins over every other reason a control is inert.
-  // A lock on another field of the same setting leaves this control alone.
   const lockablePaths = [
     ...settingKeys.flatMap((key) =>
       settingField === undefined ? [key] : [settingField].flat().map((field) => `${key}.${field}`),

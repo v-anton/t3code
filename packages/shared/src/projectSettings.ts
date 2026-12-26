@@ -174,7 +174,6 @@ function resolveProjectOverrides(
       sources[key] = "project";
       continue;
     }
-    // The one key that overrides a field of a nested setting rather than a setting of its own name.
     if (key === "memoryEnabled") {
       effective.memory = { ...settings.memory, enabled: value };
       sources[key] = "project";

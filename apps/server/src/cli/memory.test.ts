@@ -41,7 +41,6 @@ const ImportResult = Schema.Struct({
   sourceDir: Schema.String,
 });
 
-/** `t3 memory` against a throwaway home, as a person's shell or as an agent's. */
 const makeCli = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-memory-cli-" });
@@ -58,7 +57,6 @@ const makeCli = Effect.gen(function* () {
   ) {
     const before = (yield* TestConsole.logLines).length;
     yield* run([...args, "--json"], environment);
-    // Anything else on stdout, such as a migration's log, would break a script that reads it.
     const printed = (yield* TestConsole.logLines).slice(before);
     assert.lengthOf(printed, 1);
     return yield* Schema.decodeUnknownEffect(Schema.fromJsonString(schema))(printed[0]);
@@ -166,7 +164,6 @@ it.effect("refuses a secret, and flags that disagree about who sees a memory", (
       yield* refusal(saveArgs("Staging login", ["--cue", "password: hunter2hunter2"])),
       "Not saved",
     );
-    // Dropping the key would show one project's memory to all of them.
     assert.include(
       yield* refusal(saveArgs("Release checklist", ["--scope", "global", "--scope-key", REPO])),
       "--scope global takes no --scope-key",

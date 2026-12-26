@@ -40,10 +40,6 @@ type SaveMemorySettings = (
   memory: NonNullable<ServerSettingsPatch["memory"]>,
 ) => void;
 
-/**
- * The Labs switch for memory, per environment or for the selected project's checkouts. What else
- * there is to set belongs to an environment and shows while memory is on there.
- */
 export function UniversalMemorySettings() {
   const gt = useGT();
   const m = useMessages();
@@ -228,7 +224,6 @@ function NativeModeRow({
   onChange,
 }: {
   readonly label: string;
-  /** Null while the agent follows the environment's mode. */
   readonly mode: NativeMemoryMode | null;
   readonly followsDefault?: boolean;
   readonly locked: boolean;

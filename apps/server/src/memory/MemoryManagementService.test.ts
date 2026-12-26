@@ -46,7 +46,6 @@ const layerIdentities = Layer.succeed(
   }),
 );
 
-// Labs stays off: the user can still see and remove what was stored.
 const layerTest = layerMemoryWsRpc.pipe(
   Layer.provideMerge(MemoryManagementService.layer),
   Layer.provideMerge(
@@ -134,7 +133,6 @@ it.effect("manages a project's memories and keeps its Markdown copy current", ()
       scope: { type: "project", scopeKey: REPOSITORY },
       origin: "user_ui",
     });
-    // What the user wrote needs no review, unlike what an agent did.
     assert.isNotNull(saved.memory.reviewedAt);
     assert.include(yield* copy, note.body);
     const learned = yield* memories.save({
@@ -232,7 +230,6 @@ it.effect("imports the memories agents kept for a project from their own folders
           { title: "Mobile builds", scope: { type: "global" } },
         ],
       );
-      // Claude's folder belongs to one project, so its notes never become global by accident.
       for (const input of [{}, { sourcePath: "notes" }]) {
         const refused = yield* Effect.flip(importNative({ source: "claude", ...input }));
         assert.deepInclude(refused, { _tag: "MemoryRpcError", reason: "invalid_request" });
@@ -254,7 +251,6 @@ it.effect("names the reason a request failed", () =>
         Effect.flip(client[WS_METHODS.memoryRetract]({ id: missing })),
         Effect.flip(client[WS_METHODS.memoryUpdate]({ id: missing, pinned: true })),
         Effect.flip(list({ projectId: ProjectId.make("project:gone") })),
-        // Guessing here would save the memory where the repository's other threads never look.
         Effect.flip(client[WS_METHODS.memorySave]({ ...note, projectId: stalled })),
       ]).pipe(Effect.map((errors) => errors.map((error) => "reason" in error && error.reason))),
       ["memory_not_found", "memory_not_found", "project_not_found", "failed"],

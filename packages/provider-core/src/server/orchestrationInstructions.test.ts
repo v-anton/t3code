@@ -160,7 +160,6 @@ describe("T3 device instructions", () => {
     assert.include(prompt({ memoryRouting: true }), "`t3_memory`");
     assert.include(prompt({ memoryRouting: true }), memoryManifest);
     assert.equal(prompt({ memoryRouting: true, memoryDelivered: true }), "Hi.");
-    // An agent without T3's tools can still read the index.
     const withoutTools = prompt({ memoryRouting: true, hasT3Mcp: false });
     assert.include(withoutTools, memoryManifest);
     assert.notInclude(withoutTools, "`t3_memory`");

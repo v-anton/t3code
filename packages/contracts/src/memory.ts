@@ -156,7 +156,6 @@ export const MemoryRetentionResult = Schema.Struct({
 });
 export type MemoryRetentionResult = typeof MemoryRetentionResult.Type;
 
-/** A client names a project, and the server finds the key its memories are stored under. */
 const MemoryProjectScope = {
   projectId: Schema.optionalKey(ProjectId),
   /** Wins over `projectId`. */
@@ -203,23 +202,22 @@ export type MemoryGetRpcInput = typeof MemoryGetRpcInput.Type;
 export const MemoryGetRpcResult = Schema.Struct({ memory: Schema.NullOr(MemoryRecord) });
 export type MemoryGetRpcResult = typeof MemoryGetRpcResult.Type;
 
-// The server records who saved it and from where, so a client cannot claim to be an agent.
 const {
   scope: _scope,
   origin: _origin,
   provenance: _provenance,
-  ...savedFields
+  ...clientSavableFields
 } = MemorySaveInput.fields;
 
 export const MemorySaveRpcInput = Schema.Union([
-  Schema.Struct({ ...savedFields, scope: MemoryScope }),
+  Schema.Struct({ ...clientSavableFields, scope: MemoryScope }),
   Schema.Struct({
-    ...savedFields,
+    ...clientSavableFields,
     projectId: ProjectId,
     scopeType: Schema.Literals(["project", "global"]),
   }),
   Schema.Struct({
-    ...savedFields,
+    ...clientSavableFields,
     projectId: ProjectId,
     scopeType: Schema.Literal("path"),
     /** A folder, relative to the repository. */
@@ -233,13 +231,13 @@ export type MemorySaveRpcResult = typeof MemorySaveRpcResult.Type;
 
 export const MemoryUpdateRpcInput = Schema.Struct({
   id: MemoryId,
-  title: Schema.optionalKey(savedFields.title),
-  summary: Schema.optionalKey(savedFields.summary),
-  body: Schema.optionalKey(savedFields.body),
+  title: Schema.optionalKey(clientSavableFields.title),
+  summary: Schema.optionalKey(clientSavableFields.summary),
+  body: Schema.optionalKey(clientSavableFields.body),
   kind: Schema.optionalKey(MemoryKind),
   pinned: Schema.optionalKey(Schema.Boolean),
-  symbols: savedFields.symbols,
-  cues: savedFields.cues,
+  symbols: clientSavableFields.symbols,
+  cues: clientSavableFields.cues,
   /** `false` puts the memory back among the unreviewed ones. */
   reviewed: Schema.optionalKey(Schema.Boolean),
 });

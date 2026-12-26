@@ -151,7 +151,6 @@ function SettingsSectionIcon({ to }: { to: SettingsPath }) {
   return <Icon className="size-4 shrink-0 text-(--sidebar-icon-color)" />;
 }
 
-/** A component of its own, so only it asks for the count, and only while Memory is listed. */
 function NewMemoryBadge() {
   const gt = useGT();
   const count = useNewMemoryCount();
@@ -252,7 +251,6 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
 
   const handleSectionClick = (to: SettingsPath) => {
     setCompactSearchOpen(false);
-    // Without a chosen environment the page would open on the primary one, which may not use memory.
     const machine =
       to === "/settings/memory" && !settingsScope?.search.machine && !settingsScope?.search.project
         ? memoryPageEnvironmentId(memoryEnvironmentIds, primaryEnvironmentId)

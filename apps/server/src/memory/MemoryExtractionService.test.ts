@@ -67,7 +67,6 @@ const fact = (title: string, summary: string) => ({
   symbols: [],
 });
 
-/** The model, faked where a provider would be called. */
 interface FakeModel {
   readonly prompts: Array<string>;
   reply: Effect.Effect<Ops, TextGenerationError>;
@@ -114,7 +113,6 @@ const layerTest = (model: FakeModel, settings: DeepPartial<Settings> = {}) =>
     ),
   );
 
-/** Runs one extraction in a service of its own, as after a restart. */
 const extractNow = Effect.gen(function* () {
   yield* (yield* MemoryExtractionService.MemoryExtractionService).extractThreadNow(threadId);
 }).pipe(Effect.provide(Layer.fresh(MemoryExtractionService.layer)));
@@ -153,7 +151,6 @@ const seedThread = Effect.fn("seedThread")(function* (
   yield* projections.apply(threadCreatedEvent("seed:thread", thread));
 });
 
-/** Stores a run's status and hands back the event that reports it. */
 const setRun = Effect.fn("setRun")(function* (ordinal: number, status: OrchestrationV2RunStatus) {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const known = yield* projections.getRun(threadId, runIdOf(ordinal));
@@ -301,7 +298,6 @@ it.effect("reads back-to-back runs once, when the thread goes idle", () => {
     yield* seedThread();
     yield* service.start(
       Stream.fromQueue(events).pipe(
-        // The signal is pulled only after the service handled the event before it.
         Stream.flatMap((event) =>
           Stream.concat(
             Stream.succeed(event),
@@ -326,9 +322,7 @@ it.effect("reads back-to-back runs once, when the thread goes idle", () => {
     yield* publish(yield* finishRun(4, lesson("refund")));
     yield* TestClock.adjust("1 minute");
     yield* Deferred.await(asked);
-    // The call is already paid for, so the next run must not cancel it.
     yield* publish(yield* setRun(5, "running"));
-    // Waits for that call, then finds nothing left to read.
     const second = yield* service
       .extractThreadNow(threadId)
       .pipe(Effect.forkChild({ startImmediately: true }));
@@ -435,7 +429,6 @@ it.effect("changes nothing when a run it read is rolled back before the model an
     assert.lengthOf(model.prompts, 1);
     assert.deepEqual(yield* activeTitles, ["Staging box"]);
 
-    // The run that stayed is read again, because nothing it taught was kept.
     model.reply = Effect.succeed(ops);
     yield* extractNow;
     assert.include(model.prompts[1], lesson("billing"));

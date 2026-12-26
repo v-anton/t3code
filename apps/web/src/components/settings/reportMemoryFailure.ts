@@ -7,7 +7,6 @@ import { getMessages } from "gt-react";
 
 import { stackedThreadToast, toastManager } from "../ui/toast";
 
-/** Tells the user a memory command failed, unless leaving the page or a reconnect cut it short. */
 export async function reportMemoryFailure(
   result: AtomCommandResult<unknown, unknown>,
   title: string,

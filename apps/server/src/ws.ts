@@ -3460,7 +3460,6 @@ export const layerTerminalWsRpc = TerminalWsRpcGroup.toLayer(
   }),
 );
 
-// The services' messages are built from their own attributes, so they are safe to send.
 const toMemoryRpcError = (error: MemoryManagementService.MemoryManagementError) => {
   const { message } = error;
   switch (error._tag) {

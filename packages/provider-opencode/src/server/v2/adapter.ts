@@ -5673,22 +5673,22 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       const directory = state.directory;
       const name = yield* mcpServerNameFor(turnInput.threadId);
       // An external server may not reach T3's MCP endpoint, as with 1.x.
-      const wanted =
+      const configuredT3Mcp =
         mcpSession === undefined || connection.external
           ? undefined
           : { name, directory, credential: mcpSession.authorizationHeader };
       if (
         state.mcp !== undefined &&
-        (wanted === undefined ||
-          state.mcp.directory !== wanted.directory ||
-          state.mcp.credential !== wanted.credential)
+        (configuredT3Mcp === undefined ||
+          state.mcp.directory !== configuredT3Mcp.directory ||
+          state.mcp.credential !== configuredT3Mcp.credential)
       ) {
         yield* removeMcp(state.mcp);
         state.mcp = undefined;
       }
       let mcpAvailable = false;
-      if (wanted !== undefined) {
-        const mcp: NonNullable<ThreadState["mcp"]> = (state.mcp ??= wanted);
+      if (configuredT3Mcp !== undefined) {
+        const mcp: NonNullable<ThreadState["mcp"]> = (state.mcp ??= configuredT3Mcp);
         if (mcp.start === undefined || mcp.start.fiber.pollUnsafe() !== undefined) {
           mcp.start = {
             fiber: yield* startT3Mcp(mcp, mcpSession!.endpoint).pipe(
@@ -5753,12 +5753,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         });
         state.instructions = instructions;
       }
-      // Its own entry, so a model or mode change does not rewrite the index. `wanted` rather than
-      // `mcpAvailable`, which can turn true mid-session once a slow start ends.
       const memoryInstructions = t3MemorySessionInstructions({
         memoryEnabled: turnInput.memoryEnabled,
         memoryManifest: turnInput.memoryManifest,
-        hasT3Mcp: wanted !== undefined,
+        hasT3Mcp: configuredT3Mcp !== undefined,
       });
       if (memoryInstructions !== state.memoryInstructions) {
         const entry = { sessionID: Session.ID.make(sessionId), key: MEMORY_INSTRUCTIONS_KEY };

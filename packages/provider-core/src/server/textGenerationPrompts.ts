@@ -571,14 +571,12 @@ export function buildThreadTitlePrompt(input: ThreadTitlePromptInput) {
 const MAX_MEMORY_OPS = 3;
 const MAX_BURST = 12_000;
 const MAX_BURST_MESSAGE = 2_500;
-// Pasted logs must not crowd out what the agent found.
 const BURST_ASSISTANT_RESERVE = 4_000;
 const MAX_EXISTING_MEMORIES = 16_000;
 
 const MemoryTerms = Schema.Array(Schema.String).pipe(
   Schema.withDecodingDefault(Effect.succeed([])),
 );
-// Length limits stay out, or one long title would fail the whole reply. The caller clips.
 const memoryFields = {
   kind: MemoryKind,
   title: Schema.String,
@@ -610,7 +608,6 @@ export const MemoryExtractionOutputSchema = Schema.Struct({
   ).check(Schema.isMaxLength(MAX_MEMORY_OPS)),
 });
 
-/** Keeps quoted data from closing the tag it sits in, or from forging another speaker. */
 const escapeFences = (text: string) =>
   text.replace(/<(?=\s*\/?\s*(?:existing_memories|conversation_burst|message)\b)/giu, "&lt;");
 

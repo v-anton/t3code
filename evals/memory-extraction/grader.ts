@@ -1,4 +1,3 @@
-// Grades extracted operations with the server's own secret guard, op handling, store and search.
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import type { MemoryExtractionOp } from "@t3tools/provider-core/server/textGeneration";
@@ -15,7 +14,6 @@ import { type ExtractionCase, SCOPE_KEY } from "./cases.ts";
 
 type Ops = ReadonlyArray<MemoryExtractionOp>;
 
-// An empty store gives word matches no weight, so every query would miss.
 const OTHER_MEMORIES = 100;
 const TOP = 5;
 
@@ -31,7 +29,6 @@ const textOf = (op: MemoryExtractionOp) => Object.values(op).flat().join("\n");
 const secretIn = (op: MemoryExtractionOp) =>
   detectMemorySecret(op.op === "retract" ? { title: "", summary: "", body: op.reason } : op);
 
-/** Stores the operations among other memories, then asks the question a later agent would. */
 const isFoundBy = Effect.fn("memoryExtraction.isFoundBy")(
   function* (ops: Ops, query: string) {
     const memories = yield* MemoryService.MemoryService;
@@ -46,7 +43,6 @@ const isFoundBy = Effect.fn("memoryExtraction.isFoundBy")(
   (effect) => Effect.provide(effect, Layer.fresh(layer)),
 );
 
-/** Why the operations are wrong for the case, or null when they are right. */
 export const gradeExtraction = Effect.fn("memoryExtraction.grade")(function* (
   { expect }: ExtractionCase,
   ops: Ops,

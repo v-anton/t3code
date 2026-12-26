@@ -57,7 +57,6 @@ const ANY = "any";
 const SCOPE_TYPES: ReadonlyArray<MemoryScope["type"]> = ["project", "path", "global"];
 const QUIET = { reportFailure: false };
 
-/** apps/mobile's Memory Manager: what the agents of each environment remember. */
 export function MemoryScreen() {
   const m = useMessages();
   const navigation = useNavigation<Navigation>();
@@ -241,7 +240,6 @@ function EnvironmentMemories({
 }: {
   readonly environment: SettingsTarget;
   readonly projectId: ProjectId | null;
-  /** What was typed, once typing has paused. */
   readonly query: string;
   readonly filter: MemoryListFilter;
   readonly onFilterChange: (filter: MemoryListFilter) => void;
@@ -256,7 +254,6 @@ function EnvironmentMemories({
   });
   const list = useAtomValue(listAtom);
   const listed = AsyncResult.getOrElse(list, () => null);
-  // The rows stay while another filter loads, so the page does not flash.
   const [lastListed, setLastListed] = useState<MemoryListRpcResult | null>(null);
   if (listed !== null && listed !== lastListed) setLastListed(listed);
   const loaded = listed ?? lastListed;
@@ -280,7 +277,6 @@ function EnvironmentMemories({
     search === null ? [] : AsyncResult.getOrElse(search, () => ({ hits: [] })).hits,
     text,
   );
-  // Another search or filter starts from the first rows again.
   const viewKey = JSON.stringify([text, filter]);
   const [rows, setRows] = useState({ viewKey, limit: ROWS_STEP });
   const rowLimit = rows.viewKey === viewKey ? rows.limit : ROWS_STEP;
@@ -354,7 +350,6 @@ function EnvironmentMemories({
   );
 }
 
-/** Memories stay readable while memory is off, so the page says that agents don't use them. */
 function MemoryOffNotice({
   environment,
   projectId,
@@ -546,7 +541,6 @@ function TransferSection({ environmentId, projectId, canOperate }: MemoryScopePr
   );
 }
 
-/** A memory the search found beyond the end of the loaded list. */
 function UnlistedMemoryRow({
   id,
   filter,
@@ -622,7 +616,6 @@ function MemoryRow({
     ...(pinned ? [m(msg({ context: "badge on a pinned memory" })`Pinned`)] : []),
     m(MEMORY_KIND_LABELS[memory.kind]),
     ...(scope.type === "global" ? [m(MEMORY_SCOPE_LABELS.global)] : []),
-    // Without a project picked the list covers several, so a row names its own.
     ...(scope.type !== "global" && projectId === null ? [scope.scopeKey] : []),
     ...(scope.type === "path" ? [scope.pathPrefix] : []),
     formatCompactRelativeTime(memory.updatedAt, m),

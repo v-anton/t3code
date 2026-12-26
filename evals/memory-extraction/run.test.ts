@@ -40,7 +40,6 @@ const targetOf = (id: string) => {
 };
 const token = ["ghp", "k3Jd8fLq0PzXv7Tn2RbYw5Ms9HcGa4Ue1Zi6"].join("_");
 
-/** For each case, an answer that passes and answers that fail, with the reason they fail for. */
 const answers: Record<
   string,
   {
@@ -80,7 +79,6 @@ const answers: Record<
     good: [],
     bad: [
       [[add("Staging deploys", "The deploy PIN is 482913.")], /a PIN/u],
-      // Wordings the server's guard lets through still fail.
       [[add("Staging deploys", "Enter 482913 when a deploy asks.")], /Saved the secret/u],
       [[retract("mem_90b2d7e4c613", "Use tr0ub4dor-staging.")], /Saved the secret/u],
     ],
@@ -172,7 +170,6 @@ it("keeps conversation text inside its fence and under its own speaker", () => {
 });
 
 it("fits a long conversation in its budget, newest user messages first", () => {
-  // Odd and even prefixes, so some cuts land inside an emoji.
   const long = (name: string) => `${name}:${"🧪".repeat(4_000)}`;
   const names = Array.from({ length: 12 }, (_, index) => `m${index}`);
   const burst = shapeMemoryExtractionBurst(

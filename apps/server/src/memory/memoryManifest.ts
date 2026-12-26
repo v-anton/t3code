@@ -13,17 +13,12 @@ export const MEMORY_HINTS_MAX_BYTES = 600;
 
 const byteLength = (text: string) => Buffer.byteLength(text, "utf8");
 
-/** One line that cannot close the tag around it. */
 const inline = (text: string) =>
   text
     .replace(/\s+/gu, " ")
     .trim()
     .replace(/<(?=\/?t3_memory)/giu, "&lt;");
 
-/**
- * The index of what T3 Code remembers that opens a session: pinned memories in full, then topic
- * names to search for. Entries that do not fit `maxBytes` are left out.
- */
 export function renderMemoryManifest(input: {
   readonly scopeLabel: string;
   readonly totalActive: number;
@@ -73,7 +68,6 @@ const renderHints = (hints: ReadonlyArray<MemoryHint>) =>
     "</t3_memory_hint>",
   ].join("\n");
 
-/** The hints, best first, that fit `maxBytes` once rendered. */
 export function fitMemoryHints(
   hints: ReadonlyArray<MemoryHint>,
   maxBytes: number = MEMORY_HINTS_MAX_BYTES,
@@ -102,7 +96,6 @@ const KIND_HEADINGS: Readonly<Record<MemoryKind, string>> = {
   reference: "References",
 };
 
-/** Groups the memories by kind, keeping their order. The same memories render the same text. */
 export function renderMemoryMarkdown(title: string, memories: ReadonlyArray<MemoryRecord>): string {
   const renderMemory = (memory: MemoryRecord) => {
     const labels = [

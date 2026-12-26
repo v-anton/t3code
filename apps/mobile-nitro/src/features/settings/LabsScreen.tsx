@@ -41,10 +41,6 @@ const updateSettings = (environmentId: EnvironmentId, patch: ServerSettingsPatch
     input: { patch },
   });
 
-/**
- * apps/mobile's Labs page: per-machine betas, each machine's own setting deciding. A project picked
- * in the filter leaves only what a project can decide for itself.
- */
 export function LabsScreen() {
   const m = useMessages();
   const preferencesLoaded = useAtomValue(preferencesLoadedAtom);

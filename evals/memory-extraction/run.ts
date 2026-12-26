@@ -28,7 +28,6 @@ const Results = Schema.fromJsonString(
       id: Schema.String,
       model: Schema.String,
       sample: Schema.Number,
-      /** Why the sample failed, or null when it passed. */
       failure: Schema.NullOr(Schema.String),
       ops: MemoryExtractionOutputSchema.fields.ops,
     }),

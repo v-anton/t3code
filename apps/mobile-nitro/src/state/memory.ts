@@ -21,7 +21,6 @@ const memoryStatus = createMemoryStatusAtoms({
 export const useMemoryEnvironmentIds = () => useAtomValue(memoryStatus.environmentIdsAtom);
 export const useNewMemoryCount = () => useAtomValue(memoryStatus.newCountAtom);
 
-/** Null where there is nothing to pause: see `threadPausedAtom`. */
 export const useThreadMemoryPaused = (
   thread: Pick<EnvironmentThreadShell, "environmentId" | "id" | "projectId"> | null,
 ): boolean | null =>

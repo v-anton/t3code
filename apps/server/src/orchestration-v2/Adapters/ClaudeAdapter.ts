@@ -3138,7 +3138,6 @@ export function makeClaudeQueryOptions(input: {
     input.mcpServers !== undefined && input.browserToolsAvailable === true;
   const deviceInstructions = input.mcpServers !== undefined && input.deviceToolsAvailable === true;
   const environment = input.environment && {
-    // Before the environment, so a user who set it themselves keeps their choice.
     ...(input.memoryEnabled === true && input.nativeMemoryMode === "t3-authoritative"
       ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" }
       : {}),

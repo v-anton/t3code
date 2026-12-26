@@ -14,11 +14,6 @@ import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolv
 import * as ServerSettings from "../serverSettings.ts";
 import * as MemoryService from "./MemoryService.ts";
 
-/**
- * Where a project's memories live, or undefined for a deleted project. Checkouts of one repository
- * share a scope; a folder without a remote has its own. Fails while Git cannot answer, because a
- * guess would save a repository's memories where its other threads never look.
- */
 export const resolveMemoryProject = Effect.fn("resolveMemoryProject")(function* (
   projectId: ProjectId,
 ) {
@@ -34,7 +29,6 @@ export const resolveMemoryProject = Effect.fn("resolveMemoryProject")(function* 
       rootPath: project.workspaceRoot,
     };
   }
-  // Unlike `canonicalKey`, the grouping key survives adding an `upstream` remote.
   const scopeKey = repositoryGroupingKeyOf(identity);
   const rootPath = identity.rootPath ?? project.workspaceRoot;
   const cwdPath = path.relative(rootPath, project.workspaceRoot);
@@ -42,7 +36,6 @@ export const resolveMemoryProject = Effect.fn("resolveMemoryProject")(function* 
   return { scopeKey, rootPath, ...(isSubfolder ? { cwdPath } : {}) };
 });
 
-// The hash keeps apart keys that read the same once their punctuation is gone.
 const exportFileName = Effect.fn("exportFileName")(function* (scopeKey: string) {
   const digester = yield* Digest.Digest;
   const name = scopeKey
@@ -54,7 +47,6 @@ const exportFileName = Effect.fn("exportFileName")(function* (scopeKey: string) 
   return `${name}-${Hex.encode(hash).slice(0, 8)}.md`;
 });
 
-/** The Markdown copy of a project's memories, or of every project's without a `scopeKey`. */
 export const memoryMarkdownPath = Effect.fn("memoryMarkdownPath")(function* (scopeKey?: string) {
   const { baseDir } = yield* ServerConfig.ServerConfig;
   const path = yield* Path.Path;
@@ -62,7 +54,6 @@ export const memoryMarkdownPath = Effect.fn("memoryMarkdownPath")(function* (sco
   return path.join(baseDir, "memory", name);
 });
 
-/** Refreshes a project's Markdown copy when the user turned it on. The database stays the source. */
 export const exportMemoryMarkdown = Effect.fn("exportMemoryMarkdown")(
   function* (scopeKey: string) {
     const settings = yield* ServerSettings.ServerSettingsService;
@@ -76,7 +67,6 @@ export const exportMemoryMarkdown = Effect.fn("exportMemoryMarkdown")(
   Effect.catch((cause) => Effect.logWarning("Could not export memories to Markdown", { cause })),
 );
 
-/** Refreshes every copy that shows a changed memory. A global one is in each project's. */
 export const exportChangedMemory = Effect.fn("exportChangedMemory")(
   function* (scope: MemoryScope) {
     const memories = yield* MemoryService.MemoryService;

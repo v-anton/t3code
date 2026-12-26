@@ -51,10 +51,8 @@ export class MemoryExtractionService extends Context.Service<
 >()("t3/memory/MemoryExtractionService") {}
 
 const DEFAULT_IDLE_DELAY: Duration.Input = "45 seconds";
-// Calls run one at a time, so one that never answers must not hold up the rest.
 const CALL_TIMEOUT = "5 minutes";
 const MAX_EXISTING_MEMORIES = 30;
-// Bounds the history a long thread loads the first time memory is on.
 const MAX_RUNS = 20;
 const MIN_SIGNAL_CHARS = 80;
 
@@ -65,7 +63,6 @@ const BUSY_STATUSES: ReadonlySet<OrchestrationV2RunStatus> = new Set([
   "waiting",
 ]);
 
-/** Characters that could teach something: no slash commands and no "ok" or "continue". */
 const signalOf = (messages: ReadonlyArray<MemoryExtractionMessage>) =>
   messages.reduce((total, message) => {
     const text = message.text.trim();
@@ -84,10 +81,8 @@ const make = Effect.gen(function* () {
     | Effect.Services<ReturnType<typeof resolveMemoryProject>>
     | Effect.Services<ReturnType<typeof exportMemoryMarkdown>>
   >();
-  // One at a time: a thread never reads the same runs twice, and a busy day starts one agent CLI.
   const oneAtATime = yield* Semaphore.make(1);
 
-  /** The thread and its settings, or undefined when nothing may be learned from it now. */
   const eligibleThread = Effect.fn("MemoryExtractionService.eligibleThread")(function* (
     threadId: ThreadId,
   ) {
@@ -109,11 +104,9 @@ const make = Effect.gen(function* () {
     return (yield* memories.isThreadOptedOut(threadId)) ? undefined : { thread, settings };
   });
 
-  /** The finished runs no completed extraction covers, or undefined when they say too little. */
   const unreadRuns = Effect.fn("MemoryExtractionService.unreadRuns")(function* (
     threadId: ThreadId,
   ) {
-    // An extraction through a run that was rolled back lost its memories, so it does not count.
     const [read] = yield* sql<{ readonly ordinal: number }>`
       SELECT through_run_ordinal AS ordinal FROM memory_extractions
       WHERE thread_id = ${threadId} AND completed_at IS NOT NULL
@@ -146,7 +139,6 @@ const make = Effect.gen(function* () {
     return { runIds, last, messages };
   });
 
-  /** Counts a call toward today's cap before it is made, or answers undefined at the cap. */
   const claimCall = Effect.fn("MemoryExtractionService.claimCall")(function* (
     threadId: ThreadId,
     through: { readonly id: RunId; readonly ordinal: number },
@@ -201,9 +193,7 @@ const make = Effect.gen(function* () {
         projectId: thread.projectId,
       })
       .pipe(timeoutResponse({ operation: "extractMemories", responseTimeout: CALL_TIMEOUT }));
-    // The user can turn memory off or share the thread while the model answers.
     if ((yield* eligibleThread(threadId)) === undefined) return;
-    // One transaction, so a rollback lands before every change or after all of them.
     const changed = yield* sql.withTransaction(
       Effect.gen(function* () {
         const rolledBack = yield* sql`
@@ -245,7 +235,6 @@ const make = Effect.gen(function* () {
     const timers = yield* FiberMap.make<ThreadId>();
     const extractWhenIdle = Effect.fnUntraced(function* (threadId: ThreadId) {
       yield* Effect.sleep(idleDelay);
-      // Outside the timer, so a new run does not interrupt a call that is already paid for.
       yield* extractThreadNow(threadId).pipe(withoutParentSpan, Effect.forkIn(scope));
     });
     yield* forkParked(

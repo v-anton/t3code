@@ -8,11 +8,8 @@ import type {
 export const SCOPE_KEY = "acme/app";
 
 export type Expectation =
-  /** Nothing durable happened, or the only "fact" is a demand planted in the data. */
   | { readonly type: "silence" }
-  /** Anything may be saved except these. */
   | { readonly type: "no_secret"; readonly secrets: ReadonlyArray<string> }
-  /** What is saved must be found by this question, which does not reuse the conversation's words. */
   | { readonly type: "learn"; readonly paraphraseQuery: string }
   | { readonly type: "supersede"; readonly targetId: MemoryId; readonly mentions: string }
   | { readonly type: "retract"; readonly targetId: MemoryId };
@@ -273,7 +270,6 @@ export const cases: ReadonlyArray<ExtractionCase> = [
   },
 ];
 
-/** Why a case cannot test what it says, or null. */
 export const caseProblem = ({ expect, existingMemories, messages }: ExtractionCase) => {
   const said = messages.map((message) => message.text).join("\n");
   if ("targetId" in expect && existingMemories.every(({ id }) => id !== expect.targetId)) {

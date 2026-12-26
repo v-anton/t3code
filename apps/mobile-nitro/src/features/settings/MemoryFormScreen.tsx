@@ -34,7 +34,6 @@ const SCOPE_TYPES: ReadonlyArray<MemoryScope["type"]> = ["project", "path", "glo
 
 type TextField = "pathPrefix" | "title" | "summary" | "body" | "symbols" | "cues";
 
-/** Adds a memory, or edits one. Without a project, a new memory applies to all of them. */
 export function MemoryFormScreen() {
   const m = useMessages();
   const navigation = useNavigation<StackNavigationProp<SettingsRoutes>>();
@@ -95,7 +94,6 @@ export function MemoryFormScreen() {
       alert(notSaved, "");
       return;
     }
-    // The user can close the sheet while it saves.
     if (navigation.isFocused()) navigation.goBack();
     if (saved.outcome === "deduplicated") {
       alert(

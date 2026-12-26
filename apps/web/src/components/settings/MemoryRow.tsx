@@ -26,7 +26,6 @@ import type { MemoryListFilter } from "./MemoryFilters";
 import { SettingsRow } from "./settingsLayout";
 import { SourceThreadLink } from "./SourceThreadLink";
 
-/** What a row can do to its memory. Each settles once the server has answered. */
 export interface MemoryActions {
   readonly edit: (memory: MemoryRecord) => void;
   readonly togglePin: (memory: MemoryRecord) => Promise<void>;
@@ -38,11 +37,9 @@ interface MemoryRowContext {
   readonly environmentId: EnvironmentId;
   readonly actions: MemoryActions;
   readonly canOperate: boolean;
-  /** The list covers several projects, so a row names its own. */
   readonly showProject: boolean;
 }
 
-/** A memory the search found beyond the end of the loaded list. */
 export function UnlistedMemoryRow({
   id,
   filter,

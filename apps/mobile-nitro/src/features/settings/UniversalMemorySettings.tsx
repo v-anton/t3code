@@ -43,10 +43,6 @@ import {
 const NATIVE_MODES: ReadonlyArray<NativeMemoryMode> = ["bridge", "coexist", "t3-authoritative"];
 const FOLLOW_DEFAULT = "default";
 
-/**
- * apps/mobile's Labs switch for memory, per environment or for the selected project's checkouts.
- * What else there is to set belongs to an environment and shows while memory is on there.
- */
 export function UniversalMemorySettings() {
   const m = useMessages();
   const navigation = useNavigation<StackNavigationProp<SettingsRoutes>>();
@@ -121,7 +117,6 @@ async function writeSettings(
   if (failed !== undefined) reportFailure(title, failed);
 }
 
-/** Saves to the target's project, or to its environment without one. */
 function useSaveMemory(target: ScopedMobileSettingsTarget) {
   const m = useMessages();
   return (memory: NonNullable<ServerSettingsPatch["memory"]>) =>
@@ -131,7 +126,6 @@ function useSaveMemory(target: ScopedMobileSettingsTarget) {
     );
 }
 
-/** Names the project whose own switch shows, and puts it back on its environment's value. */
 function ProjectMemorySource(props: {
   readonly label: string;
   readonly targets: ReadonlyArray<ScopedMobileSettingsTarget>;
@@ -308,7 +302,6 @@ function EnvironmentMemorySections({ target }: { readonly target: ScopedMobileSe
 
 function AgentModeRow(props: {
   readonly agent: string;
-  /** Null while the agent follows the environment's mode. */
   readonly mode: NativeMemoryMode | null;
   readonly disabled: boolean;
   readonly onChange: (mode: NativeMemoryMode | null) => void;

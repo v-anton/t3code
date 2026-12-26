@@ -94,7 +94,6 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.homeWidgetsApplyEdits]: AuthOrchestrationOperateScope,
   [WS_METHODS.scheduledTasksRunNow]: AuthOrchestrationOperateScope,
   [WS_METHODS.scheduledTasksRotateWebhookToken]: AuthOrchestrationOperateScope,
-  // Every agent here reads what these change.
   [WS_METHODS.memorySave]: AuthOrchestrationOperateScope,
   [WS_METHODS.memoryUpdate]: AuthOrchestrationOperateScope,
   [WS_METHODS.memoryRetract]: AuthOrchestrationOperateScope,

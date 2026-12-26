@@ -8,7 +8,6 @@ import { reportFailure } from "../../lib/failures.ts";
 import { memoryEnvironment, useThreadMemoryPaused } from "../../state/memory.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 
-/** Pauses or resumes memory for a thread; null where the user has nothing to switch. */
 export function useThreadMemorySwitch(
   thread: Pick<EnvironmentThreadShell, "environmentId" | "id" | "projectId"> | null,
 ) {

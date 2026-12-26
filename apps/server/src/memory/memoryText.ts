@@ -13,11 +13,6 @@ const TOKEN = /[\p{L}\p{N}_./:-]{2,}/gu;
 
 const trimPunctuation = (token: string) => token.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
 
-/**
- * Appends the parts of each identifier or path, so the word index finds `resolveBillingZone` by
- * `billing`. The index keeps `.`, `_` and `-` inside tokens, so a word that ends a sentence is
- * appended without its full stop too.
- */
 export function splitIdentifiers(text: string): string {
   const extras = new Set<string>();
   for (const [raw] of text.matchAll(TOKEN)) {
@@ -34,7 +29,6 @@ export function splitIdentifiers(text: string): string {
   return extras.size > 0 ? `${text} ${[...extras].join(" ")}` : text;
 }
 
-/** Trims to at most `maxLength` characters. A cut through an emoji stays valid Unicode. */
 export const clipText = (text: string, maxLength: number): string =>
   text.trim().slice(0, maxLength).trimEnd().toWellFormed();
 
@@ -51,14 +45,12 @@ export const extractSearchTerms = (query: string): ReadonlyArray<string> =>
 
 const MAX_TRIGRAM_SUBSTRINGS = 6;
 
-/** The whole tokens of a query, to look up as substrings of titles and symbols. */
 export const extractTrigramSubstrings = (query: string): ReadonlyArray<string> =>
   distinctTokens(query, 4).slice(0, MAX_TRIGRAM_SUBSTRINGS);
 
 export const buildFtsOrQuery = (terms: ReadonlyArray<string>): string | null =>
   terms.length === 0 ? null : terms.map((term) => `"${term.replaceAll('"', '""')}"`).join(" OR ");
 
-/** A project-relative directory without `./`, backslashes or outer slashes. Empty for the root. */
 export function normalizePathPrefix(raw: string): string {
   const path = raw
     .trim()
@@ -95,7 +87,6 @@ function scopeBoost(
   return isWithinPathPrefix(cwdPath, row.pathPrefix) ? 2.6 : 0.85;
 }
 
-/** Ranks memories closer to the caller's directory, and newer ones, higher. 0 is out of scope. */
 export function structuralBoost(
   row: {
     readonly scopeType: string;
@@ -167,7 +158,6 @@ const NUMBER_PATTERN = /\b\d+(?:\.\d+)?\b/gu;
 
 const numericLiterals = (text: string) => new Set(text.match(NUMBER_PATTERN) ?? []);
 
-/** True when two similar texts differ in numeric literals or negation polarity, so dedup must not fold them. */
 export function hasConflictingFact(a: string, b: string): boolean {
   if (NEGATION_PATTERN.test(a) !== NEGATION_PATTERN.test(b)) return true;
   const left = numericLiterals(a);

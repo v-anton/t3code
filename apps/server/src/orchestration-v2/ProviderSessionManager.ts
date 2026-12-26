@@ -292,7 +292,6 @@ export interface ProviderSessionManagerV2Shape {
   readonly shutdown: Effect.Effect<void>;
   readonly open: (input: {
     readonly threadId: ThreadId;
-    /** The provider thread the session opens for, which its memory index belongs to. */
     readonly providerThreadId?: ProviderThreadId;
     readonly providerSessionId: ProviderSessionId;
     readonly modelSelection: ModelSelection;
@@ -3754,7 +3753,6 @@ export const layerWithOptions = (
                   ? sessionUpdates.persist(event)
                   : Effect.void,
               ),
-              // A `/compact` turn and the provider's own compaction both end in this item.
               Effect.andThen(
                 Option.isSome(memoryDelivery) &&
                   event.type === "turn_item.updated" &&

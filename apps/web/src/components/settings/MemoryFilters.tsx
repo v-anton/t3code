@@ -14,7 +14,6 @@ export type MemoryListFilter = Pick<
   "scopeType" | "kind" | "pinnedOnly" | "unreviewedOnly"
 >;
 
-/** An undefined field clears that filter. */
 export type MemoryListFilterPatch = {
   [Key in keyof MemoryListFilter]: MemoryListFilter[Key] | undefined;
 };

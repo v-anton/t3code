@@ -727,7 +727,6 @@ describe("CursorAdapter", () => {
           sent.includes("MEMORY INDEX"),
         ] as const;
       });
-      // A conversation that lacks the orchestration text lacks the memory index too.
       const told = (orch: boolean, dev: boolean, runtime: boolean, memory = orch) =>
         [orch, dev, dev, runtime, memory] as const;
 

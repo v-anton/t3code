@@ -37,7 +37,6 @@ export interface ContractFixture {
   readonly prompt?: string;
   /** Optional second prompt override for `multiTurn`. */
   readonly secondPrompt?: string;
-  /** Optional options for each of `multiTurn`'s turns. */
   readonly firstTurn?: AdapterHarness.StartTurnOptions;
   readonly secondTurn?: AdapterHarness.StartTurnOptions;
   /** Optional post-turn assertion hook (e.g. verify script completeness or outbound wire calls). */

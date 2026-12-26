@@ -30,7 +30,6 @@ import {
 const DEFAULTS = DEFAULT_SERVER_SETTINGS.memory;
 const NESTED_ROW_CLASSNAME = "px-0 py-2 sm:px-0";
 
-/** The Labs switch for memory. Everything else about memory shows under it while it is on. */
 export function UniversalMemoryRow() {
   const searchableSetting = useSearchableSetting();
   const { memory } = useScopedSettings();
@@ -158,9 +157,7 @@ function NativeModeSelect({
   onChange,
 }: {
   readonly label: string;
-  /** Null while the selected environments differ. */
   readonly value: NativeMemoryMode | typeof FOLLOW_DEFAULT | null;
-  /** Offers to follow the mode above instead of choosing one. */
   readonly followsDefault?: boolean;
   readonly onChange: (mode: NativeMemoryMode | null) => void;
 }) {
@@ -233,7 +230,6 @@ function NativeModeRow({ memory }: { readonly memory: MemorySettings }) {
   );
 }
 
-/** One row for each configured agent with a memory of its own, on every selected environment. */
 function InstanceNativeModeRows({ memory }: { readonly memory: MemorySettings }) {
   const { targets, target } = useSettingsScope();
   const providersByEnvironment = useEnvironmentProvidersIgnoringCheckedAt();

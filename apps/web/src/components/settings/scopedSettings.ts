@@ -54,11 +54,6 @@ function isProjectScopedSettingKey<Key extends string>(
   return PROJECT_SCOPED_KEYS.has(key);
 }
 
-/**
- * The key a project stores its own value of a setting under, or undefined when projects cannot
- * override it. `memory.enabled` is the one field with a key of its own, because the rest of
- * `memory` belongs to the environment.
- */
 export function projectOverrideKey(
   key: keyof ServerSettings,
   field?: SettingField,
@@ -267,7 +262,6 @@ export function scopedSettingsAreMixed(
   );
 }
 
-/** Where a target's value for a row comes from. */
 export function scopedSettingSource(
   target: Pick<ScopedSettingsTarget, "settings" | "sources">,
   environmentSettings: ServerSettings | undefined,
@@ -277,7 +271,6 @@ export function scopedSettingSource(
   const overrideKey = projectOverrideKey(key, field);
   if (overrideKey === undefined) return "environment";
   const source = target.sources[overrideKey];
-  // An override of a whole object that leaves this row's fields alone is inherited for this row.
   return source === "project" &&
     overrideKey === key &&
     !overrideChangesField(target.settings[key], environmentSettings?.[key], field)

@@ -865,7 +865,6 @@ export function makeAcpContractDriver<E = never, R = never>(config: AcpContractD
     defaultModel: config.defaultModel,
     idle: (ctx: { readonly cwd: string; readonly model: string }) => build(ctx),
     basicTurn: (ctx: { readonly cwd: string; readonly model: string }) => build(ctx),
-    /** With memory on, whose index the first prompt carries and the second does not repeat. */
     multiTurn: Effect.fn("AcpContractDriver.multiTurn")(function* (ctx: {
       readonly cwd: string;
       readonly model: string;

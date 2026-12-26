@@ -983,7 +983,6 @@ function codexReasoningEffort(
   );
 }
 
-// A turn that sends no text has no message for the hints to go with.
 const withMemoryHints = (
   input: ReadonlyArray<CodexSchema.V2UserInput>,
   memoryHints: string | undefined,

@@ -1353,7 +1353,6 @@ const instructionDigest = (text: string) =>
   NodeCrypto.createHash("sha256").update(text).digest("base64url");
 
 // Few states exist, so each block is built and hashed once per process instead of on every send.
-// A memory index is its session's own, so states with one are not kept.
 const instructionStateDigests = new Map<string, string>();
 const instructionStateDigest = (state: T3AcpInstructionState) => {
   if (state.memoryManifest !== undefined) return instructionDigest(t3AcpInstructions(state));

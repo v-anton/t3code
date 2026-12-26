@@ -17,10 +17,6 @@ const clipTerms = (terms: ReadonlyArray<string>) =>
     .filter((term) => term !== "")
     .slice(0, MAX_TERMS);
 
-/**
- * Applies what the model returned and gives back the memories it changed. An operation on a memory
- * that is not in `existing` is dropped, so a made-up ID cannot change one the model never saw.
- */
 export const applyExtractedOps = Effect.fn("applyExtractedOps")(function* (
   ops: ReadonlyArray<MemoryExtractionOp>,
   input: {

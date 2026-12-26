@@ -348,8 +348,6 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
   const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
   const memories = yield* Effect.serviceOption(MemoryService.MemoryService);
-  // Untraced: `McpHttpServer.authenticateRequest` owns the span. Returns immediately when memory
-  // is off everywhere so default requests do no extra database reads.
   const memoryEnabledFor = Effect.fnUntraced(
     function* (settings: ServerSettingsValues, threadId: ThreadId | undefined) {
       if (Option.isNone(memories)) return false;
@@ -364,7 +362,6 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       if (!resolveProjectSettings(settings, thread.projectId).settings.memory.enabled) return false;
       return !(yield* memories.value.isThreadOptedOut(threadId));
     },
-    // The project or the thread may have turned memory off.
     Effect.orElseSucceed(() => false),
   );
   const settingsFlags = (threadId: ThreadId | undefined) =>

@@ -2201,7 +2201,6 @@ function OpenCommandPaletteDialog(props: {
     contextualProjectRef?.environmentId ?? primaryEnvironmentId,
   );
   if (memoryMachine !== undefined) {
-    // On another machine the project may have no checkout, which would open an empty page.
     const memoryProject =
       memoryMachine === contextualProjectRef?.environmentId ? currentProjectGroup : null;
     actionItems.push({

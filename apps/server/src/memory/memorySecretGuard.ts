@@ -38,16 +38,13 @@ const AUTHORIZATION =
 const CREDENTIAL =
   /(?:password|passwd|passphrase|secret(?:[ _-]?key)?|(?:api|access|private)[ _-]?key|(?:access|refresh|auth)[ _-]?token)s?["'\x60*]*\s*(?:\b(?:is|are)\b|[:=]{1,2}>?)\s*["'\x60*]*([^\s"'\x60,;]{4,})/giu;
 
-// What prose and code put after `password is` or `apiKey:` instead of the value itself.
 const ENVIRONMENT_NAME = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/u;
 const PLACEHOLDERS: ReadonlyArray<RegExp> = [
   ENVIRONMENT_NAME,
   /^(?:[<{[(%].*|\*+|\$(?:[{(].*|[A-Z_][A-Z0-9_]*)|[~.]{0,2}\/.*)$/u,
   /^(?:x{3,}|\.{3,}|…|your[-_].*|example.*|redacted.*)$/iu,
-  // A property path or a call.
   /^[A-Za-z_$]+(?:\??\.[A-Za-z_$]+)+$/u,
   /^[\w$.]+\(.*$/u,
-  // A description, as in `is stored in Vault` or `is never logged`.
   /^[a-z-]+(?:ed|ing)$/iu,
 ];
 const DESCRIPTIONS = new Set(
@@ -74,7 +71,6 @@ const LONG_RUN = /[A-Za-z0-9+/_=-]{32,}/gu;
 const HASH_OR_UUID = /[0-9a-f]{7,}(?:-[0-9a-f]{4,})*/gu;
 const WORDS = /[A-Z]?[a-z]{4,}|[A-Z]{4,}/gu;
 
-// Paths and long names are mostly words, and a commit or content hash is not a secret.
 const looksRandom = (run: string) => {
   const rest = run.replace(HASH_OR_UUID, "");
   const maxWordShare = run.includes("/") ? 0.4 : 0.5;
@@ -86,10 +82,6 @@ const looksRandom = (run: string) => {
   );
 };
 
-/**
- * Names the kind of secret a memory contains, or null when it contains none. The result never
- * quotes the text, so callers can show it to an agent.
- */
 export function detectMemorySecret(fields: {
   readonly title: string;
   readonly summary: string;
