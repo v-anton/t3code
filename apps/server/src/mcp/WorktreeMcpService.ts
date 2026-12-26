@@ -547,7 +547,9 @@ const make = Effect.gen(function* () {
 
   const summarize = (state: WorktreeConflictsState): WorktreeMcpConflicts => ({
     ...state,
-    conflicts: state.conflicts.slice(0, MAX_LISTED_CONFLICTS),
+    conflicts: state.conflicts
+      .toSorted((a, b) => b.checkedAt.localeCompare(a.checkedAt))
+      .slice(0, MAX_LISTED_CONFLICTS),
     conflictCount: state.conflicts.length,
     unchecked: state.unchecked.slice(0, MAX_LISTED_CONFLICTS),
     uncheckedCount: state.unchecked.length,
