@@ -276,10 +276,10 @@ export interface OrchestratorMcpServiceShape {
     scope: McpInvocationScope,
     scheduledTaskId: ScheduledTask["id"],
   ) => Effect.Effect<void, OrchestratorMcpFailure>;
-  /** Whether this caller used the request id before, so `createThreads` or `scheduleTask` replays it. */
+  /** Whether this caller used the request id before, so the tool replays what it made then. */
   readonly repeatsRequest: (
     scope: McpInvocationScope,
-    tool: "create_threads" | "schedule_task",
+    tool: "create_threads" | "delegate_task" | "schedule_task",
     clientRequestId: string,
   ) => Effect.Effect<boolean, OrchestratorMcpFailure>;
   /** Whether `interruptThread` may stop this thread and every task under it. */
@@ -3011,6 +3011,9 @@ const make = Effect.gen(function* () {
       ),
     );
 
+  const delegateCommandId = (scope: McpInvocationScope, requestKey: string) =>
+    stableCommandId({ scope, requestKey, operation: "delegate-task" });
+
   // Scoped by provider session, so two callers reusing one clientRequestId cannot share a task row.
   const scheduleCommandId = (scope: McpInvocationScope, requestKey: string) =>
     stableCommandId({ scope, requestKey, operation: "schedule-task" });
@@ -3606,6 +3609,9 @@ const make = Effect.gen(function* () {
             .pipe(Effect.mapError(threadManagementFailure));
           return first !== null;
         }
+        if (tool === "delegate_task") {
+          return yield* threadManagement.hasReceipt(delegateCommandId(scope, requestKey));
+        }
         return (yield* scheduledTaskMadeBy(scope, requestKey)) !== undefined;
       },
     ),
@@ -3674,11 +3680,7 @@ const make = Effect.gen(function* () {
       }
       const providers = yield* loadProviders;
       const key = yield* requestKey(input.clientRequestId);
-      const commandId = stableCommandId({
-        scope,
-        requestKey: key,
-        operation: "delegate-task",
-      });
+      const commandId = delegateCommandId(scope, key);
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
       const target = yield* resolveTargetRechecking({
         parent,

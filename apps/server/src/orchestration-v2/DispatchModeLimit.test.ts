@@ -547,9 +547,20 @@ it.layer(layerWithProfiles)("CapabilityLimit", (it) => {
   it.effect("changes no queue where a message waits for a provider outside its profile", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const parentId = ThreadId.make("thread:mixed-queue-parent");
       const threadId = ThreadId.make("thread:mixed-queue");
       const onReviewer = { instanceId: reviewerInstanceId, model: "gpt-5" };
-      yield* orchestrator.dispatch(threadCreate(threadId, { modelSelection: onReviewer }));
+      yield* orchestrator.dispatch(threadCreate(parentId, { modelSelection: onReviewer }));
+      yield* orchestrator.dispatch({
+        type: "thread.fork",
+        commandId: CommandId.make("mixed-side-chat"),
+        sourceThreadId: parentId,
+        targetThreadId: threadId,
+        sourcePoint: { type: "latest_stable" },
+        sideChat: true,
+        createdBy: "user",
+        creationSource: "web",
+      });
       yield* orchestrator.dispatch(sendMessage(threadId, "mixed-running"));
       const limited = under({ preset: "reviewer" }, "provider");
       const waiting = (id: string) => ({
@@ -601,6 +612,9 @@ it.layer(layerWithProfiles)("CapabilityLimit", (it) => {
           ...common("steer"),
         },
         waiting("agents-again"),
+        { type: "thread.archive", ...common("archive") },
+        // Takes its side chat along, and with it the messages waiting there.
+        { type: "thread.archive", ...common("archive-parent"), threadId: parentId },
       ] as const satisfies ReadonlyArray<OrchestrationV2ServerCommand>;
       for (const command of refused) {
         const error = yield* orchestrator.dispatch(command).pipe(limited, Effect.flip);

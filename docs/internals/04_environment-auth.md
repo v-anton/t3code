@@ -91,6 +91,10 @@ model.
   - A profile that cannot be read refuses every tool. That includes a `settings.json` that fails to
     parse but mentions one, since the defaults that stand in for the file have none. A linked
     environment that does not advertise `mcpCapabilityProfileHeader` is refused before the call.
+  - A queued message that names no model runs on the provider that the messages before it leave the
+    thread on. One waiting message for a provider outside the caller's profile therefore closes the
+    whole queue to that caller, archiving included, since it cancels them. Stopping a thread only
+    holds its queue, so the profile allows it.
   - `t3_submit_output` is never refused, because a run that owes a result could not end without it.
   - The `off` preset goes further than refusing: the session gets no T3 server and no credential. A
     session has the server or not from its start, so a switch takes effect with the next turn's

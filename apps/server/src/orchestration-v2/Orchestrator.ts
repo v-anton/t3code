@@ -941,6 +941,8 @@ const changesQueue = (command: OrchestrationV2ServerCommand): boolean => {
     case "queued-run.reorder":
     case "queued-run.cancel":
     case "queued-run.edit":
+    // Archiving cancels every message still waiting.
+    case "thread.archive":
       return true;
     default:
       return false;
@@ -20144,9 +20146,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (command.type !== "run.output.submit" && (yield* CapabilityLimit) !== undefined) {
         for (const changedId of [threadId, ...cascadeIds]) {
           const changed = yield* findThread(changedId);
-          if (changed !== null) yield* refuseOutsideCapabilityLimit(command, changed);
+          if (changed === null) continue;
+          yield* refuseOutsideCapabilityLimit(command, changed);
+          if (changesQueue(command)) yield* refuseQueueOutsideCapabilityLimit(command, changedId);
         }
-        if (changesQueue(command)) yield* refuseQueueOutsideCapabilityLimit(command, threadId);
       }
     }
 
