@@ -101,7 +101,8 @@ function MachineLine({
   );
 }
 
-const rowId = (id: string) => `needs-you:${id}`;
+// A run's question is named by its author, and white space would split the id in two.
+const rowId = (id: string) => `needs-you:${encodeURIComponent(id)}`;
 
 /**
  * Keeps the focused row where it is on screen while rows come and go above it. Where the list has
@@ -220,7 +221,7 @@ export function NeedsYouList({
                 >
                   <span className="grid h-5 place-items-center">
                     {session.sending.has(entry.id) ? (
-                      <Spinner className="size-3.5" />
+                      <Spinner role="img" aria-label={gt`Sending…`} className="size-3.5" />
                     ) : failed ? (
                       <CircleAlertIcon aria-hidden className="size-3.5 text-destructive" />
                     ) : (

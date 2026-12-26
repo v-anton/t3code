@@ -16,6 +16,8 @@ import {
 import type { RequestAnswerPresses } from "@t3tools/client-runtime/state/request-answer-host";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { Link, useNavigate, useRouter, useSearch } from "@tanstack/react-router";
+import * as Option from "effect/Option";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { part, plural, T, useGT, useMessages } from "gt-react";
 import { ArrowLeftIcon, InboxIcon } from "lucide-react";
 import { useContext, useEffect, useEffectEvent, useRef, useState, type Ref } from "react";
@@ -36,6 +38,7 @@ import { hasCommandForKeyDown, registerCommands } from "../../shortcuts/dispatch
 import { readThreadShell, useProjects } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
 import { needsYou } from "../../state/needsYou";
+import { peerLinkEnvironment } from "../../state/peerLinks";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { accessConfig } from "../auth/ConnectAgentSurface";
 import { KeyHint } from "../KeyHint";
@@ -439,9 +442,14 @@ export function NeedsYouPage() {
           </section>
         </div>
       </div>
-      {/* With the list out of sight nothing else says that another request took this one's place. */}
+      {/* With the list out of sight nothing else says that another request took this one's place. The
+          key makes it new text also under the same title. */}
       <p aria-live="polite" className="sr-only">
-        {showsList ? null : focused?.title}
+        {showsList || focused === null ? null : (
+          <span key={focused.id}>
+            {focused.title}, <NeedsYouAsks entry={focused} read={focused.kind === "card"} />
+          </span>
+        )}
       </p>
     </SidebarInset>
   );
@@ -552,12 +560,18 @@ function QueueKeys({
 }) {
   const gt = useGT();
   const m = useMessages();
+  const canAnswer = useCanAnswer(entry);
+  const canLink = useAtomValue(
+    peerLinkEnvironment.answerRequest.permissionAtom(entry.environmentId),
+  );
+  const body = useAtomValue(needsYou.bodyAtom(entry));
+  const links = Option.getOrNull(AsyncResult.value(body))?.kind === "link";
   const hints = needsYouKeyHints(
     entry,
     {
       status,
-      body: useAtomValue(needsYou.bodyAtom(entry)),
-      canAnswer: useCanAnswer(entry),
+      body,
+      canAnswer: canAnswer && (canLink || !links),
       sendKeys: isMacPlatform(navigator.platform) ? "⌘ Enter" : "Ctrl Enter",
     },
     m,
