@@ -1,3 +1,4 @@
+import { T3_TOOLS_LABEL } from "@t3tools/client-runtime/capability-profile-choices";
 import { languageSearchTerms } from "@t3tools/client-runtime/locales";
 import { foldSearchQuery, rankSearchItems, scoreSearchTerms } from "@t3tools/shared/paletteSearch";
 import { mSource, msg, type Msg } from "gt-react-native";
@@ -225,6 +226,7 @@ const SETTINGS_SEARCH_TERMS = {
   ],
   SettingsProviderAccounts: [
     msg("Show in Usage"),
+    T3_TOOLS_LABEL,
     msg("Native sessions"),
     msg({ context: "settings field, the program a provider runs" })`Command`,
     msg("Display name"),

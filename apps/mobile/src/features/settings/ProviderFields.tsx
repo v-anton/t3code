@@ -1,5 +1,11 @@
 import type { ArgumentRow } from "@t3tools/client-runtime/argument-rows";
 import {
+  providerCapabilityProfileSetting,
+  T3_TOOLS_HELP,
+  T3_TOOLS_LABEL,
+  withProviderCapabilityProfile,
+} from "@t3tools/client-runtime/capability-profile-choices";
+import {
   type ProviderInstanceDescription,
   withProviderConfig,
 } from "@t3tools/client-runtime/provider-instance-settings";
@@ -21,8 +27,9 @@ import {
   readSelectValue,
 } from "@t3tools/client-runtime/provider-settings-form";
 import type { ProviderInstanceConfig } from "@t3tools/contracts/providerInstance";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import { isSecretReference } from "@t3tools/contracts/settingsSecretValue";
-import { useGT } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
 import { View } from "react-native";
 
@@ -216,6 +223,39 @@ export function ProviderConfigSections({
         />
       ) : null}
     </>
+  );
+}
+
+export function ProviderT3ToolsSection(props: {
+  readonly config: Pick<ServerConfig, "environment" | "managedPolicy"> | null;
+  readonly instance: ProviderInstanceConfig;
+  readonly disabled: boolean;
+  readonly onApply: (next: ProviderInstanceConfig) => void;
+}) {
+  const m = useMessages();
+  const setting = providerCapabilityProfileSetting(props.config, props.instance, m);
+  if (setting === null) return null;
+  return (
+    <SettingsSection
+      title={m(T3_TOOLS_LABEL)}
+      footer={footerOf(m(T3_TOOLS_HELP), setting.managedNote)}
+      separated
+    >
+      {setting.options.map((option) => (
+        <ListChoiceRow
+          key={option.id}
+          label={option.label}
+          description={option.description}
+          selected={option.selected}
+          disabled={props.disabled || option.disabled}
+          onPress={() => {
+            if (!option.selected) {
+              props.onApply(withProviderCapabilityProfile(props.instance, option.id));
+            }
+          }}
+        />
+      ))}
+    </SettingsSection>
   );
 }
 

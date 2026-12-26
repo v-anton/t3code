@@ -66,6 +66,7 @@ import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import {
   ProviderConfigSections,
   ProviderEnvironmentSection,
+  ProviderT3ToolsSection,
   providerSignInKeyRow,
 } from "./ProviderFields";
 import { ProviderModelsRow } from "./ProviderModelsRow";
@@ -514,6 +515,12 @@ function ProviderDetail(props: {
           description={description}
           disabled={disabled}
           onOpenVariable={(variable) => setSheet({ kind: "variable", name: variable })}
+        />
+        <ProviderT3ToolsSection
+          config={environment.serverConfig}
+          instance={instance}
+          disabled={disabled}
+          onApply={(next) => void saveNow(next)}
         />
         <View onLayout={({ nativeEvent }) => placeSection("accentColor", nativeEvent.layout.y)}>
           <SettingsSection
