@@ -222,6 +222,8 @@ describe("BackgroundPolicy", () => {
   it.effect.each<{
     readonly name: string;
     readonly present: boolean;
+    /** Input here says nothing about the owner reading at their computer. */
+    readonly notOwnersInput?: true;
     readonly owner?: false;
     readonly report?: Partial<ClientActivityReportInput>;
   }>([
@@ -232,24 +234,32 @@ describe("BackgroundPolicy", () => {
       report: { visible: false, focused: false, anyWindowFocused: true },
       present: true,
     },
-    { name: "the mobile app", report: { clientKind: "mobile" }, present: false },
-    { name: "a session paired with a link", owner: false, present: false },
+    {
+      name: "the mobile app",
+      report: { clientKind: "mobile" },
+      present: false,
+      notOwnersInput: true,
+    },
+    { name: "a session paired with a link", owner: false, present: false, notOwnersInput: true },
     { name: "an unfocused window", report: { focused: false }, present: false },
     { name: "a hidden window", report: { visible: false }, present: false },
     { name: "no focused window", report: { anyWindowFocused: false }, present: false },
     { name: "no recent input", report: { recentlyInteracted: false }, present: false },
     { name: "a locked computer", report: { lockedOrSuspended: true }, present: false },
-  ])("owner presence for $name is $present", ({ report, owner: isOwner = true, present }) =>
-    Effect.gen(function* () {
-      const policy = yield* BackgroundPolicy.BackgroundPolicy;
-      yield* TestClock.adjust("30 seconds");
-      yield* policy.reportClientActivity(
-        { ...owner, owner: isOwner },
-        rpcClientId,
-        makeReport(report),
-      );
-      assert.equal(yield* policy.ownerPresent, present);
-    }).pipe(Effect.provide(layerFor(nominalHostPower))),
+  ])(
+    "owner presence for $name is $present",
+    ({ report, owner: isOwner = true, present, notOwnersInput }) =>
+      Effect.gen(function* () {
+        const policy = yield* BackgroundPolicy.BackgroundPolicy;
+        yield* TestClock.adjust("30 seconds");
+        yield* policy.reportClientActivity(
+          { ...owner, owner: isOwner },
+          rpcClientId,
+          makeReport({ lastInputAgeMs: 5_000, ...report }),
+        );
+        assert.equal(yield* policy.ownerPresent, present);
+        assert.equal(yield* policy.ownerLastInputAt, notOwnersInput ? 0 : 25_000);
+      }).pipe(Effect.provide(layerFor(nominalHostPower))),
   );
 
   it.effect("the owner turns absent 10 seconds after leaving, however they leave", () =>

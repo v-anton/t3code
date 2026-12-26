@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 import {
   AuthSessionId,
   EnvironmentId,
+  NonNegativeInt,
   RpcClientId,
   ThreadId,
   TrimmedNonEmptyString,
@@ -75,6 +76,8 @@ export const ClientActivityReportInput = Schema.Struct({
   anyWindowFocused: Schema.optionalKey(Schema.Boolean),
   /** This client's computer is locked or going to sleep. Omitted where the client can't tell. */
   lockedOrSuspended: Schema.optionalKey(Schema.Boolean),
+  /** Time since the last input in any window of this client, by its own clock. Older clients omit it. */
+  lastInputAgeMs: Schema.optionalKey(NonNegativeInt),
   appState: Schema.optionalKey(Schema.Literals(["active", "inactive", "background", "unknown"])),
   lowPowerMode: Schema.optionalKey(BackgroundBooleanState),
   scopes: Schema.Array(BackgroundScope),
@@ -93,6 +96,8 @@ export const ClientActivityLease = Schema.Struct({
   recentlyInteracted: Schema.Boolean,
   anyWindowFocused: Schema.optionalKey(Schema.Boolean),
   lockedOrSuspended: Schema.optionalKey(Schema.Boolean),
+  /** The reported age on the server's clock. */
+  lastInputAt: Schema.optionalKey(Schema.DateTimeUtc),
   /** Set by the server from the authenticated session. */
   ownerSession: Schema.Boolean,
   appState: Schema.optionalKey(Schema.Literals(["active", "inactive", "background", "unknown"])),

@@ -44,6 +44,8 @@ export class BackgroundPolicy extends Context.Service<
     readonly ownerPresent: Effect.Effect<boolean>;
     /** `ownerPresent` now and on every change, including a lease that runs out unrenewed. */
     readonly streamOwnerPresent: Stream.Stream<boolean>;
+    /** Epoch milliseconds of the owner's last known input on web or desktop, 0 when unknown. */
+    readonly ownerLastInputAt: Effect.Effect<number>;
   }
 >()("t3/background/BackgroundPolicy") {}
 
@@ -126,11 +128,16 @@ function isForegroundLease(lease: ClientActivityLease, now: DateTime.Utc): boole
 }
 
 // A session paired with a link or QR code names no person, so only the owner's own sessions count.
+function isOwnerComputer(lease: ClientActivityLease): boolean {
+  return (
+    lease.ownerSession && (lease.clientKind === "web" || lease.clientKind === "desktop-renderer")
+  );
+}
+
 function isOwnerAttending(lease: ClientActivityLease, now: DateTime.Utc): boolean {
   return (
     isLeaseActive(lease, now) &&
-    lease.ownerSession &&
-    (lease.clientKind === "web" || lease.clientKind === "desktop-renderer") &&
+    isOwnerComputer(lease) &&
     (lease.anyWindowFocused ?? (lease.visible && lease.focused)) &&
     lease.recentlyInteracted &&
     lease.lockedOrSuspended !== true
@@ -141,6 +148,8 @@ interface LeaseState {
   readonly leases: ReadonlyMap<string, ClientActivityLease>;
   /** Epoch milliseconds the owner counts as present until, unless a report moves it. */
   readonly ownerPresentUntil: number;
+  /** Outlives the lease that told it. */
+  readonly ownerLastInputAt: number;
 }
 
 function withLeases(
@@ -148,16 +157,29 @@ function withLeases(
   leases: LeaseState["leases"],
   now: DateTime.Utc,
 ): LeaseState {
+  const ownerLastInputAt = Math.max(
+    state.ownerLastInputAt,
+    ...[...leases.values()].flatMap((lease) =>
+      isOwnerComputer(lease) && lease.lastInputAt !== undefined
+        ? [DateTime.toEpochMillis(lease.lastInputAt)]
+        : [],
+    ),
+  );
   const attending = [...leases.values()].filter((lease) => isOwnerAttending(lease, now));
   if (attending.length > 0) {
     const attendingUntil = Math.max(
       ...attending.map((lease) => DateTime.toEpochMillis(lease.expiresAt)),
     );
-    return { leases, ownerPresentUntil: attendingUntil + OWNER_ABSENCE_GRACE_MS };
+    return {
+      leases,
+      ownerLastInputAt,
+      ownerPresentUntil: attendingUntil + OWNER_ABSENCE_GRACE_MS,
+    };
   }
   const justLeft = [...state.leases.values()].some((lease) => isOwnerAttending(lease, now));
   return {
     leases,
+    ownerLastInputAt,
     ownerPresentUntil: justLeft
       ? DateTime.toEpochMillis(now) + OWNER_ABSENCE_GRACE_MS
       : state.ownerPresentUntil,
@@ -250,6 +272,7 @@ export const make = Effect.fn("background.policy.make")(function* () {
   const stateRef = yield* SubscriptionRef.make<LeaseState>({
     leases: new Map(),
     ownerPresentUntil: startedAt + OWNER_RECONNECT_GRACE_MS,
+    ownerLastInputAt: 0,
   });
   // A standby can wait long before it takes over, and clients reconnect only then.
   if ((yield* ServerActivation) !== undefined) {
@@ -304,6 +327,9 @@ export const make = Effect.fn("background.policy.make")(function* () {
           : {}),
         ...(input.lockedOrSuspended !== undefined
           ? { lockedOrSuspended: input.lockedOrSuspended }
+          : {}),
+        ...(input.lastInputAgeMs !== undefined
+          ? { lastInputAt: DateTime.subtract(now, { milliseconds: input.lastInputAgeMs }) }
           : {}),
         ownerSession: session.owner,
         ...(input.appState !== undefined ? { appState: input.appState } : {}),
@@ -375,6 +401,11 @@ export const make = Effect.fn("background.policy.make")(function* () {
     Stream.changes,
   );
 
+  const ownerLastInputAt = Effect.map(
+    SubscriptionRef.get(stateRef),
+    (state) => state.ownerLastInputAt,
+  );
+
   yield* Effect.forever(
     Effect.sleep("15 seconds").pipe(
       Effect.andThen(
@@ -400,6 +431,7 @@ export const make = Effect.fn("background.policy.make")(function* () {
     shouldRunHostWork,
     ownerPresent,
     streamOwnerPresent,
+    ownerLastInputAt,
   });
 });
 

@@ -17,6 +17,7 @@ import {
 import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2ThreadShell,
+  OrchestrationV2ThreadVisit,
 } from "@t3tools/contracts/orchestrationV2";
 import type { Project } from "@t3tools/contracts/project";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -1336,9 +1337,11 @@ it.effect("catches up after startup without polling after success", () =>
 const makeHost = Effect.fnUntraced(function* ({
   hold = true,
   sideChat = false,
+  reportsInput = true,
 }: {
   readonly hold?: boolean | undefined;
   readonly sideChat?: boolean | undefined;
+  readonly reportsInput?: boolean | undefined;
 } = {}) {
   const clock = yield* Clock.Clock;
   const secrets = yield* makeLinkedSecrets;
@@ -1348,7 +1351,11 @@ const makeHost = Effect.fnUntraced(function* ({
   // What goes wrong with the next alerts the server sends.
   const faults: Array<"answer lost" | "crash" | "503"> = [];
   let crashed = Deferred.makeUnsafe<void>();
-  let attending = false;
+  // The window can keep its focus long after the last input.
+  let focused = false;
+  let givingInput = false;
+  let lastInputAt = clock.currentTimeMillisUnsafe();
+  const recentlyInteracted = () => clock.currentTimeMillisUnsafe() - lastInputAt < 120_000;
 
   const respond = (_attempt: number, publication: Publication) => {
     publications.push(publication);
@@ -1374,7 +1381,7 @@ const makeHost = Effect.fnUntraced(function* ({
     const isResult = state.phase === "completed" || state.phase === "failed";
     const ageMs = clock.currentTimeMillisUnsafe() - Date.parse(state.updatedAt);
     if (!isResult || ageMs <= 120_000) {
-      alerts.push(attending ? `${state.phase} while present` : state.phase);
+      alerts.push(focused && recentlyInteracted() ? `${state.phase} while present` : state.phase);
     }
     if (fault === "answer lost") throw new Error("socket closed");
     if (fault === "crash") {
@@ -1418,22 +1425,29 @@ const makeHost = Effect.fnUntraced(function* ({
   let server = yield* start;
 
   const session = { sessionId: AuthSessionId.make("owner"), owner: true };
-  const report = Effect.fnUntraced(function* (focused: boolean) {
-    attending = focused;
+  const report = Effect.gen(function* () {
+    const observedAt = yield* DateTime.now;
+    if (givingInput) lastInputAt = DateTime.toEpochMillis(observedAt);
     yield* server.policy.reportClientActivity(session, RpcClientId.make(1), {
       clientId: "client",
       clientKind: "web",
       visible: true,
       focused,
-      recentlyInteracted: focused,
+      recentlyInteracted: recentlyInteracted(),
+      ...(reportsInput ? { lastInputAgeMs: DateTime.toEpochMillis(observedAt) - lastInputAt } : {}),
       scopes: [],
-      observedAt: yield* DateTime.now,
+      observedAt,
     });
   });
+  const use = (next: { readonly focused: boolean; readonly givingInput: boolean }) =>
+    Effect.suspend(() => {
+      ({ focused, givingInput } = next);
+      return report;
+    });
   const wait = Effect.fnUntraced(function* (seconds: number) {
     const step = seconds > 120 ? 10 : 1;
     for (let elapsed = 0; elapsed < seconds; elapsed += step) {
-      if (attending) yield* report(true);
+      if (focused) yield* report;
       yield* TestClock.adjust(step * 1_000);
       yield* Effect.race(server.relay.drain, Deferred.await(crashed));
     }
@@ -1446,7 +1460,10 @@ const makeHost = Effect.fnUntraced(function* ({
     Effect.flatMap(DateTime.now, (now) =>
       change({ status, activeRunId: null, latestRunCompletedAt: now }),
     );
-  const emit = Effect.fnUntraced(function* (event: { readonly type: string }) {
+  const emit = Effect.fnUntraced(function* (event: {
+    readonly type: string;
+    readonly payload?: OrchestrationV2ThreadVisit;
+  }) {
     yield* Queue.offer(server.events, {
       id: EventId.make("event"),
       threadId: THREAD_ID,
@@ -1455,6 +1472,18 @@ const makeHost = Effect.fnUntraced(function* ({
       ...event,
     } as OrchestrationV2DomainEvent);
   });
+  const visit = (opened: boolean) =>
+    Effect.flatMap(DateTime.now, (now) =>
+      emit({
+        type: "thread.visit-recorded",
+        payload: {
+          lastVisitedAt: now,
+          ...(opened
+            ? { opens: { openedAt: DateTime.toEpochMillis(now), score: 1, picks: [] } }
+            : {}),
+        },
+      }),
+    );
 
   yield* wait(2);
   return {
@@ -1463,10 +1492,18 @@ const makeHost = Effect.fnUntraced(function* ({
     faults,
     secrets,
     wait,
-    attend: report(true),
-    leave: report(false),
+    /** Gives input every second until told otherwise. */
+    attend: use({ focused: true, givingInput: true }),
+    /** Walks away from a window that keeps its focus. */
+    walkAway: use({ focused: true, givingInput: false }),
+    leave: use({ focused: false, givingInput: false }),
+    giveInput: Effect.suspend(() => {
+      lastInputAt = clock.currentTimeMillisUnsafe();
+      return report;
+    }),
     disconnect: Effect.suspend(() => {
-      attending = false;
+      focused = false;
+      givingInput = false;
       return server.policy.removeRpcClient(session.sessionId, RpcClientId.make(1));
     }),
     ask: Effect.flatMap(DateTime.now, (createdAt) =>
@@ -1477,7 +1514,10 @@ const makeHost = Effect.fnUntraced(function* ({
     answer: change({ pendingRuntimeRequest: null }),
     finish: finish("completed"),
     fail: finish("failed"),
-    visit: emit({ type: "thread.visit-recorded" }),
+    /** The visit an open thread records by itself while its window is focused. */
+    show: visit(false),
+    /** The visit of someone who opens the thread. */
+    open: visit(true),
     settle: Effect.fnUntraced(function* (by: "owner" | "server") {
       const now = yield* DateTime.now;
       // Automatic settlement dates the settle at the thread's last activity.
@@ -1495,7 +1535,8 @@ const makeHost = Effect.fnUntraced(function* ({
     ),
     restart: Effect.gen(function* () {
       yield* Scope.close(server.scope, Exit.void);
-      attending = false;
+      focused = false;
+      givingInput = false;
       crashed = Deferred.makeUnsafe();
       yield* TestClock.adjust("2 seconds");
       server = yield* start;
@@ -1515,6 +1556,8 @@ describe("phone alerts while the owner is present", () => {
     readonly sent: ReadonlyArray<string | null>;
     readonly hold?: false;
     readonly sideChat?: true;
+    /** Older clients don't say when the last input was. */
+    readonly reportsInput?: false;
   }>([
     {
       name: "a request answered at the computer stays silent, and the card is renewed",
@@ -1525,11 +1568,11 @@ describe("phone alerts while the owner is present", () => {
     },
     {
       name: "a request left open alerts once, even when it was read",
-      run: ({ ask, wait, visit, leave, attend }) =>
+      run: ({ ask, wait, open, leave, attend }) =>
         Effect.all([
           ask,
           wait(5),
-          visit,
+          open,
           wait(40),
           leave,
           wait(30),
@@ -1543,8 +1586,8 @@ describe("phone alerts while the owner is present", () => {
     },
     {
       name: "a result left unread for longer than the relay's freshness limit alerts once",
-      run: ({ visit, wait, finish, leave }) =>
-        Effect.all([visit, wait(1), finish, wait(600), leave, wait(30)]),
+      run: ({ open, wait, finish, leave }) =>
+        Effect.all([open, wait(1), finish, wait(600), leave, wait(30)]),
       alerts: ["completed"],
       sent: ["completed"],
     },
@@ -1555,18 +1598,59 @@ describe("phone alerts while the owner is present", () => {
       sent: ["failed"],
     },
     {
-      name: "a result read at the computer stays silent and clears the card",
-      run: ({ finish, wait, visit, leave }) =>
-        Effect.all([finish, wait(40), visit, wait(10), leave, wait(30)]),
+      name: "a result opened from the list stays silent and clears the card",
+      run: ({ finish, wait, open, walkAway }) =>
+        Effect.all([finish, wait(40), open, walkAway, wait(180)]),
       alerts: [],
       sent: [null],
     },
     {
-      name: "a result read during its confirmation stays silent",
-      run: ({ finish, wait, visit, leave }) =>
-        Effect.all([finish, wait(2), visit, wait(10), leave, wait(30)]),
+      name: "a result opened during its confirmation stays silent",
+      run: ({ finish, wait, open, leave }) =>
+        Effect.all([finish, wait(2), open, wait(10), leave, wait(30)]),
       alerts: [],
       sent: [null],
+    },
+    {
+      name: "a result shown to an owner who keeps working stays silent and clears the card",
+      run: ({ finish, show, wait }) => Effect.all([finish, show, wait(250)]),
+      alerts: [],
+      sent: [null],
+    },
+    {
+      name: "a result shown to an owner who then disconnects stays silent",
+      run: ({ finish, show, wait, disconnect }) =>
+        Effect.all([finish, show, wait(10), disconnect, wait(60)]),
+      alerts: [],
+      sent: [null],
+    },
+    {
+      name: "a result shown in a thread left open minutes ago alerts right after its confirmation",
+      run: ({ walkAway, wait, finish, show }) =>
+        Effect.all([walkAway, wait(200), finish, show, wait(6)]),
+      alerts: ["completed"],
+      sent: ["completed"],
+    },
+    {
+      name: "a result shown 60 seconds after the last input alerts once",
+      run: ({ walkAway, wait, finish, show }) =>
+        Effect.all([walkAway, wait(60), finish, show, wait(170)]),
+      alerts: ["completed"],
+      sent: ["completed"],
+    },
+    {
+      name: "one input after a shown result keeps the phone silent",
+      run: ({ walkAway, wait, finish, show, giveInput }) =>
+        Effect.all([walkAway, wait(60), finish, show, wait(5), giveInput, wait(170)]),
+      alerts: [],
+      sent: [null],
+    },
+    {
+      name: "a shown result still alerts when the client can't tell its last input",
+      reportsInput: false,
+      run: ({ finish, show, wait, leave }) => Effect.all([finish, show, wait(10), leave, wait(30)]),
+      alerts: ["completed"],
+      sent: ["completed"],
     },
     {
       name: "a result the owner settles during its confirmation stays silent",
@@ -1626,8 +1710,8 @@ describe("phone alerts while the owner is present", () => {
     },
     {
       name: "a client that returns 25 seconds after a restart keeps the phone silent",
-      run: ({ finish, wait, restart, attend, visit }) =>
-        Effect.all([finish, wait(10), restart, wait(25), attend, wait(60), visit, wait(10)]),
+      run: ({ finish, wait, restart, attend, open }) =>
+        Effect.all([finish, wait(10), restart, wait(25), attend, wait(60), open, wait(10)]),
       alerts: [],
       sent: [null],
     },
@@ -1674,15 +1758,15 @@ describe("phone alerts while the owner is present", () => {
       alerts: [],
       sent: [],
     },
-  ])("$name", ({ run, alerts, sent, hold, sideChat }) =>
+  ])("$name", ({ run, alerts, sent, ...options }) =>
     Effect.gen(function* () {
-      const host = yield* makeHost({ hold, sideChat });
+      const host = yield* makeHost(options);
       yield* host.attend;
       yield* run(host);
       assert.deepStrictEqual(host.alerts, alerts);
       assert.deepStrictEqual(
         host.publications.map(({ state }) => state?.phase ?? null),
-        sideChat ? sent : ["running", ...sent],
+        options.sideChat ? sent : ["running", ...sent],
       );
     }),
   );

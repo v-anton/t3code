@@ -38,6 +38,7 @@ const makeBackgroundPolicy = (shouldRunOpportunisticWork: Effect.Effect<boolean>
       shouldRunHostWork: shouldRunOpportunisticWork,
       ownerPresent: Effect.succeed(false),
       streamOwnerPresent: Stream.make(false),
+      ownerLastInputAt: Effect.succeed(0),
     }),
   );
 

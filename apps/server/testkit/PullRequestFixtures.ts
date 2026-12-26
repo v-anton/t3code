@@ -189,6 +189,7 @@ export function backgroundPolicyTestLayer(
     shouldRunHostWork: Effect.succeed(true),
     ownerPresent: Effect.succeed(false),
     streamOwnerPresent: Stream.make(false),
+    ownerLastInputAt: Effect.succeed(0),
     ...overrides,
   });
 }

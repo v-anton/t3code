@@ -358,6 +358,7 @@ function layerBackgroundPolicy(shouldRunScopeWork: (scope: BackgroundScope) => b
       shouldRunHostWork: Effect.succeed(true),
       ownerPresent: Effect.succeed(false),
       streamOwnerPresent: Stream.make(false),
+      ownerLastInputAt: Effect.succeed(0),
     }),
   );
 }

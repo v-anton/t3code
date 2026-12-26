@@ -565,8 +565,11 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     });
   const phoneAlerts = yield* makePhoneAlerts(pendingRemovals);
   const { alerts } = phoneAlerts;
-  // When each thread was last read here, or settled by hand while the owner was present.
-  const resultSeenAt = new Map<ThreadId, number>();
+  // When someone last opened each thread, or settled it by hand while the owner was present.
+  const resultReadAt = new Map<ThreadId, number>();
+  // When a thread that was already open last recorded a visit. It does so by itself while its
+  // window keeps the focus, so only later input tells that someone was there to read it.
+  const resultShownAt = new Map<ThreadId, number>();
   const holdEnabled = serverSettings.getSettings.pipe(
     Effect.map((settings) => settings.holdPhoneAlertsWhileActive),
     Effect.orElseSucceed(() => false),
@@ -1060,17 +1063,21 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     }
     const alert = alerts.get(threadId);
     const completedAt = Option.getOrNull(thread)?.latestRunCompletedAt;
-    const seenAt = resultSeenAt.get(threadId);
     if (
       isResult &&
       alert !== undefined &&
       isUntold(alert) &&
       completedAt != null &&
-      seenAt !== undefined &&
-      seenAt >= DateTime.toEpochMillis(completedAt) &&
       (yield* holdEnabled)
     ) {
-      alert.status = "read";
+      const completedAtMs = DateTime.toEpochMillis(completedAt);
+      const isShown = (resultShownAt.get(threadId) ?? 0) >= completedAtMs;
+      if (
+        (resultReadAt.get(threadId) ?? 0) >= completedAtMs ||
+        (isShown && (yield* backgroundPolicy.ownerLastInputAt) > completedAtMs)
+      ) {
+        alert.status = "read";
+      }
     }
     return alert;
   });
@@ -1372,11 +1379,15 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
                 // Marked before any enqueue yields, so a thread that finishes meanwhile stays gone.
                 const threadIds = [...heartbeatDueByWorkingThread.keys()];
                 for (const threadId of threadIds) heartbeatDueByWorkingThread.set(threadId, true);
-                // A project rename emits no thread event, so waiting threads are read again.
-                const waitingThreadIds = [...alerts].flatMap(([threadId, alert]) =>
-                  alert.status === "told" && isWaitingPhase(alert.phase) ? [threadId] : [],
+                // A project rename emits no thread event, so waiting threads are read again. Nor
+                // does input, so a held result that was shown is too, and clears once it was read.
+                const quietThreadIds = [...alerts].flatMap(([threadId, alert]) =>
+                  (alert.status === "told" && isWaitingPhase(alert.phase)) ||
+                  (alert.status === "owed" && resultShownAt.has(threadId))
+                    ? [threadId]
+                    : [],
                 );
-                return Effect.forEach([...threadIds, ...waitingThreadIds], enqueueThreadPublish, {
+                return Effect.forEach([...threadIds, ...quietThreadIds], enqueueThreadPublish, {
                   discard: true,
                 });
               }),
@@ -1413,9 +1424,10 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       yield* forkParked(
         Stream.runForEach(threads.streamReactorEvents("withTurnItems"), (event) => {
           const threadId = eventThreadId(event);
-          const seen = () => resultSeenAt.set(threadId, DateTime.toEpochMillis(event.occurredAt));
+          const occurredAtMs = DateTime.toEpochMillis(event.occurredAt);
           if (event.type === "thread.visit-recorded") {
-            seen();
+            const visits = event.payload.opens ? resultReadAt : resultShownAt;
+            visits.set(threadId, occurredAtMs);
             const alert = alerts.get(threadId);
             return alert !== undefined && isResultPhase(alert.phase) && isUntold(alert)
               ? enqueueThreadPublish(threadId)
@@ -1430,7 +1442,10 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
           }).pipe(
             Effect.andThen(
               isSettledByHand(event)
-                ? Effect.map(ownerHoldsAlerts, (holds) => holds && seen())
+                ? Effect.map(
+                    ownerHoldsAlerts,
+                    (holds) => holds && resultReadAt.set(threadId, occurredAtMs),
+                  )
                 : Effect.void,
             ),
             Effect.andThen(enqueueThreadPublish(threadId)),
