@@ -2036,7 +2036,7 @@ export function WorkflowQuestionCard({
   const view = readWorkflowQuestion(question);
   const [typed, setTyped] = useAtom(workflowReasonAtom(environmentId, question));
   const reason = typed?.text ?? null;
-  // A reason kept from before opens with the card, which must not take focus from its host.
+  // A reason kept from before opens with the card, which must not take the focus.
   const [openedHere, setOpenedHere] = useState(false);
   const openReason = (choice: string) => {
     setOpenedHere(true);
@@ -2165,7 +2165,7 @@ export function WorkflowQuestionCard({
         <div className="mt-2">
           <Input
             size="sm"
-            autoFocus={host === undefined || openedHere}
+            autoFocus={openedHere}
             value={reason}
             dir={textDirection(reason) ?? "auto"}
             disabled={busy || !canAnswer}
