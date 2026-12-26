@@ -17,6 +17,10 @@ final class HybridKeyboardInsetView: HybridKeyboardInsetViewSpec {
   var contentRise: Double = 0 {
     didSet { view.contentRise = CGFloat(contentRise) }
   }
+
+  var alwaysBounces: Bool = false {
+    didSet { view.alwaysBounces = alwaysBounces }
+  }
 }
 
 /// Follows `keyboardLayoutGuide` through a hidden tracker view. UIKit lays the tracker out inside the
@@ -52,6 +56,10 @@ final class KeyboardInsetHostView: UIView {
 
   var contentRise: CGFloat = 0 {
     didSet { if contentRise != oldValue { setNeedsLayout() } }
+  }
+
+  var alwaysBounces = false {
+    didSet { insetScrollView?.alwaysBounceVertical = alwaysBounces }
   }
 
   override init(frame: CGRect) {
@@ -236,6 +244,7 @@ final class KeyboardInsetHostView: UIView {
       if let scrollView = children.lazy.compactMap({ self.firstScrollView(in: $0) }).first {
         insetScrollView = scrollView
         scrollView.keyboardDismissMode = .interactive
+        if alwaysBounces { scrollView.alwaysBounceVertical = true }
         scrollView.panGestureRecognizer.addTarget(self, action: #selector(listPanned(_:)))
         appliedInset = 0
         appliedIndicatorInset = 0

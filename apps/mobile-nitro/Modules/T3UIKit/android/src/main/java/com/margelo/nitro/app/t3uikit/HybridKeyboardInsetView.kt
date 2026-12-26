@@ -39,6 +39,9 @@ private constructor(
       host.contentRise = value.toFloat()
     }
 
+  // The bars here never cover a page.
+  override var alwaysBounces: Boolean = false
+
   init {
     nativeState.bind(this)
   }

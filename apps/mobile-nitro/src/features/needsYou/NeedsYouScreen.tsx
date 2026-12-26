@@ -312,6 +312,7 @@ function RequestPane(props: {
   return (
     <ScrollPage
       lazy
+      alwaysBounces
       safeArea={false}
       scrollTo={top}
       paddingTop={12}

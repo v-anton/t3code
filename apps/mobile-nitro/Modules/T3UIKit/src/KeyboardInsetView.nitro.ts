@@ -22,4 +22,9 @@ export declare class KeyboardInsetView extends View {
    * content placed part-way down the full height keeps that place in the space left. 0 leaves them.
    */
   contentRise: number;
+  /**
+   * Lets a page shorter than the screen scroll. UIKit insets such a page for the bars only when it
+   * can scroll or is the screen's first scroll view, so one beside or over another list needs this.
+   */
+  alwaysBounces: boolean;
 }

@@ -78,6 +78,8 @@ export function ScrollPage(props: {
   readonly lazy?: boolean;
   /** Scrolls a `lazy` page to the child with this key, once for each new object. */
   readonly scrollTo?: { readonly key: string } | null;
+  /** For a `lazy` page that isn't the screen's first scroller; see KeyboardInsetView. */
+  readonly alwaysBounces?: boolean;
 }) {
   const safeInsets = useSafeArea("left", "right");
   const insets = props.safeArea === false ? { left: 0, right: 0 } : safeInsets;
@@ -139,7 +141,7 @@ export function ScrollPage(props: {
   }
 
   return (
-    <KeyboardInset layout={{ flex: 1 }}>
+    <KeyboardInset alwaysBounces={props.alwaysBounces === true} layout={{ flex: 1 }}>
       <List
         dataSource={rows}
         renderers={renderers}
