@@ -302,6 +302,13 @@ export const hiddenUnlessWorkflowEvents = (): boolean => {
   return scope !== undefined && scope.thread === undefined && scope.workflows === true;
 };
 
+/** `McpSchema.EnabledWhen` for the workflow tool of threads: offered only while Workflows is on. */
+export const threadsWhileWorkflowsOn = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return scope?.thread !== undefined && scope.workflows === true;
+};
+
 /** `McpSchema.EnabledWhen` for tools that act on the thread's forge, hidden where it has none. */
 export const hiddenWithoutForge = (): boolean => {
   const fiber = Fiber.getCurrent();

@@ -59,10 +59,17 @@ import {
   layerDefinition,
   text,
   wakeOf,
+  wokenBy,
   type Woke,
   type WorkflowDefinition,
 } from "./workflow.ts";
-import { issueReference, noteFor, stepReferences, subjectSet } from "./runReferences.ts";
+import {
+  issueReference,
+  noteFor,
+  stepReferences,
+  subjectSet,
+  threadReference,
+} from "./runReferences.ts";
 import { forStep, KeyValues, layerKeyValues, EngineLink, layerEngineLink } from "./stepServices.ts";
 import { WorkflowAgents } from "./WorkflowAgents.ts";
 import { answerProblem, settleTurn, TurnEnd, TurnWatch } from "./workflowAgent.ts";
@@ -89,6 +96,7 @@ import {
   WorkflowRunNotFoundError,
   Workflows,
 } from "./Workflows.ts";
+import { causeOfAgent, hopTo } from "./workflowCause.ts";
 import { isEventWatch } from "./workflowEvent.ts";
 import * as WorkflowPump from "./workflowPump.ts";
 import { mayTell } from "./WorkflowEventLog.ts";
@@ -140,6 +148,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   registered: ReadonlyArray<readonly [WorkflowDefinition, EngineWorkflow]>,
 ) {
   const store = yield* WorkflowStore.WorkflowStore;
+  const sql = yield* SqlClient.SqlClient;
   const keyValues = yield* KeyValues;
   const link = yield* EngineLink;
   const forge = plainForge(
@@ -338,6 +347,26 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     });
   });
 
+  /** Keeps in the workflow's history that a run was not started, and why. */
+  const notStarted: WorkflowPump.NotStarted = Effect.fn("WorkflowEngine.notStarted")(function* (
+    definition,
+    { threadId, ...run },
+  ) {
+    const runId = yield* byTag
+      .get(engineTag(definition))!
+      .executionId({ idempotencyKey: run.idempotencyKey, input: null });
+    yield* store.runNotStarted({
+      runId,
+      workflow: definition.name,
+      version: definition.version,
+      engineTag: engineTag(definition),
+      ...run,
+    });
+    if (threadId !== null) {
+      yield* noteFor(store, runId, null, threadReference({ threadId }));
+    }
+  });
+
   const start: Workflows["Service"]["start"] = Effect.fn("Workflows.start")(
     function* (name, input, options) {
       // A parent written against one version of a child must not get another one's payload.
@@ -395,6 +424,22 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         ),
       );
       const payload = { idempotencyKey: options.idempotencyKey, input: encoded as Schema.Json };
+      const fromThread = earlier === undefined ? options.fromThread : undefined;
+      const hop =
+        fromThread === undefined
+          ? { cause: options.cause }
+          : hopTo(store.environmentId, name, yield* Effect.orDie(causeOfAgent(sql, fromThread)));
+      if ("refused" in hop) {
+        yield* notStarted(definition, {
+          // Under a key of its own: a person who writes in the thread makes the same start allowed.
+          idempotencyKey: `refused:${options.idempotencyKey}`,
+          title: options.title ?? `${name} from a thread`,
+          status: "skipped",
+          detail: hop.refused,
+          threadId: fromThread ?? null,
+        });
+        return yield* new WorkflowInputError({ problem: hop.refused });
+      }
       // The row is written first, with who waits for it: the run's own first step writes the same
       // row without that, and whichever write lands first is the one that stays.
       const runId = yield* engine.executionId(payload);
@@ -407,7 +452,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         input: payload.input,
         parent: options.parent,
         title: options.title,
-        cause: options.cause,
+        cause: hop.cause,
         from: options.from,
       });
       // The key is unique, so the row holding it is the run, even one another version started.
@@ -415,6 +460,9 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       if (holder !== undefined && holder.run_id !== runId) return yield* other(holder);
       if (earlier === undefined && options.subject !== undefined) {
         yield* subjectSet(store, runId, options.subject);
+      }
+      if (fromThread !== undefined) {
+        yield* noteFor(store, runId, null, threadReference({ threadId: fromThread }));
       }
       yield* handOver(runId, withEngine(engine.execute(payload, { discard: true })));
       if (options.parent !== undefined) {
@@ -464,8 +512,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     ),
     tags: [...byTag.keys()],
     start,
-    runIdOf: (definition, idempotencyKey) =>
-      byTag.get(engineTag(definition))!.executionId({ idempotencyKey, input: null }),
+    notStarted,
     wake,
   });
   // A schedule taken out and put back is new again: its first run is one interval away.
@@ -1322,17 +1369,25 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     // A sender's retry of a signal that already woke a wait is not a second signal.
     if (yield* store.signalSeen(options.id)) return "already_delivered" as const;
     const valueJson = WorkflowStore.jsonText(value);
-    const woke = { expired: false, value };
     // Who sent it and when it came, said once here and by no one else, however it is delivered.
     // A retry of a signal that is still kept is that signal: its first arrival says both.
     const arrived: WorkflowStore.SignalSender = {
       answeredBy: options.answeredBy,
       answeredBySession: options.answeredBySession,
       answeredAt: DateTime.formatIso(yield* DateTime.now),
+      fromThread: options.fromThread,
       // A place in a pool only lets the run go on with what it was doing.
       cause: source === "grant" ? undefined : (options.cause ?? null),
     };
     let sender = (yield* store.mailSender(options.id)) ?? arrived;
+    const woke = wokenBy(value, sender);
+    const refuseAgent = Effect.fnUntraced(function* (wait: WorkflowStore.WaitRow) {
+      if (options.fromThread === undefined) return;
+      const problem = yield* store.notForAgents(wait.run_id, wait.name);
+      if (problem === undefined) return;
+      yield* store.mailDelete(options.id);
+      return yield* new WorkflowInputError({ problem });
+    });
     // One signal per wait: a wait another signal took first sends this one to the next.
     while (true) {
       const wait = yield* store.waitAt(address);
@@ -1346,6 +1401,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       if (source !== "grant" && (yield* store.queuesForPlace(wait.run_id, wait.name))) {
         return yield* notForQueue(wait.name);
       }
+      yield* refuseAgent(wait);
       const answered = yield* answerOf(wait, value, sender);
       const schema = WorkflowStore.jsonValue(wait.schema_json) as Record<string, Schema.Json>;
       const checked = yield* checkOutput(
@@ -1390,6 +1446,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         yield* store.mailDelete(options.id);
         return yield* notForQueue(late.name);
       }
+      yield* refuseAgent(late);
       const schema = WorkflowStore.jsonValue(late.schema_json) as Record<string, Schema.Json>;
       // Kept for a wait it fits; this one, the oldest on the channel, is not it.
       const answered = stamped(late, value, sender) ?? woke;
@@ -1414,7 +1471,15 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       if ("wait" in address && (yield* store.queuesForPlace(address.runId, address.wait))) {
         return yield* notForQueue(address.wait);
       }
-      return yield* signalWait(address, value, options);
+      const { fromThread } = options;
+      if (fromThread === undefined) return yield* signalWait(address, value, options);
+      return yield* signalWait(address, value, {
+        ...options,
+        // Its thread's own: reusing a person's id must not borrow their name, nor spend the
+        // engine's (`<run>/ended`, `answer:<token>`).
+        id: `thread:${WorkflowStore.jsonText([fromThread, options.id])}`,
+        cause: yield* Effect.orDie(causeOfAgent(sql, fromThread)),
+      });
     },
   );
   const answer: Workflows["Service"]["answer"] = Effect.fn("Workflows.answer")(
@@ -1441,6 +1506,9 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       const wait = yield* store.waitAt({ runId, wait: name });
       // Only a question: a plain wait is something a run sleeps on, not something it asked.
       if (wait === undefined || wait.request_json === null) return "not_open" as const;
+      const problem =
+        options.fromThread === undefined ? undefined : yield* store.notForAgents(runId, name);
+      if (problem !== undefined) return yield* new WorkflowInputError({ problem });
       const woke = {
         expired: true,
         value: null,
@@ -1660,6 +1728,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
 
   return Workflows.of({
     start,
+    registered: Effect.succeed(summaries),
     hooks: Effect.succeed(hooks.map(({ workflow, name, path }) => ({ workflow, name, path }))),
     // A cancelled run whose cleanup has not worked yet still needs its version to run it.
     unfinished: Effect.map(

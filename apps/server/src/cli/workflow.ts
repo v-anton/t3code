@@ -9,6 +9,7 @@ import * as Command from "effect/cli/Command";
 import * as Flag from "effect/cli/Flag";
 
 import * as Workflows from "../workflows/Workflows.ts";
+import { AGENT_THREAD_ENV } from "../preview/PortScanner.ts";
 import { WorkflowRun, WorkflowStep } from "../workflows/WorkflowStore.ts";
 import { projectLocationFlags } from "./config.ts";
 import {
@@ -31,10 +32,18 @@ const WithdrawResult = Schema.Struct({
   ...RunResult.fields,
   withdrawal: Schema.Literals(["withdrawn", "not_open"]),
 });
-const ThreadTitleResult = Schema.Struct({ thread: Schema.Struct({ title: Schema.String }) });
 const SignalResult = Schema.Struct({
   delivery: Schema.Literals(["delivered", "buffered"]),
   alreadyDelivered: Schema.optional(Schema.Boolean),
+});
+
+/**
+ * The thread whose agent runs this command, so the server holds it to what an agent may do. T3
+ * Code's own terminal names its thread too, and there a person types.
+ */
+const callingThread = Effect.map(HostProcess.Environment, (env) => {
+  const threadId = env[AGENT_THREAD_ENV]?.trim();
+  return threadId && env.TERM_PROGRAM !== "t3code" ? { threadId } : {};
 });
 
 const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json));
@@ -96,7 +105,13 @@ const startCommand = Command.make("start", {
         Effect.fn("cli.workflow.start")(function* (tools) {
           const started = yield* tools.call(
             "t3_workflow",
-            { action: "start", workflow: flags.workflow, input, idempotencyKey: flags.key },
+            {
+              action: "start",
+              workflow: flags.workflow,
+              input,
+              idempotencyKey: flags.key,
+              ...(yield* callingThread),
+            },
             RunResult,
           );
           yield* printRun(started, flags.json);
@@ -273,7 +288,9 @@ const signalCommand = Command.make("signal", {
     Flag.optional,
   ),
 }).pipe(
-  Command.withDescription("Wake a waiting run, or answer its question."),
+  Command.withDescription(
+    "Wake a waiting run, or answer its question. A question takes no answer from an agent's shell.",
+  ),
   Command.withHandler((flags) =>
     Effect.gen(function* () {
       const value = yield* jsonArgument(flags.value, "The value");
@@ -292,24 +309,9 @@ const signalCommand = Command.make("signal", {
           detail: "Address a signal with --run and --wait, or with --workflow and --channel.",
         });
       }
-      // An agent answers through this command, so its answer is named after its thread.
-      const callingThread = (yield* HostProcess.Environment).T3CODE_THREAD_ID?.trim();
-      const threadTitle =
-        callingThread === undefined || callingThread === ""
-          ? undefined
-          : yield* withThreadTools({ ...flags, json: false }, (tools) =>
-              tools.call(
-                "t3_thread_read",
-                { threadId: callingThread, limit: 1, runLimit: 1 },
-                ThreadTitleResult,
-              ),
-            ).pipe(
-              Effect.map(({ thread }) => thread.title.trim()),
-              Effect.orElseSucceed(() => undefined),
-            );
       yield* withThreadTools(
         // Named on the answer to a question it sends.
-        { ...flags, json: false, clientLabel: threadTitle || "t3 workflow signal" },
+        { ...flags, json: false, clientLabel: "t3 workflow signal" },
         Effect.fn("cli.workflow.signal")(function* (tools) {
           const { delivery, alreadyDelivered } = yield* tools.call(
             "t3_workflow",
@@ -321,6 +323,7 @@ const signalCommand = Command.make("signal", {
               ...(Option.isSome(flags.workflow) ? { workflow: flags.workflow.value } : {}),
               ...(Option.isSome(flags.channel) ? { channel: flags.channel.value } : {}),
               ...(Option.isSome(flags.id) ? { signalId: flags.id.value } : {}),
+              ...(yield* callingThread),
             },
             SignalResult,
           );
@@ -361,6 +364,7 @@ const withdrawCommand = Command.make("withdraw", {
             runId: flags.run,
             wait: flags.wait,
             ...(Option.isSome(flags.reason) ? { reason: flags.reason.value } : {}),
+            ...(yield* callingThread),
           },
           WithdrawResult,
         );

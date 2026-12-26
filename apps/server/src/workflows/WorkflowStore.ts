@@ -47,6 +47,8 @@ export interface SignalSender {
   readonly answeredBy?: string | undefined;
   readonly answeredBySession?: string | undefined;
   readonly answeredAt: string;
+  /** The thread whose agent sent it, which only a wait that is for agents takes. */
+  readonly fromThread?: string | undefined;
   /** The workflows behind the signal, which are then behind the run it wakes. Null for none. */
   readonly cause?: WorkflowCause | null | undefined;
 }
@@ -241,6 +243,7 @@ const senderText = (sender: SignalSender) =>
       ? {}
       : { answeredBySession: sender.answeredBySession }),
     answeredAt: sender.answeredAt,
+    ...(sender.fromThread === undefined ? {} : { fromThread: sender.fromThread }),
     ...(sender.cause === undefined ? {} : { cause: sender.cause as unknown as Schema.Json }),
   });
 const senderOf = (text: string) => jsonValue(text) as unknown as SignalSender;
@@ -482,6 +485,11 @@ export class WorkflowStore extends Context.Service<
     /** The threads of agent steps still running in this run, with each step's own turn. */
     readonly runningThreads: (runId: string) => Effect.Effect<ReadonlyArray<RunningThread>>;
     readonly waitAt: (address: SignalAddress) => Effect.Effect<WaitRow | undefined>;
+    /**
+     * Why no agent may end this open wait, or undefined when one may. A person answers a question,
+     * and the server ends what it watches and the wait for an invoked run, which may ask a person.
+     */
+    readonly notForAgents: (runId: string, name: string) => Effect.Effect<string | undefined>;
     /** Every open wait on `key`, in one workflow or in all of them. */
     readonly waitsOn: (
       key: string,
@@ -1716,6 +1724,22 @@ export const make = Effect.gen(function* () {
             `
       ).pipe(Effect.orDie);
       return rows[0];
+    }),
+    notForAgents: Effect.fn("WorkflowStore.notForAgents")(function* (runId, name) {
+      const [wait] = yield* sql<{ asks: number | bigint; ends_itself: number | bigint }>`
+        SELECT request_json IS NOT NULL AS asks,
+          watch_json IS NOT NULL OR EXISTS (
+            SELECT 1 FROM workflow_runs AS child
+            WHERE child.parent_run_id = wait.run_id AND child.parent_wait = wait.name
+          ) AS ends_itself
+        FROM workflow_waits AS wait WHERE run_id = ${runId} AND name = ${name}
+      `.pipe(Effect.orDie);
+      if (Number(wait?.asks) === 1) {
+        return `${name} asks a person, and an agent cannot answer or withdraw it. Tell the user it is open.`;
+      }
+      return Number(wait?.ends_itself) === 1
+        ? `${name} ends by itself, so an agent cannot signal it.`
+        : undefined;
     }),
     waitsOn: Effect.fn("WorkflowStore.waitsOn")(function* (key, workflow) {
       return yield* (

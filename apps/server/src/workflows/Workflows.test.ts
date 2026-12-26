@@ -54,6 +54,7 @@ import {
 } from "./WorkflowForge.ts";
 import { issueReference, noteReference } from "./runReferences.ts";
 import { agent, ask, settleTurn } from "./workflowAgent.ts";
+import { on } from "./workflowEvent.ts";
 import * as Workflows from "./Workflows.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 import type { WorkflowRun, WorkflowRunStatus } from "./WorkflowStore.ts";
@@ -4381,6 +4382,200 @@ it.effect("a forge call in a workflow body reads the server's tables as plain nu
         assert.equal(ended.status, "completed");
       }),
       [forgeInBody],
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+const byAgent = { fromThread: "thread-9" } as const;
+/** A store that says when the wait `name`, as it opened, was done with the signals kept for it. */
+const mailWatchedStore = (name: string) => {
+  const looked = Deferred.makeUnsafe<void>();
+  return {
+    looked: Deferred.await(looked),
+    layer: Layer.effect(
+      WorkflowStore.WorkflowStore,
+      Effect.map(WorkflowStore.make, (real) =>
+        WorkflowStore.WorkflowStore.of({
+          ...real,
+          mailNext: (addresses, passed) =>
+            Effect.tap(real.mailNext(addresses, passed), (mail) =>
+              mail === undefined && addresses.some((each) => "wait" in each && each.wait === name)
+                ? Deferred.succeed(looked, undefined)
+                : Effect.void,
+            ),
+          mailDeliver: (signalId, runId, wait, woke) =>
+            Effect.tap(real.mailDeliver(signalId, runId, wait, woke), () =>
+              wait === name ? Deferred.succeed(looked, undefined) : Effect.void,
+            ),
+        }),
+      ),
+    ),
+  };
+};
+
+it.effect("an agent's signal answers no question, sent before it opens or while it is open", () =>
+  Effect.gen(function* () {
+    const { layer, looked } = mailWatchedStore("merge");
+    const { boot, agents } = yield* harness(layer);
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start("fix", { project: "p" }, { idempotencyKey: "a" });
+        yield* agents.started(runId, "write/0");
+        const merge = { runId, wait: "merge" };
+        const yes = { choice: "Merge" };
+        assert.equal(yield* workflows.signal(merge, yes, { id: "early", ...byAgent }), "buffered");
+        yield* agents.end(runId, "write/0", { output: { branch: "fix/1" } });
+        yield* looked;
+        assert.lengthOf(yield* workflows.questions, 1);
+        for (const refused of [
+          yield* workflows.signal(merge, yes, { id: "late", ...byAgent }).pipe(Effect.flip),
+          yield* workflows.withdraw(runId, "merge", { by: "agent", ...byAgent }).pipe(Effect.flip),
+        ]) {
+          assert.include(refused.message, "merge asks a person");
+        }
+        assert.lengthOf(yield* workflows.questions, 1);
+        yield* workflows.answer(runId, "merge", { choice: "Leave" }, { label: "Laptop" });
+        assert.equal((yield* workflows.waitFor(runId, status("stopped"))).detail, "left");
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("an agent's signal that is being kept while a question opens is dropped", () =>
+  Effect.gen(function* () {
+    const opened = yield* Deferred.make<void>();
+    const keeping = yield* Deferred.make<void>();
+    const store = Layer.effect(
+      WorkflowStore.WorkflowStore,
+      Effect.map(WorkflowStore.make, (real) =>
+        WorkflowStore.WorkflowStore.of({
+          ...real,
+          mailPut: (mail) =>
+            Deferred.succeed(keeping, undefined).pipe(
+              Effect.andThen(Deferred.await(opened)),
+              Effect.andThen(real.mailPut(mail)),
+            ),
+        }),
+      ),
+    );
+    const { boot, agents } = yield* harness(store);
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start("fix", { project: "p" }, { idempotencyKey: "a" });
+        yield* agents.started(runId, "write/0");
+        const sending = yield* workflows
+          .signal({ runId, wait: "merge" }, { choice: "Merge" }, { id: "race", ...byAgent })
+          .pipe(Effect.flip, Effect.forkScoped);
+        yield* Deferred.await(keeping);
+        yield* agents.end(runId, "write/0", { output: { branch: "fix/1" } });
+        yield* workflows.waitFor(runId, (run) => run.detail === "merge");
+        yield* Deferred.succeed(opened, undefined);
+        assert.include((yield* Fiber.join(sending)).message, "merge asks a person");
+        assert.lengthOf(yield* workflows.questions, 1);
+      }).pipe(Effect.scoped),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("an agent ends no wait for an invoked run, for an event or for a place in a pool", () =>
+  Effect.gen(function* () {
+    const child = workflow(
+      "asking",
+      { version: 1, payload: Schema.Struct({}), concurrency: 1 },
+      () => Effect.asVoid(ask("ship", { title: "Ship?", choices: ["Yes", "No"] })),
+    );
+    const parent = workflow(
+      "gated",
+      { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+      () =>
+        Effect.gen(function* () {
+          yield* wait("go", { returns: Schema.Null });
+          return (yield* invoke("gate", child, {})).outcome;
+        }),
+    );
+    const watching = workflow("watching", { version: 1, payload: Schema.Struct({}) }, () =>
+      Effect.asVoid(wait("settled", { on: on({ types: ["thread.run_settled"] }) })),
+    );
+    const { layer, looked } = mailWatchedStore("gate");
+    const { boot } = yield* harness(layer);
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const refusal = (runId: string, name: string, value: Schema.Json) =>
+          workflows
+            .signal({ runId, wait: name }, value, { id: `${runId}/${name}`, ...byAgent })
+            .pipe(
+              Effect.flip,
+              Effect.map((error) => error.message),
+            );
+
+        const { runId } = yield* workflows.start("gated", {}, { idempotencyKey: "gated" });
+        yield* workflows.waitFor(runId, (run) => run.detail === "go");
+        const ended = { outcome: "completed", value: null };
+        yield* workflows.signal({ runId, wait: "gate" }, ended, { id: "early", ...byAgent });
+        yield* workflows.signal({ runId, wait: "go" }, null, { id: "go", ...byAgent });
+        yield* looked;
+        assert.include(yield* refusal(runId, "gate", ended), "gate ends by itself");
+        assert.equal((yield* workflows.get(runId)).run.status, "waiting");
+
+        const queued = yield* workflows.start("asking", {}, { idempotencyKey: "queued" });
+        const place = `${PLACE}asking`;
+        yield* workflows.waitFor(queued.runId, (run) => run.detail?.startsWith("queue") === true);
+        const names = (yield* workflows.get(queued.runId)).steps.map((each) => each.name);
+        assert.deepStrictEqual(names, [place]);
+        assert.include(yield* refusal(queued.runId, place, null), "only the pool lets it in");
+
+        const watcher = yield* workflows.start("watching", {}, { idempotencyKey: "watching" });
+        yield* workflows.waitFor(watcher.runId, (run) => run.detail === "settled");
+        const event = {
+          id: "event-1",
+          type: "thread.run_settled",
+          occurredAt: "2026-01-01T00:00:00.000Z",
+          projectId: null,
+          threadId: "thread-1",
+          parentThreadId: null,
+          actor: { type: "user" },
+          isSubagentChild: false,
+          runId: "turn-1",
+          outcome: "completed",
+        };
+        assert.include(yield* refusal(watcher.runId, "settled", event), "settled ends by itself");
+      }),
+      [parent, child, watching],
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a wait an agent's signal woke names its thread, whose signal ids are its own", () =>
+  Effect.gen(function* () {
+    const { boot } = yield* harness();
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const kept = { workflow: "review", channel: "kept" };
+        yield* workflows.signal(kept, { merge: false }, { id: "same", answeredBy: "Laptop" });
+        assert.equal(
+          yield* workflows.signal(kept, { merge: true }, { id: "same", ...byAgent }),
+          "buffered",
+        );
+        const review = Effect.fnUntraced(function* (key: string, change: string) {
+          const { runId } = yield* workflows.start("review", { change }, { idempotencyKey: key });
+          if (change === "open") {
+            yield* workflows.waitFor(runId, atVerdict);
+            const verdict = { runId, wait: "verdict" };
+            yield* workflows.signal(verdict, { merge: true }, { id: "open", ...byAgent });
+          }
+          const { result } = yield* workflows.waitFor(runId, status("completed"));
+          const { steps } = yield* workflows.get(runId);
+          return [result, steps.find((each) => each.name === "verdict")?.detail];
+        });
+        assert.deepStrictEqual(yield* review("person", "kept"), ["2 checks, merge: false", null]);
+        const byThread = "signalled by thread thread-9";
+        assert.deepStrictEqual(yield* review("agent", "kept"), ["4 checks, merge: true", byThread]);
+        assert.deepStrictEqual(yield* review("open", "open"), ["6 checks, merge: true", byThread]);
+      }),
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );

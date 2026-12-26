@@ -6,6 +6,7 @@ import {
   type WorkflowRunsAboutInput,
   type WorkflowRunsSnapshot,
   type WorkflowRunsUpdate,
+  type WorkflowSummary,
   WorkflowQuestion,
   applyWorkflowRunsUpdate,
 } from "@t3tools/contracts/workflow";
@@ -93,6 +94,11 @@ export class Workflows extends Context.Service<
         readonly subject?: WorkflowStore.ReferenceInput;
         /** The workflows behind the start, or none: a person, a schedule, a hook. */
         readonly cause?: WorkflowCause | null;
+        /**
+         * The thread whose agent starts it. Its turn is then the cause, and the loop guard may
+         * refuse the start, which the workflow's history shows.
+         */
+        readonly fromThread?: string | undefined;
         /** What a new run is called until its body says. */
         readonly title?: string;
         /** Where a new run's event waits look from, when that is not now. */
@@ -116,6 +122,11 @@ export class Workflows extends Context.Service<
         readonly answeredBySession?: string | undefined;
         /** The workflows behind the signal, or none: a person, a hook. */
         readonly cause?: WorkflowCause | null | undefined;
+        /**
+         * The thread whose agent sends it. Its turn is then the cause, and it never answers a
+         * question or ends a wait the server ends itself, now or once one opens.
+         */
+        readonly fromThread?: string | undefined;
       },
     ) => Effect.Effect<"delivered" | "buffered" | "already_delivered", WorkflowInputError>;
     /**
@@ -134,12 +145,17 @@ export class Workflows extends Context.Service<
     readonly cancel: (runId: string, reason?: string) => Effect.Effect<void, WorkflowError>;
     /**
      * End a run's open question unanswered, as its timeout would: its `ask` returns `None` and the
-     * run goes on. `not_open` when the question was answered, timed out or never asked.
+     * run goes on. `not_open` when the question was answered, timed out or never asked. Refused
+     * for an agent, named by its thread.
      */
     readonly withdraw: (
       runId: string,
       name: string,
-      options: { readonly by: string; readonly reason?: string | undefined },
+      options: {
+        readonly by: string;
+        readonly reason?: string | undefined;
+        readonly fromThread?: string | undefined;
+      },
     ) => Effect.Effect<"withdrawn" | "not_open", WorkflowError>;
     readonly get: (runId: string) => Effect.Effect<
       {
@@ -188,6 +204,8 @@ export class Workflows extends Context.Service<
     readonly unfinished: Effect.Effect<
       ReadonlyArray<{ readonly workflow: string; readonly version: number }>
     >;
+    /** The workflows a run can be started of, each at its newest version. */
+    readonly registered: Effect.Effect<ReadonlyArray<WorkflowSummary>, WorkflowInputError>;
     /** The hook URLs of the registered workflows. */
     readonly hooks: Effect.Effect<ReadonlyArray<WorkflowHook>, WorkflowInputError>;
     /**
@@ -252,6 +270,7 @@ export const disabled = Workflows.of({
   }),
   questions: Effect.succeed([]),
   unfinished: Effect.succeed([]),
+  registered: Effect.succeed([]),
   hooks: Effect.succeed([]),
   deliver: Effect.fn("Workflows.deliver")(function* () {
     return yield* Effect.succeed(Option.none<{ readonly runId: string }>());
@@ -301,6 +320,7 @@ export const off = Workflows.of({
   list: refuseOff,
   about: refuseOff,
   questions: refuseOff(),
+  registered: refuseOff(),
   hooks: refuseOff(),
   stored: refuseOff,
   storeSet: refuseOff,

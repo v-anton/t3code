@@ -67,7 +67,11 @@ model.
   refuse outside callers in handlers—hiding from tool listings is only discovery. A workflow run
   picks its own modes, so only a caller at the broadest mode a thread may run in here (full access,
   or an administrator's ceiling below it) can start or change runs, change what workflows store, or
-  read webhook paths. Narrower callers can still read runs.
+  read webhook paths. Narrower callers can still read runs. An agent acting for a thread never
+  answers or withdraws a question a run asks a person, ends no wait the server ends itself, and
+  starts no workflow that is already behind its turn. The workflow engine refuses these, so every
+  caller that names the thread gets the same rule. The CLI names it from the agent's environment,
+  which that agent can change: this guides an agent in good faith and is not a security boundary.
 - **Local MCP commands belong to one provider session.** Only its current credential can use its
   gateway routes. Worktrees of the same project share discovery replies on disk. Keep credentials,
   command arguments and environment settings out of those files.

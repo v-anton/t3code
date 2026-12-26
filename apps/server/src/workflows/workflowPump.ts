@@ -6,7 +6,7 @@ import * as Semaphore from "effect/Semaphore";
 
 import { noteFor, threadReference } from "./runReferences.ts";
 import type { StartRun } from "./stepServices.ts";
-import { engineTag, type Woke, type WorkflowDefinition } from "./workflow.ts";
+import type { Woke, WorkflowDefinition } from "./workflow.ts";
 import { causeOf, causesTogether, hopTo } from "./workflowCause.ts";
 import {
   type EventFilter,
@@ -33,6 +33,15 @@ export interface Listening {
   readonly trigger: EventTrigger;
 }
 
+/** Keeps in the workflow's history that a run was not started, and why. */
+export type NotStarted = (
+  definition: WorkflowDefinition,
+  run: Pick<
+    Parameters<WorkflowStore.WorkflowStore["Service"]["runNotStarted"]>[0],
+    "idempotencyKey" | "title" | "status" | "detail"
+  > & { readonly threadId: string | null },
+) => Effect.Effect<void>;
+
 const GAP =
   "Events were deleted before this server read them, so some that match may have started nothing. This happens when workflows were off for longer than events are kept, about a day.";
 /** A run's end is not read from the log that is pruned, so no gap can hold one. */
@@ -51,7 +60,7 @@ export const make = Effect.fn("WorkflowPump.make")(function* (options: {
       readonly from: LookFrom;
     },
   ) => ReturnType<StartRun>;
-  readonly runIdOf: (definition: WorkflowDefinition, key: string) => Effect.Effect<string>;
+  readonly notStarted: NotStarted;
   readonly wake: (wait: WorkflowStore.WaitRow, value: typeof Woke.Type) => Effect.Effect<void>;
 }) {
   const store = yield* WorkflowStore.WorkflowStore;
@@ -75,16 +84,11 @@ export const make = Effect.fn("WorkflowPump.make")(function* (options: {
       : noteFor(store, runId, null, threadReference({ threadId }));
   };
 
-  const notStarted = ({ id, definition }: Listening) =>
-    Effect.fnUntraced(function* ({ event, outcome, detail = GAP }: Taken) {
-      const idempotencyKey = `trigger:${id}:${event.event_id}`;
-      const runId = yield* options.runIdOf(definition, idempotencyKey);
-      yield* store.runNotStarted({
-        runId,
-        workflow: definition.name,
-        version: definition.version,
-        engineTag: engineTag(definition),
-        idempotencyKey,
+  const notStarted =
+    ({ id, definition }: Listening) =>
+    ({ event, outcome, detail = GAP }: Taken) =>
+      options.notStarted(definition, {
+        idempotencyKey: `trigger:${id}:${event.event_id}`,
         title:
           outcome === "gap"
             ? `${definition.name} missed events`
@@ -92,9 +96,8 @@ export const make = Effect.fn("WorkflowPump.make")(function* (options: {
         // Lists leave out skipped runs unless asked. A gap is not to be overlooked.
         status: outcome === "gap" ? "stopped" : "skipped",
         detail,
+        threadId: outcome === "gap" ? null : eventOf(event).threadId,
       });
-      if (outcome !== "gap") yield* noteThread(runId, event);
-    });
 
   /** Reads on from where the trigger was, and keeps what each event it wants comes to. */
   const takeEvents = Effect.fnUntraced(function* (listening: Listening) {

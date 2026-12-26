@@ -68,6 +68,7 @@ t3 workflow store set <key> '<json>'
 - `--key` deduplicates starts across retries and version bumps.
 - `signal` answers an open question or wakes a channel wait (signals sent before a channel wait are buffered for 7 days by default).
 - `withdraw` cancels an open question so `ask` returns `None`.
+- An agent can list and read runs from any thread, and start or signal them from one with Full access. Only you can answer or withdraw a question: an agent that tries is refused and told to ask you.
 - `store` reads/writes shared state persisted between runs.
 
 ## Questions, tags, and subjects

@@ -421,7 +421,7 @@ t3 workflow show <run> [--json]
 t3 workflow resume <run>
 t3 workflow cancel <run> [--reason '<why>']
 t3 workflow questions [--kind <kind>]
-t3 workflow signal '{"choice":"upgrade"}' --run <run> --wait approve-upgrade
+t3 workflow signal '<json>' --run <run> --wait <name>
 t3 workflow signal '<json>' --workflow <name> --channel <channel>
 t3 workflow hooks
 t3 workflow store list [prefix]
@@ -429,6 +429,7 @@ t3 workflow store set <key> '<json>'
 t3 workflow store delete <key>
 ```
 
+- **Questions are for people:** From an agent's shell, `signal` and `withdraw` are refused for an open `ask`, and a signal sent before it opens is dropped. Tell the user which question is open instead of answering it. `start` is refused when that workflow is already behind your turn, because it would loop.
 - **Run states:** `running`, `waiting` (agent, signal, question, PR wait, or sleep), `paused` (step failed), `completed`, `stopped`, `skipped`, `cancelled`.
 - **Resuming:** Check the failing step and error with `show`, fix the cause, then `resume` (only the failed step re-runs). A paused run also resumes by itself on `resumeAfter` (default 5, 20, 80 minutes), unless it paused because its agent gave up.
 - **Retired runs:** A run whose version was removed shows `"retired": true` in `show --json` and cannot continue until that version is restored.

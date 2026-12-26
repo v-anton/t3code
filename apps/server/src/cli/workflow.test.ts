@@ -39,7 +39,11 @@ const makeRun = (status: WorkflowRun["status"]): WorkflowRun => ({
 });
 
 /** Runs `t3 workflow <args>` against a live-looking server whose t3_workflow is `call`. */
-const runCli = (args: ReadonlyArray<string>, call: McpToolSession["call"]) =>
+const runCli = (
+  args: ReadonlyArray<string>,
+  call: McpToolSession["call"],
+  env: Record<string, string> = {},
+) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -72,7 +76,7 @@ const runCli = (args: ReadonlyArray<string>, call: McpToolSession["call"]) =>
   }).pipe(
     Effect.scoped,
     // Not this process's own: a test run inside an agent's thread would answer as that thread.
-    Effect.provideService(HostProcess.Environment, {}),
+    Effect.provideService(HostProcess.Environment, env),
     Effect.provide(
       Layer.mergeAll(
         NodeServices.layer,
@@ -132,5 +136,27 @@ it.effect("list pages with --limit and --before, and says on stderr when more ru
     const first = yield* runCli(["list", "--limit", "1"], page(true));
     assert.deepStrictEqual(first.calls, [{ action: "list", limit: 1 }]);
     assert.include(first.errors, "More runs follow: pass --before run-1 for the next page.");
+  }),
+);
+
+it.effect("start, signal and withdraw name the thread whose agent runs them", () =>
+  Effect.gen(function* () {
+    const commands = [
+      ["start", "review", "--key", "k"],
+      ["signal", "true", "--run", "run-1", "--wait", "go"],
+      ["withdraw", "--run", "run-1", "--wait", "ship"],
+    ];
+    const sent = (env: Record<string, string>) =>
+      Effect.forEach(commands, (args) =>
+        runCli(args, serving("waiting"), env).pipe(
+          Effect.map(({ calls }) => calls.find((input) => input.action !== "read")?.threadId),
+        ),
+      );
+    const agent = { T3CODE_THREAD_ID: "thread-9" };
+    assert.deepStrictEqual(yield* sent(agent), ["thread-9", "thread-9", "thread-9"]);
+    const nobody = [undefined, undefined, undefined];
+    assert.deepStrictEqual(yield* sent({}), nobody);
+    // A person types in T3 Code's own terminal, which names its thread too.
+    assert.deepStrictEqual(yield* sent({ ...agent, TERM_PROGRAM: "t3code" }), nobody);
   }),
 );

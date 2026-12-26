@@ -418,12 +418,21 @@ export const Woke = Schema.Struct({
   withdrawn: Schema.optional(
     Schema.Struct({ by: Schema.String, reason: Schema.NullOr(Schema.String) }),
   ),
+  /** The thread whose agent signalled it. */
+  fromThread: Schema.optional(Schema.String),
+});
+/** What a signal wakes a wait with. */
+export const wokenBy = (value: Schema.Json, sender: WorkflowStore.SignalSender | undefined) => ({
+  expired: false,
+  value,
+  ...(sender?.fromThread === undefined ? {} : { fromThread: sender.fromThread }),
 });
 const closedDetail = (woke: typeof Woke.Type) => {
   if (woke.withdrawn !== undefined) {
     const { by, reason } = woke.withdrawn;
     return `withdrawn by ${by}${reason === null ? "" : `: ${reason}`}`;
   }
+  if (woke.fromThread !== undefined) return `signalled by thread ${woke.fromThread}`;
   return woke.expired ? "timed out" : null;
 };
 export const wakeOf = (name: string) => DurableDeferred.make(`wait/${name}`, { success: Woke });
@@ -577,6 +586,14 @@ const waitClaimed = Effect.fnUntraced(function* <A, I>(
     while (true) {
       const early = yield* run.store.mailNext(addresses, passed);
       if (early === undefined) return;
+      // Sent before the wait opened, when nothing could tell the agent it is not for agents.
+      if (
+        early.sender?.fromThread !== undefined &&
+        (yield* run.store.notForAgents(run.runId, name)) !== undefined
+      ) {
+        yield* run.store.mailDelete(early.signalId);
+        continue;
+      }
       const sent = WorkflowStore.jsonValue(early.valueJson);
       // An answer is its sender's as the server recorded on receiving it. One kept before signals
       // kept that has no name, and its time is this one.
@@ -592,7 +609,7 @@ const waitClaimed = Effect.fnUntraced(function* <A, I>(
         passed.add(early.signalId);
         continue;
       }
-      const woke = { expired: false, value };
+      const woke = wokenBy(value, early.sender);
       const outcome = yield* run.store.mailDeliver(early.signalId, run.runId, name, woke);
       // Another wait on the same key took that one; there may be a next.
       if (outcome === "gone") continue;

@@ -120,20 +120,32 @@ const server = Effect.gen(function* () {
     });
     return yield* lastRun(threadId);
   });
-  const end = Effect.fnUntraced(function* (run: OrchestrationV2Run) {
+  const become = Effect.fnUntraced(function* (
+    run: OrchestrationV2Run,
+    status: "running" | "completed",
+  ) {
     const now = yield* DateTime.now;
     yield* events.write({
       events: [
         {
-          id: EventId.make(`end:${run.id}`),
+          id: EventId.make(`${status}:${run.id}`),
           type: "run.updated",
           threadId: run.threadId,
           runId: run.id,
           occurredAt: now,
-          payload: { ...run, status: "completed", startedAt: now, completedAt: now },
+          payload: {
+            ...run,
+            status,
+            startedAt: run.startedAt ?? now,
+            completedAt: status === "completed" ? now : null,
+          },
         },
       ],
     });
+  });
+  const begin = (run: OrchestrationV2Run) => become(run, "running");
+  const end = Effect.fnUntraced(function* (run: OrchestrationV2Run) {
+    yield* become(run, "completed");
     const waiting = ends.get(run.id);
     if (waiting !== undefined) {
       yield* Deferred.succeed(waiting, { ending: "completed", detail: "", reply: "" });
@@ -193,7 +205,7 @@ const server = Effect.gen(function* () {
         workflow === null ? `${about}: ${outcome}` : `${about}: ${outcome} ${workflow} ${run}`,
       ),
   );
-  return { thread, send, end, turn, lastRun, boot, sql, outcomes, ticking };
+  return { thread, send, begin, end, turn, lastRun, boot, sql, outcomes, ticking };
 });
 
 const ended = (run: WorkflowRun) => run.endedAt !== null;
@@ -505,5 +517,62 @@ it.effect("events deleted before they were read are told as a gap, and the ones 
       }),
     );
     assert.deepStrictEqual(yield* outcomes, ["gap: gap", "busy: started held 2"]);
+  }).pipe(Effect.provide(layerServer)),
+);
+
+it.effect("an agent starts no workflow that is behind its turn, until a person writes there", () =>
+  Effect.gen(function* () {
+    const { thread, send, turn, begin, end, lastRun, boot, sql } = yield* server;
+    const job = workflow("job", { version: 1, payload: Schema.Struct({}) }, () =>
+      Effect.asVoid(agent("work", { brief: "Work.", project: "project:events" })),
+    );
+    const next = workflow("next", { version: 1, payload: Schema.Struct({}) }, () =>
+      Effect.asVoid(wait("go", { returns: Schema.Null })),
+    );
+    yield* boot(
+      [job, next],
+      Effect.fnUntraced(function* (workflows) {
+        const { runId } = yield* workflows.start("job", {}, { idempotencyKey: "first" });
+        yield* workflows.waitFor(runId, (now) => now.status !== "running");
+        const working = ThreadId.make((yield* workflows.get(runId)).steps[0]!.threadId!);
+        const startFrom = (fromThread: ThreadId, name: string) =>
+          workflows.start(name, {}, { idempotencyKey: `${fromThread}/${name}`, fromThread });
+        const refusal = (fromThread: ThreadId) =>
+          startFrom(fromThread, "job").pipe(
+            Effect.flip,
+            Effect.map((error) => error.message),
+          );
+
+        yield* begin(yield* lastRun(working));
+        assert.include(yield* refusal(working), "it would be a loop");
+        const asked = yield* thread("asked");
+        yield* begin(yield* send(asked, { agentOf: working }));
+        assert.include(yield* refusal(asked), "it would be a loop");
+        // A subagent in the background goes on after the turn that started it.
+        yield* end(yield* lastRun(working));
+        assert.include(yield* refusal(working), "it would be a loop");
+
+        const history = yield* workflows.list({ status: "skipped" });
+        assert.sameMembers(
+          history.map((run) => run.workflow),
+          ["job", "job"],
+        );
+        for (const run of history) assert.include(run.detail, "it would be a loop");
+
+        const other = yield* workflows.start("next", {}, { idempotencyKey: "by a person" });
+        yield* workflows.waitFor(other.runId, (now) => now.detail === "go");
+        const go = { runId: other.runId, wait: "go" };
+        yield* workflows.signal(go, null, { id: "go", fromThread: working });
+        const [woken] = yield* sql<{ cause: string }>`
+          SELECT cause_json AS cause FROM workflow_runs WHERE run_id = ${other.runId}
+        `;
+        assert.include(woken?.cause, '"job"');
+
+        yield* startFrom(working, "next");
+        yield* turn(working);
+        yield* startFrom(working, "job");
+        assert.lengthOf(yield* runsOf(workflows, "job"), 2);
+      }),
+    );
   }).pipe(Effect.provide(layerServer)),
 );
