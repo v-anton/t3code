@@ -113,20 +113,22 @@ export function reconcilePullRequestSnooze(
   if (thread.snoozeCondition == null) return thread;
   const condition = pullRequestSnoozeOf(thread);
   if (condition === null) return { ...thread, snoozeCondition: null };
-  const waits =
-    thread.archivedAt === null &&
-    visibleThreadPullRequests(threadPullRequestsOf(thread)).some((link) =>
-      condition.pullRequests.some((entry) => threadPullRequestKeysEqual(entry, link)),
-    );
-  return waits
+  const linked = visibleThreadPullRequests(threadPullRequestsOf(thread));
+  const pullRequests = condition.pullRequests.filter((entry) =>
+    linked.some((link) => threadPullRequestKeysEqual(entry, link)),
+  );
+  if (thread.archivedAt !== null || pullRequests.length === 0) {
+    return {
+      ...thread,
+      snoozedUntil: null,
+      snoozedAt: null,
+      lastSnoozeWakeAt: now,
+      snoozeCondition: null,
+    };
+  }
+  return pullRequests.length === condition.pullRequests.length
     ? thread
-    : {
-        ...thread,
-        snoozedUntil: null,
-        snoozedAt: null,
-        lastSnoozeWakeAt: now,
-        snoozeCondition: null,
-      };
+    : { ...thread, snoozeCondition: { ...condition, pullRequests } };
 }
 
 const listNames = (all: ReadonlyArray<string>) => {
@@ -245,29 +247,6 @@ export function evaluatePullRequestSnooze(
   };
 }
 
-export function pullRequestSnoozeEnd(
-  thread: OrchestrationV2AppThread,
-  link: ThreadPullRequestLink,
-): PullRequestSnoozeWake | null {
-  const { snapshot, number } = link;
-  if (
-    snapshot === null ||
-    snapshot.state === "open" ||
-    !pullRequestSnoozeOf(thread)?.pullRequests.some((entry) =>
-      threadPullRequestKeysEqual(entry, link),
-    )
-  ) {
-    return null;
-  }
-  return snapshot.state === "merged"
-    ? {
-        outcome: "completed",
-        summary: `#${number}: merged`,
-        detail: `Merged into ${snapshot.baseBranch}.`,
-      }
-    : { outcome: "updated", summary: `#${number}: closed`, detail: "Closed without merging." };
-}
-
 export function combinePullRequestSnoozeWakes(
   wakes: readonly [PullRequestSnoozeWake, ...ReadonlyArray<PullRequestSnoozeWake>],
 ): PullRequestSnoozeWake {
@@ -282,9 +261,53 @@ export function combinePullRequestSnoozeWakes(
   };
 }
 
-export function pullRequestSnoozeTimeLimitWake(
-  condition: ThreadSnoozeCondition,
-): PullRequestSnoozeWake {
+type SnoozedThread = Parameters<typeof pullRequestSnoozeOf>[0] &
+  Parameters<typeof threadPullRequestsOf>[0];
+
+/** What became of the pull requests that a snooze waits for, once one was merged or closed. */
+export function endedPullRequestsOfSnooze(thread: SnoozedThread): PullRequestSnoozeWake | null {
+  const condition = pullRequestSnoozeOf(thread);
+  if (condition === null) return null;
+  const [ended, ...alsoEnded] = visibleThreadPullRequests(threadPullRequestsOf(thread)).flatMap(
+    (link): ReadonlyArray<PullRequestSnoozeWake> => {
+      const { snapshot, number } = link;
+      if (
+        snapshot === null ||
+        snapshot.state === "open" ||
+        !condition.pullRequests.some((entry) => threadPullRequestKeysEqual(entry, link))
+      ) {
+        return [];
+      }
+      return snapshot.state === "merged"
+        ? [
+            {
+              outcome: "completed",
+              summary: `#${number}: merged`,
+              detail: `Merged into ${snapshot.baseBranch}.`,
+            },
+          ]
+        : [
+            {
+              outcome: "updated",
+              summary: `#${number}: closed`,
+              detail: "Closed without merging.",
+            },
+          ];
+    },
+  );
+  return ended === undefined ? null : combinePullRequestSnoozeWakes([ended, ...alsoEnded]);
+}
+
+/** What a snooze that is over has to tell: what became of its pull requests, else its time limit. */
+export function pullRequestSnoozeEnd(
+  thread: SnoozedThread,
+  now: DateTime.Utc,
+): PullRequestSnoozeWake | null {
+  const ended = endedPullRequestsOfSnooze(thread);
+  if (ended !== null) return ended;
+  const condition = pullRequestSnoozeOf(thread);
+  if (condition === null || thread.snoozedUntil == null) return null;
+  if (DateTime.isGreaterThan(thread.snoozedUntil, now)) return null;
   const numbers = listNames(condition.pullRequests.map(({ number }) => `#${number}`));
   return {
     outcome: "updated",

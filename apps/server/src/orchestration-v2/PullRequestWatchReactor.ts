@@ -61,9 +61,9 @@ import { isTerminalRunStatus } from "./ThreadManagementService.ts";
 import {
   combinePullRequestSnoozeWakes,
   evaluatePullRequestSnooze,
+  pullRequestSnoozeEnd,
   type PullRequestSnoozeWake,
   pullRequestSnoozeOf,
-  pullRequestSnoozeTimeLimitWake,
 } from "./pullRequestSnooze.ts";
 import {
   combinePullRequestWatchWakes,
@@ -191,6 +191,8 @@ interface HeldSnoozeWake {
 }
 
 const isSnooze = ({ snooze }: WatchTarget) => snooze !== undefined;
+const isMoving = ({ handoff }: WatchTarget["thread"]) =>
+  handoff?.state === "departing" || handoff?.state === "departed";
 
 const watchKey = ({ thread, watch, snooze }: WatchTarget) =>
   `${snooze === undefined ? "" : "snooze "}${thread.id} ${watch.startedAt}`;
@@ -1066,35 +1068,33 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     heldSnoozes = [];
     const threads = yield* projections.getThreadsWithPullRequests();
     const now = yield* DateTime.now;
-    const outOfTime: Array<readonly [ThreadId, ThreadSnoozeCondition]> = [];
+    const over: Array<readonly [ThreadId, ThreadSnoozeCondition, PullRequestSnoozeWake]> = [];
     const targets = threads.flatMap((thread) => {
-      const condition = pullRequestSnoozeOf(thread);
-      const expired =
-        thread.snoozedUntil != null && DateTime.isLessThanOrEqualTo(thread.snoozedUntil, now);
-      if (condition !== null && expired) outOfTime.push([thread.id, condition]);
-      return visibleThreadPullRequests(thread.pullRequests ?? []).flatMap(
-        (link): ReadonlyArray<WatchTarget> => {
-          if (typeof trigger === "object" && threadPullRequestKeyOf(link) !== trigger.pullRequest) {
-            return [];
-          }
-          const snooze = expired
-            ? undefined
-            : condition?.pullRequests.find((entry) => threadPullRequestKeysEqual(entry, link));
-          return [
-            ...(link.watch === undefined ? [] : [{ thread, link, watch: link.watch }]),
-            ...(snooze === undefined ? [] : [{ thread, link, watch: snooze.baseline, snooze }]),
-          ];
-        },
-      );
+      const condition = isMoving(thread) ? null : pullRequestSnoozeOf(thread);
+      const links = visibleThreadPullRequests(thread.pullRequests ?? []);
+      // Link sync tells a merge or a close only once, so not while the thread was moving.
+      const end = condition === null ? null : pullRequestSnoozeEnd(thread, now);
+      if (condition !== null && end !== null) over.push([thread.id, condition, end]);
+      return links.flatMap((link): ReadonlyArray<WatchTarget> => {
+        if (typeof trigger === "object" && threadPullRequestKeyOf(link) !== trigger.pullRequest) {
+          return [];
+        }
+        const snooze =
+          end === null
+            ? condition?.pullRequests.find((entry) => threadPullRequestKeysEqual(entry, link))
+            : undefined;
+        return [
+          ...(link.watch === undefined ? [] : [{ thread, link, watch: link.watch }]),
+          ...(snooze === undefined ? [] : [{ thread, link, watch: snooze.baseline, snooze }]),
+        ];
+      });
     });
     if (trigger === "sweep") {
       yield* Effect.forEach(
-        outOfTime,
-        ([threadId, condition]) =>
-          syncSnooze(threadId, condition.startedAt, {
-            wake: pullRequestSnoozeTimeLimitWake(condition),
-          }).pipe(
-            Effect.catchCause(logFailure("pull request snooze time limit failed", { threadId })),
+        over,
+        ([threadId, condition, wake]) =>
+          syncSnooze(threadId, condition.startedAt, { wake }).pipe(
+            Effect.catchCause(logFailure("pull request snooze end failed", { threadId })),
           ),
         { discard: true },
       );
@@ -1123,8 +1123,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
         }
       }
       // The watch must survive a failed handoff, but it cannot wake the source during the move.
-      const move = target.thread.handoff?.state;
-      if (move === "departing" || move === "departed") continue;
+      if (isMoving(target.thread)) continue;
       byPullRequest.set(key, [...(byPullRequest.get(key) ?? []), target]);
     }
     const groups = [...byPullRequest].map(([key, members]): WatchGroup => ({

@@ -127,6 +127,7 @@ import {
 import { isPlaceholderThreadTitle } from "./placeholderThreadTitle.ts";
 import {
   type PullRequestSnoozeWake,
+  endedPullRequestsOfSnooze,
   pullRequestSnoozeEnd,
   pullRequestSnoozeOf,
   reconcilePullRequestSnooze,
@@ -5238,6 +5239,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
   });
 
+  /** It goes on elsewhere, or nowhere. One whose move fails is still asleep here. */
+  const hasLeft = ({ deletedAt, handoff }: OrchestrationV2AppThread) =>
+    deletedAt !== null || handoff?.state === "departing" || handoff?.state === "departed";
+
   /** Ends the snooze and leaves its note in one commit. There is no message, so nothing runs. */
   const wakePullRequestSnooze = Effect.fn("orchestrationV2.wakePullRequestSnooze")(function* (
     command: OrchestrationV2ServerCommand,
@@ -5311,7 +5316,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ),
         );
       const condition = pullRequestSnoozeOf(thread);
-      if (condition === null || condition.startedAt !== command.startedAt) return;
+      if (condition?.startedAt !== command.startedAt || hasLeft(thread)) return;
       const now = yield* DateTime.now;
       const { update } = command;
       if ("wake" in update) {
@@ -7005,8 +7010,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
       // Settling on merge would end the snooze without a note, so it wakes in the same commit.
       const ended =
-        command.type === "thread.pull-request-link.sync"
-          ? pullRequestSnoozeEnd(updatedThread, link)
+        command.type === "thread.pull-request-link.sync" && !hasLeft(updatedThread)
+          ? endedPullRequestsOfSnooze(updatedThread)
           : null;
       if (ended !== null) {
         yield* wakePullRequestSnooze(command, updatedThread, ended, now, events);
@@ -14188,6 +14193,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           if (!isMessageQuestionAnswer(answer)) continue;
           replies.push(`${question.question}\n${formatQuestionReplyText(question, answer)}`);
         }
+        // A blank answer becomes a message too: that is what tells later who gave it.
+        if (replies.length === 0 && answers !== undefined) replies.push("None selected");
       }
 
       const now = yield* DateTime.now;
@@ -19331,6 +19338,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             commandId: command.commandId,
             commandType: command.type,
             cause: `Thread ${command.threadId} changed before automatic settlement.`,
+          });
+        }
+        // One that departed is told where it went on.
+        if (
+          thread.handoff?.state !== "departed" &&
+          pullRequestSnoozeEnd(thread, yield* DateTime.now) !== null
+        ) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "The thread has yet to be told how its snooze ended.",
           });
         }
         const { runs, runtimeRequests } = yield* loadProjectionForCommand(

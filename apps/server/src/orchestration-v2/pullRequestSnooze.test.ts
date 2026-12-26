@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  EnvironmentId,
   EventId,
   MessageId,
   ProjectId,
@@ -257,6 +258,14 @@ const setup = Effect.fn(function* (pullRequests: Readonly<Record<string, Recorde
     names,
     host,
   };
+});
+
+const unlink = (threadId: ThreadId, number: number): Command => ({
+  type: "thread.pull-request.unlink",
+  threadId,
+  host: "github.com",
+  repository: RECORDED_REPOSITORY,
+  number,
 });
 
 const ann = (minute: number, body?: string) => ({
@@ -539,15 +548,7 @@ it.layer(layerTest)("snooze until the pull request changes", (it) => {
           { type: "thread.archive", threadId },
           { type: "thread.unarchive", threadId },
         ],
-        unlink: (threadId) => [
-          {
-            type: "thread.pull-request.unlink",
-            threadId,
-            host: "github.com",
-            repository: RECORDED_REPOSITORY,
-            number: Object.keys(ends).indexOf("unlink") + 1,
-          },
-        ],
+        unlink: (threadId) => [unlink(threadId, Object.keys(ends).indexOf("unlink") + 1)],
         replaced: () => [],
       };
       const t = yield* setup(Object.fromEntries(Object.keys(ends).map((name) => [name, {}])));
@@ -696,7 +697,9 @@ it.layer(layerTest)("snooze until the pull request changes", (it) => {
   it.effect("wakes with a note at its time limit, which is never past 30 days", () =>
     Effect.gen(function* () {
       const t = yield* setup({ quiet: {}, capped: {}, gone: {} });
+      yield* t.link("quiet", "capped");
       yield* t.snooze("quiet", at(11));
+      yield* t.dispatch(unlink(t.threadOf("quiet"), t.numberOf("capped")));
       yield* t.snooze("capped", at(60 * 24 * 60));
       yield* t.snooze("gone");
       t.host.delete(t.numberOf("gone"));
@@ -706,7 +709,20 @@ it.layer(layerTest)("snooze until the pull request changes", (it) => {
         at(30 * 24 * 60 + 2),
       );
       yield* t.pass(8);
-      assert.deepEqual(yield* t.outcome("quiet"), ASLEEP);
+      yield* TestClock.adjust("1 minute");
+      // Another pull request of the thread may still turn out to be merged in this same pass.
+      const { thread } = yield* t.orchestrator.getThreadProjection(t.threadOf("quiet"));
+      const { host, repository, number, snapshot } = thread.pullRequests![0]!;
+      yield* t.dispatch({
+        type: "thread.pull-request-link.sync",
+        threadId: thread.id,
+        host,
+        repository,
+        number,
+        snapshot: { ...snapshot!, title: "Still open" },
+        stack: null,
+      });
+      assert.deepEqual(yield* t.outcome("quiet"), { ...ASLEEP, asleep: false });
       yield* t.pass(16);
       assert.deepEqual(yield* t.outcomes, {
         quiet: {
@@ -722,6 +738,87 @@ it.layer(layerTest)("snooze until the pull request changes", (it) => {
             "failed | #3: could not read it | T3 Code failed to read it from the host 8 times in a row.",
           ],
         },
+      });
+    }),
+  );
+
+  it.effect("leaves no note on a thread that another machine has or is taking", () =>
+    Effect.gen(function* () {
+      const t = yield* setup({ expired: {}, merged: {}, commented: {}, closed: {}, later: {} });
+      yield* t.snooze("expired", at(10));
+      yield* t.link("merged", "commented");
+      yield* t.link("closed", "later");
+      yield* t.snooze("closed");
+      yield* t.snooze("merged", at(10));
+      yield* t.snooze("commented");
+      yield* t.pass();
+      for (const name of t.names) {
+        yield* t.dispatch({
+          type: "thread.handoff.update",
+          threadId: t.threadOf(name),
+          expected: null,
+          handoff: {
+            state: "departing",
+            handoffId: `handoff-${name}`,
+            environmentId: EnvironmentId.make("other"),
+            label: "Other",
+          },
+        });
+      }
+      t.change("merged", { state: "MERGED" });
+      t.change("closed", { state: "CLOSED" });
+      t.change("commented", { comments: [ann(5)] });
+      yield* t.pass(12);
+      for (const name of t.names) assert.deepEqual((yield* t.outcome(name)).notes, [], name);
+      const settle = Effect.gen(function* () {
+        const refused = yield* Effect.flip(
+          t.dispatch({
+            type: "thread.auto-settle",
+            threadId: t.threadOf("merged"),
+            snapshotAt: yield* DateTime.now,
+          }),
+        );
+        assert.include(String(refused.cause), "has yet to be told how its snooze ended");
+      });
+      yield* settle;
+
+      for (const name of t.names) {
+        yield* t.dispatch({
+          type: "thread.handoff.update",
+          threadId: t.threadOf(name),
+          expected: "departing",
+          handoff: null,
+        });
+      }
+      yield* settle;
+      const { thread } = yield* t.orchestrator.getThreadProjection(t.threadOf("closed"));
+      const later = thread.pullRequests!.find(({ number }) => number === t.numberOf("later"))!;
+      yield* t.dispatch({
+        type: "thread.pull-request-link.sync",
+        threadId: thread.id,
+        host: later.host,
+        repository: later.repository,
+        number: later.number,
+        snapshot: { ...later.snapshot!, state: "closed" },
+        stack: null,
+      });
+      yield* t.pass();
+      assert.deepEqual(yield* t.outcomes, {
+        expired: {
+          ...AWAKE,
+          notes: [
+            "updated | #1: snooze time limit reached | T3 Code saw no change to #1 before the snooze ran out.",
+          ],
+        },
+        merged: { ...AWAKE, notes: ["completed | #2: merged | Merged into main."] },
+        commented: { ...AWAKE, notes: ["updated | #3: new comment | Comment from ann."] },
+        closed: {
+          ...AWAKE,
+          notes: [
+            "updated | #4: closed; #5: closed | Closed without merging.\nClosed without merging.",
+          ],
+        },
+        later: AWAKE,
       });
     }),
   );
