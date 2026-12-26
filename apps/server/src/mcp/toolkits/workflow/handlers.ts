@@ -168,10 +168,11 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
           return { entries: yield* workflows.stored(key).pipe(Effect.mapError(refused)) };
         }
         const runId = yield* required(input.runId, "runId");
+        const by = { fromThread: input.threadId };
         yield* (
           input.action === "resume"
-            ? workflows.resume(runId)
-            : workflows.cancel(runId, input.reason)
+            ? workflows.resume(runId, by)
+            : workflows.cancel(runId, input.reason, by)
         ).pipe(Effect.mapError(refused));
         return yield* workflows.get(runId).pipe(Effect.mapError(refused));
       }),

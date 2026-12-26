@@ -139,12 +139,17 @@ it.effect("list pages with --limit and --before, and says on stderr when more ru
   }),
 );
 
-it.effect("start, signal and withdraw name the thread whose agent runs them", () =>
+it.effect("what changes a run or reads a secret names the thread whose agent asks for it", () =>
   Effect.gen(function* () {
     const commands = [
       ["start", "review", "--key", "k"],
       ["signal", "true", "--run", "run-1", "--wait", "go"],
       ["withdraw", "--run", "run-1", "--wait", "ship"],
+      ["cancel", "run-1"],
+      ["hooks"],
+      ["deliveries"],
+      ["secret", "remove", "github"],
+      ["store", "delete", "switch"],
     ];
     const sent = (env: Record<string, string>) =>
       Effect.forEach(commands, (args) =>
@@ -153,8 +158,11 @@ it.effect("start, signal and withdraw name the thread whose agent runs them", ()
         ),
       );
     const agent = { T3CODE_THREAD_ID: "thread-9" };
-    assert.deepStrictEqual(yield* sent(agent), ["thread-9", "thread-9", "thread-9"]);
-    const nobody = [undefined, undefined, undefined];
+    assert.deepStrictEqual(
+      yield* sent(agent),
+      commands.map(() => "thread-9"),
+    );
+    const nobody = commands.map(() => undefined);
     assert.deepStrictEqual(yield* sent({}), nobody);
     // A person types in T3 Code's own terminal, which names its thread too.
     assert.deepStrictEqual(yield* sent({ ...agent, TERM_PROGRAM: "t3code" }), nobody);

@@ -759,9 +759,11 @@ const triggered = [
       payload: WebhookRequest,
       triggers: [
         webhook("push", {
-          key: (request) =>
-            request.headers["x-delivery"] ??
-            (JSON.parse(request.body) as { readonly delivery?: string }).delivery,
+          key: ({ headers, body }) => {
+            if (headers["x-delivery"] !== undefined) return headers["x-delivery"];
+            if (!body.startsWith("{")) throw new Error(`This is not JSON: ${body}`);
+            return (JSON.parse(body) as { readonly delivery?: string }).delivery;
+          },
         }),
       ],
     },
@@ -2151,7 +2153,7 @@ it.effect("cancelling a run paused at its failed onEnd still gives the cleanup e
 
 it.effect("an invoked run reports how it ended, and cancelling the parent cancels it", () =>
   Effect.gen(function* () {
-    const { boot } = yield* harness();
+    const { boot, database } = yield* harness();
     yield* boot(
       Effect.gen(function* () {
         const workflows = yield* Workflows.Workflows;
@@ -2189,6 +2191,21 @@ it.effect("an invoked run reports how it ended, and cancelling the parent cancel
         const child = yield* heldKid;
         yield* workflows.cancel(held.runId, "not needed");
         assert.equal((yield* workflows.get(child.runId)).run.status, "cancelled");
+
+        // Killed between the two: the kid still ends as part of what a person did to its parent.
+        const killed = yield* workflows.start("parent", { mode: "hold" }, { idempotencyKey: "k" });
+        yield* workflows.waitFor(killed.runId, (run) => run.detail === "kid");
+        const orphan = yield* heldKid;
+        const sql = yield* Effect.provide(SqlClient.SqlClient, database);
+        yield* sql`
+          UPDATE workflow_runs SET status = 'cancelled', ended_at = updated_at
+          WHERE run_id = ${killed.runId}
+        `;
+        yield* workflows.sweep;
+        assert.deepStrictEqual(
+          yield* sql`SELECT status, cause_json FROM workflow_runs WHERE run_id = ${orphan.runId}`,
+          [{ status: "cancelled", cause_json: null }],
+        );
 
         // A kid cancelled by itself is an outcome its parent hears, not a failure.
         const second = yield* workflows.start("parent", { mode: "hold" }, { idempotencyKey: "h2" });
@@ -2598,10 +2615,10 @@ it.effect("an issue opened after the workflow loaded starts one run, which can c
         const workflows = yield* Workflows.Workflows;
         // The first look only notes the time: what was there already starts nothing.
         yield* workflows.sweep;
-        yield* TestClock.adjust("2 minutes");
+        yield* TestClock.adjust("62 minutes");
         // One the workflow turns down comes first, and does not hold back the one after it.
-        forge.open.push({ ...issueAt("bad", "1970-01-01T00:00:30.000Z"), title: 5 } as never);
-        forge.open.push(issueAt("2", "1970-01-01T00:01:00.000Z"));
+        forge.open.push({ ...issueAt("bad", "1970-01-01T01:00:30.000Z"), title: 5 } as never);
+        forge.open.push(issueAt("2", "1970-01-01T01:01:00.000Z"));
         yield* workflows.sweep;
         yield* TestClock.adjust("2 minutes");
         yield* workflows.sweep;
@@ -2786,16 +2803,16 @@ it.effect("a pull request opened behind hundreds of recently updated ones still 
       Effect.gen(function* () {
         const workflows = yield* Workflows.Workflows;
         yield* workflows.sweep;
-        yield* TestClock.adjust("2 minutes");
+        yield* TestClock.adjust("62 minutes");
         // A newer one is read first; it must not move the mark past the one behind the old ones.
         forge.openPullRequests.push(
-          pullRequestAt(4000, "1970-01-01T00:01:50.000Z", "1970-01-01T00:01:50.000Z"),
+          pullRequestAt(4000, "1970-01-01T01:01:50.000Z", "1970-01-01T01:01:50.000Z"),
           {
-            ...pullRequestAt(1000, "1970-01-01T00:01:00.000Z", "1970-01-01T00:01:00.000Z"),
+            ...pullRequestAt(1000, "1970-01-01T01:01:00.000Z", "1970-01-01T01:01:00.000Z"),
             title: "Billing retries",
           },
           {
-            ...pullRequestAt(2000, "1970-01-01T00:01:45.000Z", "1970-01-01T00:01:45.000Z"),
+            ...pullRequestAt(2000, "1970-01-01T01:01:45.000Z", "1970-01-01T01:01:45.000Z"),
             title: "Billing retries",
           },
           decodePullRequest({
@@ -2808,7 +2825,7 @@ it.effect("a pull request opened behind hundreds of recently updated ones still 
         );
         for (let number = 1; number <= 600; number++) {
           forge.openPullRequests.push(
-            pullRequestAt(number, "1969-12-01T00:00:00.000Z", "1970-01-01T00:01:30.000Z"),
+            pullRequestAt(number, "1969-12-01T00:00:00.000Z", "1970-01-01T01:01:30.000Z"),
           );
         }
         yield* workflows.sweep;
@@ -2839,7 +2856,7 @@ it.effect("a pull request in a temporarily unreadable repository still starts a 
       (pullRequest) => Effect.succeed(pullRequest.number),
     );
     const older = decodePullRequest({
-      ...pullRequestAt(1000, "1970-01-01T00:01:00.000Z", "1970-01-01T00:01:00.000Z"),
+      ...pullRequestAt(1000, "1970-01-01T01:01:00.000Z", "1970-01-01T01:01:00.000Z"),
       provider: "gitlab",
       host: "gitlab.com",
       repository: "me/docs",
@@ -2852,9 +2869,9 @@ it.effect("a pull request in a temporarily unreadable repository still starts a 
         forge.unreadablePullRequestRepositories.add(older.repository);
         forge.openPullRequests.push(
           older,
-          pullRequestAt(2000, "1970-01-01T00:01:45.000Z", "1970-01-01T00:01:45.000Z"),
+          pullRequestAt(2000, "1970-01-01T01:01:45.000Z", "1970-01-01T01:01:45.000Z"),
         );
-        yield* TestClock.adjust("2 minutes");
+        yield* TestClock.adjust("62 minutes");
         yield* workflows.sweep;
         const runs = yield* workflows.list();
         assert.lengthOf(runs, 1);
@@ -2893,7 +2910,7 @@ it.effect("an issue in a temporarily unreadable tracker scope still starts a run
       (issue) => Effect.succeed(issue.key),
     );
     const older = decodeIssue({
-      ...issueAt("1000", "1970-01-01T00:01:00.000Z"),
+      ...issueAt("1000", "1970-01-01T01:01:00.000Z"),
       tracker: "linear",
       host: "linear.app",
       scope: "ENG",
@@ -2904,8 +2921,8 @@ it.effect("an issue in a temporarily unreadable tracker scope still starts a run
         const workflows = yield* Workflows.Workflows;
         yield* workflows.sweep;
         forge.unreadableIssueScopes.add(older.scope);
-        forge.open.push(older, issueAt("2000", "1970-01-01T00:01:45.000Z"));
-        yield* TestClock.adjust("2 minutes");
+        forge.open.push(older, issueAt("2000", "1970-01-01T01:01:45.000Z"));
+        yield* TestClock.adjust("62 minutes");
         yield* workflows.sweep;
         const runs = yield* workflows.list();
         assert.lengthOf(runs, 1);
@@ -3076,7 +3093,7 @@ it.effect("does not run an issue trigger again after its skipped run is pruned",
         Effect.gen(function* () {
           const workflows = yield* Workflows.Workflows;
           yield* workflows.sweep;
-          forge.open.push(issueAt("1", "1970-01-01T00:01:00Z"));
+          forge.open.push(issueAt("1", "1970-01-01T01:01:00Z"));
           yield* TestClock.adjust("2 minutes");
           yield* workflows.sweep;
           const [run] = yield* workflows.list();
@@ -3089,7 +3106,7 @@ it.effect("does not run an issue trigger again after its skipped run is pruned",
         }),
         [definition],
       );
-      forge.open.push(issueAt("1", "1970-01-01T00:01:00Z"), issueAt("2", "1970-01-01T00:01:00Z"));
+      forge.open.push(issueAt("1", "1970-01-01T01:01:00Z"), issueAt("2", "1970-01-01T01:01:00Z"));
       yield* boot(
         Effect.gen(function* () {
           const workflows = yield* Workflows.Workflows;
@@ -3138,7 +3155,8 @@ const delivered = (
 
 it.effect("a request to a hook starts a run, its retry is the same run, and a bad token none", () =>
   Effect.gen(function* () {
-    const { boot } = yield* harness();
+    const exposed = exposedStore();
+    const { boot } = yield* harness(exposed.layer);
     const path = yield* boot(
       Effect.gen(function* () {
         const workflows = yield* Workflows.Workflows;
@@ -3158,14 +3176,22 @@ it.effect("a request to a hook starts a run, its retry is the same run, and a ba
         const ping = yield* deliver("ping", "d2");
         const skipped = yield* workflows.waitFor(ping.runId, status("skipped"));
         assert.equal(skipped.detail, "only a ping");
+        yield* TestClock.adjust("2 hours");
+        yield* workflows.sweep;
+        assert.equal(yield* (yield* exposed.store).pruneSkipped(0, 100), 1);
+        assert.deepStrictEqual(yield* deliver("ping", "d2"), { outcome: "duplicate", runId: "" });
 
         // With no key from the workflow, the id the sender keeps on its retry makes it one run.
         const github = { headers: { "x-github-delivery": "g1" } };
         const sent = yield* delivered(workflows, path, "{}", github);
         assert.equal((yield* delivered(workflows, path, "{}", github)).runId, sent.runId);
-        // A key the workflow cannot read off the request turns the request down.
-        const unreadable = yield* workflows.deliver(requestTo(path, "not json"));
+        // A key the workflow cannot read off the request turns the request down, and what says so
+        // can quote a body that names the hook.
+        const unreadable = yield* workflows.deliver(requestTo(path, path));
         assert.equal(unreadable._tag, "invalid");
+        const problem = unreadable._tag === "invalid" ? unreadable.problem : "";
+        assert.include(problem, "This is not JSON: /api/hooks/");
+        assert.notInclude(problem, path);
         return path;
       }),
     );

@@ -29,7 +29,7 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
-import { causedByRun, causeText, messageCaused } from "./workflowCause.ts";
+import { causedByRun, causeOf, causesTogether, causeText, messageCaused } from "./workflowCause.ts";
 import { type LookFrom, runEndLogged } from "./WorkflowEventLog.ts";
 
 export { WorkflowRun, WorkflowRunStatus, WorkflowStep };
@@ -89,11 +89,12 @@ export interface RunRow extends RunSummaryRow {
 export interface WokenBy {
   /** Recorded with the claim, so a retry of the signal never claims twice. */
   readonly signalId?: string | undefined;
-  /** What is behind the run from here on. Left out, it stays what it was. */
+  /** What is behind the wake, which the run goes on with. Null is a person, left out is nothing. */
   readonly cause?: WorkflowCause | null | undefined;
   /** The event the run had, which wakes no other wait of it. */
   readonly event?: { readonly id: string; readonly subject: string } | undefined;
 }
+const waitConsumer = (runId: string, name: string) => `wait:${runId}/${name}`;
 const CANCEL_STOP_PASS = "engine/cancel-stop-pass";
 
 interface RunningThread {
@@ -296,6 +297,11 @@ export class WorkflowStore extends Context.Service<
       readonly detail: string;
     }) => Effect.Effect<void>;
     readonly causedBy: (runId: string) => Effect.Effect<WorkflowCause | null>;
+    /** What acts on a run that goes on. Null is a person, which makes the run theirs. */
+    readonly causeAdded: (
+      runId: string,
+      cause: WorkflowCause | null | undefined,
+    ) => Effect.Effect<void>;
     readonly messageSending: (runId: string, messageId: string) => Effect.Effect<void>;
     readonly runStatus: (
       runId: string,
@@ -394,6 +400,13 @@ export class WorkflowStore extends Context.Service<
       woke: Schema.Json,
       by?: WokenBy,
     ) => Effect.Effect<boolean>;
+    /** Records that events were deleted unread while this wait was open to them. */
+    readonly waitMissed: (
+      wait: Pick<WaitRow, "run_id" | "name">,
+      gap: { readonly id: string; readonly detail: string },
+    ) => Effect.Effect<void>;
+    /** What `waitMissed` recorded for a wait, if anything. */
+    readonly missedBy: (runId: string, name: string) => Effect.Effect<string | undefined>;
     /** Waits claimed a while ago whose runs are still not past them: their wake is redone. */
     readonly waitsToWake: Effect.Effect<ReadonlyArray<WaitRow>>;
     /** The run's waits that were claimed and are still open, whose wakes a resume sends. */
@@ -816,11 +829,20 @@ export const make = Effect.gen(function* () {
       WHERE run_id = ${runId} AND name = ${name} AND signalled_at IS NULL
       RETURNING signalled_at, CASE WHEN request_json IS NOT NULL THEN opened_at END AS question_at
     `;
-  const causeSet = (runId: string, cause: WorkflowCause | null) =>
-    sql`
-      UPDATE workflow_runs SET cause_json = ${cause === null ? null : causeText(cause)}
-      WHERE run_id = ${runId}
+  const causeAdded = Effect.fnUntraced(function* (
+    runId: string,
+    cause: WorkflowCause | null | undefined,
+  ) {
+    if (cause === undefined) return;
+    const [run] = yield* sql<Pick<RunRow, "cause_json">>`
+      SELECT cause_json FROM workflow_runs WHERE run_id = ${runId}
     `;
+    const all = cause === null ? null : causesTogether([causeOf(run?.cause_json), cause]);
+    yield* sql`
+      UPDATE workflow_runs SET cause_json = ${all === null ? null : causeText(all)}
+      WHERE run_id = ${runId} AND ended_at IS NULL
+    `;
+  });
   const questionClaimed = Effect.fn("WorkflowStore.questionClaimed")(function* (
     runId: string,
     name: string,
@@ -1072,6 +1094,9 @@ export const make = Effect.gen(function* () {
       );
     }),
     causedBy,
+    causeAdded: Effect.fn("WorkflowStore.causeAdded")(function* (runId, cause) {
+      yield* sql.withTransaction(causeAdded(runId, cause)).pipe(Effect.orDie);
+    }),
     messageSending,
     runStatus: Effect.fn("WorkflowStore.runStatus")(function* (runId, status, detail) {
       const at = yield* now;
@@ -1377,12 +1402,12 @@ export const make = Effect.gen(function* () {
         const at = yield* now;
         const [taken] = yield* claimWait(runId, name, woke, at);
         if (taken === undefined) return taken;
-        if (cause !== undefined) yield* causeSet(runId, cause);
+        yield* causeAdded(runId, cause);
         if (event !== undefined) {
           yield* sql`
             INSERT INTO workflow_event_outcomes (event_id, consumer, subject, outcome, run_id, at)
             VALUES (
-              ${event.id}, ${`wait:${runId}/${name}`}, ${event.subject}, 'woke', ${runId}, ${at}
+              ${event.id}, ${waitConsumer(runId, name)}, ${event.subject}, 'woke', ${runId}, ${at}
             )
           `;
         }
@@ -1417,6 +1442,36 @@ export const make = Effect.gen(function* () {
           Effect.tap((taken) => (taken ? PubSub.publish(changes, runId) : Effect.void)),
         ),
     ),
+    waitMissed: Effect.fn("WorkflowStore.waitMissed")(function* ({ run_id, name }, gap) {
+      const at = yield* now;
+      yield* write(
+        run_id,
+        sql.withTransaction(
+          Effect.andThen(
+            sql`
+              INSERT INTO workflow_event_outcomes (
+                event_id, consumer, subject, outcome, detail, run_id, at
+              ) VALUES (
+                ${gap.id}, ${waitConsumer(run_id, name)}, '', 'gap', ${gap.detail}, ${run_id}, ${at}
+              )
+              ON CONFLICT (event_id, consumer) DO NOTHING
+            `,
+            sql`
+              UPDATE workflow_steps SET detail = ${gap.detail}
+              WHERE run_id = ${run_id} AND name = ${name}
+            `,
+          ),
+        ),
+      );
+    }),
+    missedBy: Effect.fn("WorkflowStore.missedBy")(function* (runId, name) {
+      const [gap] = yield* sql<{ detail: string }>`
+        SELECT detail FROM workflow_event_outcomes
+        WHERE run_id = ${runId} AND consumer = ${waitConsumer(runId, name)} AND outcome = 'gap'
+        LIMIT 1
+      `.pipe(Effect.orDie);
+      return gap?.detail;
+    }),
     waitsToWake: Effect.gen(function* () {
       const before = DateTime.formatIso(
         DateTime.subtractDuration(yield* DateTime.now, WAKE_REDONE_AFTER),
@@ -1455,7 +1510,7 @@ export const make = Effect.gen(function* () {
             const copy = taken[0];
             if (copy === undefined) return yield* Effect.fail("gone" as const);
             const cause = copy.sender_json === null ? undefined : senderOf(copy.sender_json).cause;
-            if (cause !== undefined) yield* causeSet(runId, cause);
+            yield* causeAdded(runId, cause);
             const keep = yield* idsKeptUntil;
             const receipt = yield* sql`
               INSERT INTO workflow_signals (signal_id, kept_until)

@@ -37,6 +37,7 @@ import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
+import { causeOfCaller, messageCaused, writtenByCaller } from "../../../workflows/workflowCause.ts";
 import { ThreadToolkit } from "./tools.ts";
 
 function cutQueuedText(text: string, limit: number) {
@@ -195,15 +196,15 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           code: "invalid_request",
           message: "The scheduled task was not found.",
         });
+      const scope = yield* McpInvocationContext.McpInvocationContext;
       const { task, threadId } = yield* scheduler
-        .runNow({ id: input.taskId })
+        .runNow({ id: input.taskId }, yield* causeOfCaller(scope))
         .pipe(
           Effect.mapError(
             (error) =>
               new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message }),
           ),
         );
-      const scope = yield* McpInvocationContext.McpInvocationContext;
       return {
         taskId: task.id,
         threadId,
@@ -281,6 +282,10 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             return { sequence: result.sequence, targetThreadId };
           }
           const targetThreadId = ThreadId.make(`${commandId}:fork`);
+          yield* messageCaused(
+            targetThreadId,
+            yield* causeOfCaller(yield* McpInvocationContext.McpInvocationContext),
+          );
           const title = firstLineTitle(input.title);
           const result = yield* threads
             .dispatch({
@@ -363,26 +368,29 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       Effect.gen(function* () {
         const requestId = yield* required(input.requestId, "requestId");
         const answers = yield* required(input.answers, "answers");
-        const answeredBy = McpInvocationContext.callerThread(
-          yield* McpInvocationContext.McpInvocationContext,
-        );
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const answeredBy = McpInvocationContext.callerThread(scope);
         const { threads, projection, item } = yield* readQuestion({
           threadId: input.threadId,
           requestId,
         });
         const questionIds = new Set(item.questions.map((question) => question.id));
+        const commandId = yield* newCommandId();
         const result = yield* threads
           .dispatch({
             type: "runtime-request.respond",
             threadId: projection.thread.id,
-            commandId: yield* newCommandId(),
+            commandId,
             requestId,
             answers: normalizeAnswerKeys(answers, questionIds),
             createdBy: "agent",
             creationSource: "mcp",
             ...(answeredBy === undefined ? {} : { answeredBy }),
           })
-          .pipe(Effect.mapError(dispatchFailure));
+          .pipe(
+            yield* writtenByCaller(commandId, scope, item.runId),
+            Effect.mapError(dispatchFailure),
+          );
         return { sequence: result.sequence };
       }),
     ),
@@ -470,7 +478,15 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
                   : dispatchFailure(error),
               ),
             );
-            const result = yield* threads.dispatch(command).pipe(Effect.mapError(dispatchFailure));
+            const result = yield* threads
+              .dispatch(command)
+              .pipe(
+                yield* writtenByCaller(
+                  command.commandId,
+                  yield* McpInvocationContext.McpInvocationContext,
+                ),
+                Effect.mapError(dispatchFailure),
+              );
             return { sequence: result.sequence };
           }
           case "reorder": {

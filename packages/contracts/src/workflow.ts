@@ -25,7 +25,7 @@ export const WorkflowCause = Schema.Struct({
   root: Schema.Struct({ environmentId: EnvironmentId, runId: TrimmedNonEmptyString }),
   /** How many times an event or an agent, and not a workflow's own step, started the next run. */
   hops: NonNegativeInt,
-  /** Each workflow on the way, once: a name is a workflow of one environment. */
+  /** Each workflow on the way, once. A name is one of its environment. */
   workflows: Schema.Array(
     Schema.Struct({ environmentId: EnvironmentId, name: TrimmedNonEmptyString }),
   ),

@@ -23,8 +23,6 @@ const PAGE = 500;
 const KEPT = Duration.days(7);
 // A turn can start long after the message that asks for it, as when its thread is busy or snoozed.
 const MESSAGES_KEPT = Duration.days(30);
-// How much later than what it tells of a row is written when it is a later write of an old record.
-const REWRITTEN_AFTER = Duration.minutes(1);
 const LOGGED = ["run.updated", "checkpoint.captured", "runtime-request.updated", "message.updated"];
 const GAP = "gap";
 
@@ -108,7 +106,8 @@ export const make = Effect.fn("WorkflowEventLog.make")(function* () {
       ), 0) AS pruned
   `.pipe(
     Effect.map(([row]) => ({
-      log: Number(row!.log),
+      // The log can be pruned empty.
+      log: Math.max(Number(row!.log), Number(row!.pruned)),
       events: Number(row!.events),
       pruned: Number(row!.pruned),
     })),
@@ -199,11 +198,9 @@ export const make = Effect.fn("WorkflowEventLog.make")(function* () {
       found = turnMilestone(event);
     }
     if (found === undefined) return undefined;
-    // By both, or a clock set back a little would make new events look like old ones.
-    if (
-      DateTime.formatIso(found.at) <= since &&
-      DateTime.isGreaterThan(event.occurredAt, DateTime.addDuration(found.at, REWRITTEN_AFTER))
-    ) {
+    // What happened by `since` was told then, and an old record written again repeats it. By both
+    // times, or after a clock was set back every new event would look like an old one.
+    if (DateTime.formatIso(found.at) <= since && since < DateTime.formatIso(event.occurredAt)) {
       return undefined;
     }
     const thread = yield* threadAt(event.threadId);
@@ -224,7 +221,6 @@ export const make = Effect.fn("WorkflowEventLog.make")(function* () {
   const copy = Effect.fn("WorkflowEventLog.copy")(function* () {
     const { sequence: from, since } = yield* source;
     const { log: head, pruned } = yield* heads;
-    if (head <= from) return false;
     if (from < pruned) {
       yield* moved(
         from,
@@ -239,6 +235,7 @@ export const make = Effect.fn("WorkflowEventLog.make")(function* () {
       );
       return true;
     }
+    if (head <= from) return false;
     const rows = yield* sql<Parameters<typeof told>[0]>`
       SELECT sequence, event_id, stream_id, event_type, occurred_at, payload_json,
         metadata_json ->> '$.runId' AS run_id
@@ -309,14 +306,18 @@ export const make = Effect.fn("WorkflowEventLog.make")(function* () {
   return {
     copy,
 
-    skipToHeadIfIdle: sql`
-      UPDATE workflow_event_source
-      SET sequence = MAX(
-        sequence, COALESCE((SELECT MAX(sequence) FROM orchestration_events), 0)
-      )
-      WHERE NOT EXISTS (SELECT 1 FROM workflow_runs WHERE ended_at IS NULL)
-      RETURNING id
-    `.pipe(Effect.map((rows) => rows.length > 0)),
+    /** True when no run is going on that could wait for an event, so none need be read. */
+    skipToHeadIfIdle: Effect.gen(function* () {
+      const at = yield* nowIso;
+      const { log } = yield* heads;
+      yield* sql`
+        UPDATE workflow_event_source SET sequence = ${log}, since = ${at}
+        WHERE sequence < ${log}
+          AND NOT EXISTS (SELECT 1 FROM workflow_runs WHERE ended_at IS NULL)
+      `;
+      const going = yield* sql`SELECT 1 FROM workflow_runs WHERE ended_at IS NULL LIMIT 1`;
+      return going.length === 0;
+    }),
 
     /**
      * Makes these the event triggers there are. One not seen before starts from now; one that went
@@ -337,7 +338,8 @@ export const make = Effect.fn("WorkflowEventLog.make")(function* () {
           yield* known.length === 0 && unfinished.length === 0
             ? sql`
                 INSERT INTO workflow_event_source (id, sequence, since) VALUES (1, ${log}, ${at})
-                ON CONFLICT (id) DO UPDATE SET sequence = MAX(sequence, excluded.sequence)
+                ON CONFLICT (id) DO UPDATE
+                SET sequence = MAX(sequence, excluded.sequence), since = excluded.since
               `
             : sql`
                 INSERT INTO workflow_event_source (id, sequence, since) VALUES (1, ${log}, ${at})
@@ -495,7 +497,7 @@ export const make = Effect.fn("WorkflowEventLog.make")(function* () {
           WHEN 'workflow.run_ended' THEN e.seq > r.events_from ELSE e.sequence > r.log_from END
         WHERE r.run_id = ${runId} AND NOT EXISTS (
           SELECT 1 FROM workflow_event_outcomes o
-          WHERE o.event_id = e.event_id AND o.run_id = r.run_id
+          WHERE o.event_id = e.event_id AND o.run_id = r.run_id AND o.outcome != ${GAP}
         )
         ORDER BY e.seq LIMIT ${PAGE}
       `).map(numbered);

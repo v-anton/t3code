@@ -56,11 +56,17 @@ worked out at start time would change if one more event arrived after a crash, a
 run. Something a workflow should react to but the event log does not hold, such as a run's end, needs
 a row written in the transaction that makes it true.
 
-A workflow must not set itself off, so everything that lets one act (a message, a fork, a new
-thread, a signal, a linked environment) carries the
+A workflow must not set itself off, so everything that lets one act (a message, an edit of a queued
+one, an answer, a fork, a new thread, a start or a cancel of a run, a signal, a scheduled task run
+now, a linked environment) carries the
 [workflows behind it](../../apps/server/src/workflows/workflowCause.ts). A new way to act that does
 not pass this on opens a loop the guard cannot see. The cause belongs to a message or run and not to
-the thread, because a person can write in a thread a workflow started.
+the thread, because a person can write in a thread a workflow started. Where several meet, as in a
+run a signal wakes, a turn that was steered or a thread told how its subagent ended, all of them
+count. Only what a person does clears them. The guard refuses only starts that no file names: those
+by an event or an agent. A step's own `start` always works. Two workflows that start each other
+look, from their causes, the same as one that goes on in its next run, so only the file's author can
+tell which is meant.
 
 Projected steps (tool calls, their output, reasoning) are not permanent either. Where the Labs
 setting `deleteOldToolCalls` is on,

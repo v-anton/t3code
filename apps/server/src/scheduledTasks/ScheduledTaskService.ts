@@ -38,6 +38,7 @@ import {
   type ScheduledTaskThreadMode,
   type ScheduledTaskUpsertInput,
 } from "@t3tools/contracts/scheduledTask";
+import type { WorkflowCause } from "@t3tools/contracts/workflow";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -90,6 +91,7 @@ import {
   nextScheduledRunAt,
   rezonedFixedTimeSlot,
 } from "./Schedule.ts";
+import { messageCaused } from "../workflows/workflowCause.ts";
 import * as WebhookIngress from "./WebhookIngress.ts";
 import type {
   AdmittedWebhookDelivery,
@@ -298,9 +300,13 @@ export class ScheduledTaskService extends Context.Service<
       readonly threadIds: ReadonlyArray<ThreadId>;
       readonly projectId: ProjectId;
     }) => Effect.Effect<void, ScheduledTaskError>;
-    /** The dispatched thread, or null if dispatch failed; leaves the task's binding unchanged. */
+    /**
+     * The dispatched thread, or null if dispatch failed; leaves the task's binding unchanged.
+     * `cause` is the workflows behind an agent that asks for the run.
+     */
     readonly runNow: (
       input: ScheduledTaskRunNowInput,
+      cause?: WorkflowCause | null,
     ) => Effect.Effect<
       ScheduledTaskRunNowResult & { readonly threadId: ThreadId | null },
       ScheduledTaskError
@@ -1448,6 +1454,7 @@ export const layer = Layer.effect(
         readonly dispatched: Ref.Ref<boolean>;
       },
       slot?: DateTime.DateTime,
+      cause?: WorkflowCause | null,
     ) {
       // Read before reserving: nothing between the reservation and its release may fail.
       const startedAt = yield* localNow;
@@ -1626,6 +1633,9 @@ export const layer = Layer.effect(
             : `${active.id}:webhook:${webhook.deliveryId}`;
         const commandId = CommandId.make(`scheduled-task:${fireKey}`);
         const messageId = MessageId.make(`scheduled-task-message:${fireKey}`);
+        yield* messageCaused(messageId, cause).pipe(
+          Effect.provideService(SqlClient.SqlClient, sql),
+        );
         const prompt = webhook?.prompt ?? active.prompt;
         const threadMode = scheduledTaskThreadMode(active);
 
@@ -2575,14 +2585,14 @@ export const layer = Layer.effect(
 
     const runNow: ScheduledTaskService["Service"]["runNow"] = Effect.fn(
       "ScheduledTaskService.runNow",
-    )(function* (input: ScheduledTaskRunNowInput) {
+    )(function* (input, cause) {
       const task = yield* loadTask(input.id);
       if (task.schedule.type === "webhook") {
         return yield* taskError("Webhook tasks run when their URL receives a request.", {
           taskId: input.id,
         });
       }
-      return yield* runTask(task, "manual").pipe(
+      return yield* runTask(task, "manual", undefined, undefined, cause).pipe(
         Effect.mapError((cause) =>
           isScheduledTaskError(cause)
             ? cause

@@ -53,6 +53,14 @@ const callingThread = Effect.map(HostProcess.Environment, (env) => {
   const threadId = env[AGENT_THREAD_ENV]?.trim();
   return threadId && env.TERM_PROGRAM !== "t3code" ? { threadId } : {};
 });
+/** Changes something, or reads what holds a secret. */
+const callAs = Effect.fnUntraced(function* <S extends Schema.Decoder<unknown>>(
+  tools: ThreadTools,
+  args: Readonly<Record<string, unknown>>,
+  schema: S,
+) {
+  return yield* tools.call("t3_workflow", { ...args, ...(yield* callingThread) }, schema);
+});
 
 const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json));
 const jsonArgument = (text: string, what: string) =>
@@ -111,14 +119,13 @@ const startCommand = Command.make("start", {
       yield* withThreadTools(
         flags,
         Effect.fn("cli.workflow.start")(function* (tools) {
-          const started = yield* tools.call(
-            "t3_workflow",
+          const started = yield* callAs(
+            tools,
             {
               action: "start",
               workflow: flags.workflow,
               input,
               idempotencyKey: flags.key,
-              ...(yield* callingThread),
             },
             RunResult,
           );
@@ -228,8 +235,8 @@ const steer = Effect.fn("cli.workflow.steer")(function* (
     yield* Console.error(skipped);
     return yield* printRun(before, flags.json);
   }
-  const after = yield* tools.call(
-    "t3_workflow",
+  const after = yield* callAs(
+    tools,
     {
       action,
       runId: flags.run,
@@ -321,8 +328,8 @@ const signalCommand = Command.make("signal", {
         // Named on the answer to a question it sends.
         { ...flags, json: false, clientLabel: "t3 workflow signal" },
         Effect.fn("cli.workflow.signal")(function* (tools) {
-          const { delivery, alreadyDelivered } = yield* tools.call(
-            "t3_workflow",
+          const { delivery, alreadyDelivered } = yield* callAs(
+            tools,
             {
               action: "signal",
               value,
@@ -331,7 +338,6 @@ const signalCommand = Command.make("signal", {
               ...(Option.isSome(flags.workflow) ? { workflow: flags.workflow.value } : {}),
               ...(Option.isSome(flags.channel) ? { channel: flags.channel.value } : {}),
               ...(Option.isSome(flags.id) ? { signalId: flags.id.value } : {}),
-              ...(yield* callingThread),
             },
             SignalResult,
           );
@@ -365,14 +371,13 @@ const withdrawCommand = Command.make("withdraw", {
     withThreadTools(
       flags,
       Effect.fn("cli.workflow.withdraw")(function* (tools) {
-        const { withdrawal, ...result } = yield* tools.call(
-          "t3_workflow",
+        const { withdrawal, ...result } = yield* callAs(
+          tools,
           {
             action: "withdraw",
             runId: flags.run,
             wait: flags.wait,
             ...(Option.isSome(flags.reason) ? { reason: flags.reason.value } : {}),
-            ...(yield* callingThread),
           },
           WithdrawResult,
         );
@@ -429,7 +434,7 @@ const hooksCommand = Command.make("hooks", {
     withThreadTools(
       flags,
       Effect.fn("cli.workflow.hooks")(function* (tools) {
-        const { hooks } = yield* tools.call("t3_workflow", { action: "hooks" }, HooksResult);
+        const { hooks } = yield* callAs(tools, { action: "hooks" }, HooksResult);
         if (flags.json) return yield* printJson(hooks);
         for (const hook of hooks) {
           yield* Console.log(`${hook.workflow}  ${hook.name}  ${hook.path}`);
@@ -478,8 +483,8 @@ const deliveriesCommand = Command.make("deliveries", {
     withThreadTools(
       flags,
       Effect.fn("cli.workflow.deliveries")(function* (tools) {
-        const found = yield* tools.call(
-          "t3_workflow",
+        const found = yield* callAs(
+          tools,
           {
             action: "deliveries",
             ...(Option.isSome(flags.delivery) ? { deliveryId: flags.delivery.value } : {}),
@@ -533,8 +538,8 @@ const secretSetCommand = Command.make("set", {
       yield* withThreadTools(
         { ...flags, json: false },
         Effect.fn("cli.workflow.secret.set")(function* (tools) {
-          yield* tools.call(
-            "t3_workflow",
+          yield* callAs(
+            tools,
             { action: "secret_set", secretName: flags.name, value },
             SecretResult,
           );
@@ -554,11 +559,7 @@ const secretRemoveCommand = Command.make("remove", {
     withThreadTools(
       { ...flags, json: false },
       Effect.fn("cli.workflow.secret.remove")(function* (tools) {
-        yield* tools.call(
-          "t3_workflow",
-          { action: "secret_remove", secretName: flags.name },
-          SecretResult,
-        );
+        yield* callAs(tools, { action: "secret_remove", secretName: flags.name }, SecretResult);
         yield* Console.log(`Removed ${flags.name}.`);
       }),
     ).pipe(reportThreadErrors),
@@ -617,11 +618,7 @@ const storeSetCommand = Command.make("set", {
       yield* withThreadTools(
         { ...flags, json: false },
         Effect.fn("cli.workflow.store.set")(function* (tools) {
-          yield* tools.call(
-            "t3_workflow",
-            { action: "store_set", key: flags.key, value },
-            StoreResult,
-          );
+          yield* callAs(tools, { action: "store_set", key: flags.key, value }, StoreResult);
           yield* Console.log(`Set ${flags.key}.`);
         }),
       );
@@ -638,7 +635,7 @@ const storeDeleteCommand = Command.make("delete", {
     withThreadTools(
       { ...flags, json: false },
       Effect.fn("cli.workflow.store.delete")(function* (tools) {
-        yield* tools.call("t3_workflow", { action: "store_delete", key: flags.key }, StoreResult);
+        yield* callAs(tools, { action: "store_delete", key: flags.key }, StoreResult);
         yield* Console.log(`Deleted ${flags.key}.`);
       }),
     ).pipe(reportThreadErrors),

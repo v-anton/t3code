@@ -674,7 +674,11 @@ const waitClaimed = Effect.fnUntraced(function* <A, I>(
       name: `wait/${name}/close`,
       execute: Effect.gen(function* () {
         yield* run.store.waitClosed(run.runId, name);
-        yield* run.store.stepEnded(run.runId, name, "completed", closedDetail(woke));
+        const missed = isEventWatch(options.watch)
+          ? yield* run.store.missedBy(run.runId, name)
+          : undefined;
+        const detail = [closedDetail(woke), missed].filter((part) => typeof part === "string");
+        yield* run.store.stepEnded(run.runId, name, "completed", detail.join(". ") || null);
         if (!woke.expired) yield* run.store.stepResult(run.runId, name, woke.value);
         // Kept as data, so the history can say who withdrew the question and why.
         else if (woke.withdrawn !== undefined) {

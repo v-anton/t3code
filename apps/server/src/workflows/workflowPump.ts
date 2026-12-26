@@ -171,11 +171,11 @@ export const make = Effect.fn("WorkflowPump.make")(function* (options: {
       if (last === undefined) return;
       for (const row of rows) {
         if (isGap(row)) {
-          if (canMiss(filter)) yield* store.stepDetail(wait.run_id, wait.name, GAP);
+          if (canMiss(filter)) yield* store.waitMissed(wait, { id: row.event_id, detail: GAP });
         } else if (yield* matches(row, filter)) {
           const woke = { expired: false, value: WorkflowStore.jsonValue(row.event_json) };
           const claimed = yield* store.waitSignalled(wait.run_id, wait.name, woke, {
-            cause: causeOf(row.cause_json),
+            cause: causeOf(row.cause_json) ?? undefined,
             event: { id: row.event_id, subject: row.subject },
           });
           if (claimed) yield* options.wake(wait, woke);

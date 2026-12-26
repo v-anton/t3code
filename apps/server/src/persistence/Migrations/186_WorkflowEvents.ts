@@ -56,10 +56,17 @@ export default Effect.gen(function* () {
   yield* sql`ALTER TABLE workflow_runs ADD COLUMN cause_json TEXT`;
   yield* sql`ALTER TABLE workflow_runs ADD COLUMN log_from INTEGER`;
   yield* sql`ALTER TABLE workflow_runs ADD COLUMN events_from INTEGER`;
+  // A run from before this can still come to a wait on an event, and looks from here on.
+  yield* sql`
+    UPDATE workflow_runs SET events_from = 0,
+      log_from = COALESCE((SELECT MAX(sequence) FROM orchestration_events), 0)
+    WHERE ended_at IS NULL
+  `;
   yield* sql`
     CREATE TABLE workflow_messages (
       message_id TEXT PRIMARY KEY,
-      cause_json TEXT NOT NULL,
+      -- NULL for one a person rewrote, and the JSON null for an agent's with no workflow behind it.
+      cause_json TEXT,
       sent_at TEXT NOT NULL
     )
   `;

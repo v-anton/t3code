@@ -289,15 +289,17 @@ it.effect("a client that names the thread it acts for is held to what that threa
         Effect.sync(() => (held.push(fromThread), "delivered" as const)),
       withdraw: (_runId, _name, { fromThread }) =>
         Effect.sync(() => (held.push(fromThread), "withdrawn" as const)),
+      resume: (_runId, by) => Effect.sync(() => void held.push(by?.fromThread)),
+      cancel: (_runId, _reason, by) => Effect.sync(() => void held.push(by?.fromThread)),
       get: () => Effect.succeed(emptyRun),
     };
     const acts = changes.filter(({ action }) =>
-      ["start", "signal", "withdraw"].includes(String(action)),
+      ["start", "signal", "withdraw", "resume", "cancel"].includes(String(action)),
     );
     yield* Effect.forEach(acts, (input) => call({ ...input, threadId: "thread:triage" })).pipe(
       Effect.provide(handlersWith(workflows)),
     );
-    expect(held).toEqual(["thread:triage", "thread:triage", "thread:triage"]);
+    expect(held).toEqual(Array(5).fill("thread:triage"));
   }),
 );
 

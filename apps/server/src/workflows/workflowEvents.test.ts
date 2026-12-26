@@ -9,9 +9,14 @@ import {
   EventId,
   MessageId,
   ProjectId,
+  type RunId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
-import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
+import type { WorkflowCause } from "@t3tools/contracts/workflow";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
@@ -33,6 +38,7 @@ import {
 } from "../../testkit/CheckpointFixtures.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as CheckpointDiffQuery from "../checkpointing/CheckpointDiffQuery.ts";
+import * as ServerConfig from "../config.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
@@ -40,14 +46,18 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadMessageIntake from "../orchestration-v2/ThreadMessageIntake.ts";
 import { EVENT_LOG_PRUNED_THROUGH } from "../persistence/OrchestrationEventStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as DocumentText from "../provider/DocumentText.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { cancel, signal, start, withdraw } from "./stepServices.ts";
 import { threads } from "./threadsApi.ts";
 import { layerWorkflowHooks } from "../../testkit/WorkflowHooksHarness.ts";
 import { step, wait, workflow, type WorkflowDefinition } from "./workflow.ts";
-import { agent } from "./workflowAgent.ts";
+import { agent, ask } from "./workflowAgent.ts";
 import { type AgentResult, agentMessageId, WorkflowAgents } from "./WorkflowAgents.ts";
+import { causeOfAgent, causeOfMessage, messageCaused, writtenByCaller } from "./workflowCause.ts";
 import * as WorkflowEngine from "./WorkflowEngine.ts";
 import { Event, on } from "./workflowEvent.ts";
 import * as Workflows from "./Workflows.ts";
@@ -83,6 +93,12 @@ const layerServer = WorkflowThreads.layer.pipe(
   ),
   Layer.provideMerge(CommandReceiptStore.layer),
   Layer.provideMerge(layerDatabase),
+);
+
+const layerIntake = layerServer.pipe(
+  Layer.provideMerge(DocumentText.layer),
+  Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-workflow-events-" })),
+  Layer.provideMerge(NodeServices.layer),
 );
 
 const server = Effect.gen(function* () {
@@ -124,7 +140,7 @@ const server = Effect.gen(function* () {
   });
   const send = Effect.fnUntraced(function* (
     threadId: ThreadId,
-    from: "user" | "system" | { readonly agentOf: ThreadId },
+    from: "user" | "system" | { readonly agentOf: ThreadId } | { readonly launched: ThreadId },
     id = `message:${++made}`,
   ) {
     yield* orchestrator.dispatch({
@@ -137,13 +153,24 @@ const server = Effect.gen(function* () {
       dispatchMode: { type: "start_immediately" },
       ...(typeof from === "string"
         ? { createdBy: from, creationSource: from === "user" ? "web" : "server" }
-        : { createdBy: "agent", creationSource: "mcp", senderThreadId: from.agentOf }),
+        : "agentOf" in from
+          ? { createdBy: "agent", creationSource: "mcp", senderThreadId: from.agentOf }
+          : {
+              createdBy: "agent",
+              creationSource: "server",
+              dispatchMode: { type: "queue_after_active" },
+              notification: {
+                source: { kind: "system", launchedThreadId: from.launched },
+                outcome: "completed",
+                summary: "Launched thread completed",
+              },
+            }),
     });
     return yield* lastRun(threadId);
   });
   const become = Effect.fnUntraced(function* (
     run: OrchestrationV2Run,
-    status: "running" | "completed",
+    status: "running" | "completed" | "rolled_back",
     checkpointId: CheckpointId | null = null,
   ) {
     const now = yield* DateTime.now;
@@ -159,7 +186,7 @@ const server = Effect.gen(function* () {
             ...run,
             status,
             startedAt: run.startedAt ?? now,
-            completedAt: status === "completed" ? now : null,
+            completedAt: status === "running" ? null : now,
             checkpointId,
           },
         },
@@ -195,9 +222,9 @@ const server = Effect.gen(function* () {
     result: (started) => Deferred.await(ends.get(started.turnId)!),
     interrupt: () => Effect.succeed("ended"),
   });
-  const boot = <A, E>(
+  const boot = <A, E, R>(
     registered: ReadonlyArray<WorkflowDefinition>,
-    use: (workflows: Workflows.Workflows["Service"]) => Effect.Effect<A, E>,
+    use: (workflows: Workflows.Workflows["Service"]) => Effect.Effect<A, E, R>,
   ) =>
     TestClock.adjust("1 second").pipe(
       Effect.andThen(
@@ -236,6 +263,7 @@ const server = Effect.gen(function* () {
   return {
     thread,
     send,
+    become,
     begin,
     end,
     turn,
@@ -246,6 +274,7 @@ const server = Effect.gen(function* () {
     ticking,
     events,
     orchestrator,
+    projections,
   };
 });
 
@@ -533,7 +562,18 @@ it.effect("events deleted before they were read are told as a gap, and the ones 
       },
       () => Effect.void,
     );
-    yield* boot([held, ends], () => Effect.void);
+    const waiter = workflow("waiter", { version: 1, payload: Schema.Struct({}) }, () =>
+      Effect.asVoid(wait("next", { on: settled, timeout: "10 minutes" })),
+    );
+    const registered = [held, ends, waiter];
+    const missed = yield* boot(
+      registered,
+      Effect.fnUntraced(function* (workflows) {
+        const { runId } = yield* workflows.start("waiter", {}, { idempotencyKey: "one" });
+        yield* workflows.waitFor(runId, (run) => run.detail === "next");
+        return runId;
+      }),
+    );
     yield* turn(busy);
     yield* sql`
       INSERT INTO orchestration_v2_projection_metadata (
@@ -541,10 +581,20 @@ it.effect("events deleted before they were read are told as a gap, and the ones 
       ) SELECT ${EVENT_LOG_PRUNED_THROUGH}, 2, MAX(sequence), '' FROM orchestration_events
     `;
     yield* sql`DELETE FROM orchestration_events`;
-    yield* turn(busy);
+    const late = workflow(
+      "late",
+      { version: 1, payload: Event, triggers: [settled] },
+      () => Effect.void,
+    );
     yield* boot(
-      [held, ends],
+      [...registered, late],
       Effect.fnUntraced(function* (workflows) {
+        yield* workflows.sweep;
+        yield* TestClock.adjust("10 minutes");
+        yield* workflows.waitFor(missed, ended);
+        const { steps } = yield* workflows.get(missed);
+        assert.include(steps[0]?.detail, "Events were deleted");
+        yield* turn(busy);
         yield* workflows.sweep;
         const [gap] = yield* runsOf(workflows, "held");
         assert.strictEqual(gap?.status, "stopped");
@@ -552,7 +602,292 @@ it.effect("events deleted before they were read are told as a gap, and the ones 
         assert.deepStrictEqual(yield* runsOf(workflows, "ends"), []);
       }),
     );
-    assert.deepStrictEqual(yield* outcomes, ["gap: gap", "busy: started held 2"]);
+    assert.deepStrictEqual(yield* outcomes, [
+      "gap: gap",
+      "gap: gap waiter 1",
+      "busy: started held 2",
+      "busy: started late 1",
+    ]);
+  }).pipe(Effect.provide(layerServer)),
+);
+
+it.effect("what wakes a run stays behind it, and only a step of its own starts that again", () =>
+  Effect.gen(function* () {
+    const { thread, turn, end, lastRun, boot, outcomes } = yield* server;
+    const [one, two] = [yield* thread("one"), yield* thread("two")];
+    const helper = workflow("helper", { version: 1, payload: Schema.Struct({}) }, () =>
+      Effect.asVoid(
+        step("wake", { returns: Schema.String }, signal({ workflow: "back", channel: "go" }, null)),
+      ),
+    );
+    const other = workflow("other", { version: 1, payload: Schema.Struct({}) }, () =>
+      Effect.andThen(
+        ask("sure", { title: "Sure?", choices: ["Yes"] }),
+        wait("never", { returns: Schema.Null }),
+      ),
+    );
+    const Target = Schema.Struct({ run: Schema.String });
+    const asker = workflow("asker", { version: 1, payload: Target }, ({ run }) =>
+      Effect.asVoid(step("withdraw", { returns: Schema.String }, withdraw({ run, name: "sure" }))),
+    );
+    const ender = workflow("ender", { version: 1, payload: Target }, ({ run }) =>
+      step("cancel", { returns: Schema.Undefined }, Effect.asVoid(cancel(run, "Done."))),
+    );
+    const forth = relay("forth", "one", "two");
+    const back = workflow(
+      "back",
+      {
+        version: 1,
+        payload: Event,
+        returns: Schema.String,
+        triggers: [on({ types: ["thread.run_settled"], threadIds: ["two"] })],
+      },
+      (event) =>
+        Effect.gen(function* () {
+          yield* wait("go", { returns: Schema.Null, channel: "go" });
+          yield* wait("ended", { on: on({ types: ["workflow.run_ended"], workflows: ["other"] }) });
+          yield* step(
+            "send",
+            { returns: Schema.Undefined },
+            Effect.asVoid(threads.send("one", "Go on.")),
+          );
+          return yield* step(
+            "start",
+            { returns: Schema.String },
+            Effect.map(start(forth, event, { key: "again" }), ({ runId }) => runId),
+          );
+        }),
+    );
+    yield* boot(
+      [helper, other, asker, ender, forth, back],
+      Effect.fnUntraced(function* (workflows) {
+        yield* turn(one);
+        yield* workflows.sweep;
+        const [first] = yield* runsOf(workflows, "forth");
+        yield* workflows.waitFor(first!.runId, (run) => run.status !== "running");
+        yield* end(yield* lastRun(two));
+        yield* workflows.sweep;
+        const [woken] = yield* runsOf(workflows, "back");
+        yield* workflows.waitFor(woken!.runId, (run) => run.detail === "go");
+        yield* workflows.start("helper", {}, { idempotencyKey: "by a person" });
+        yield* workflows.waitFor(woken!.runId, (run) => run.detail === "ended");
+        const cancelled = yield* workflows.start("other", {}, { idempotencyKey: "by a person" });
+        yield* workflows.waitFor(cancelled.runId, (run) => run.detail === "sure");
+        const target = { run: cancelled.runId };
+        yield* workflows.start("asker", target, { idempotencyKey: "by a person" });
+        yield* workflows.waitFor(cancelled.runId, (run) => run.detail === "never");
+        yield* workflows.start("ender", target, { idempotencyKey: "by a person" });
+        const run = yield* workflows.waitFor(woken!.runId, ended);
+        yield* workflows.waitFor(String(run.result), (again) => again.status !== "running");
+        for (const threadId of [one, two]) {
+          yield* end(yield* lastRun(threadId));
+          yield* workflows.sweep;
+        }
+        assert.lengthOf(yield* runsOf(workflows, "forth"), 2);
+        assert.lengthOf(yield* runsOf(workflows, "back"), 1);
+        for (const { detail } of yield* workflows.list({ status: "skipped" })) {
+          assert.include(detail, "(forth → helper → asker → ender → other → back)");
+        }
+      }),
+    );
+    assert.deepStrictEqual((yield* outcomes).slice(-2), ["one: refused", "two: refused"]);
+  }).pipe(Effect.provide(layerServer)),
+);
+
+it.effect("a turn goes back to all that wrote in it, and a queued message to who edited it", () =>
+  Effect.gen(function* () {
+    const {
+      thread,
+      send,
+      become,
+      begin,
+      end,
+      lastRun,
+      boot,
+      sql,
+      events,
+      projections,
+      orchestrator,
+    } = yield* server;
+    const [asked, made] = [yield* thread("asked"), yield* thread("made")];
+    const say = (name: string) =>
+      workflow(name, { version: 1, payload: Schema.Struct({}) }, () =>
+        step("say", { returns: Schema.Undefined }, Effect.asVoid(threads.send("asked", name))),
+      );
+    const namesOf = (cause: WorkflowCause | null) => cause?.workflows.map(({ name }) => name);
+    const behind = (threadId: ThreadId) => Effect.map(causeOfAgent(sql, threadId), namesOf);
+    yield* boot(
+      [say("first"), say("later")],
+      Effect.fnUntraced(function* (workflows) {
+        const run = Effect.fnUntraced(function* (name: string) {
+          const { runId } = yield* workflows.start(name, {}, { idempotencyKey: name });
+          completed(yield* workflows.waitFor(runId, (at) => at.status !== "running"));
+          return yield* lastRun(asked);
+        });
+        const turn = yield* run("first");
+        yield* begin(turn);
+        const given = Effect.fnUntraced(function* (
+          { id: runId, threadId }: OrchestrationV2Run,
+          id: MessageId,
+          more: Partial<OrchestrationV2ConversationMessage> = {},
+        ) {
+          const now = yield* DateTime.now;
+          const { messages } = yield* projections.getThreadRecords(threadId, ["messages"]);
+          yield* events.write({
+            events: [
+              {
+                id: EventId.make(id),
+                type: "message.updated",
+                threadId,
+                runId,
+                occurredAt: now,
+                payload: {
+                  ...messages.at(-1)!,
+                  id,
+                  runId,
+                  senderThreadId: undefined,
+                  createdAt: now,
+                  updatedAt: now,
+                  ...more,
+                },
+              },
+            ],
+          });
+        });
+        const steer = Effect.fnUntraced(function* (to: OrchestrationV2Run, name: string) {
+          const id = MessageId.make(`steer:${name}`);
+          yield* messageCaused(id, {
+            root: { environmentId: EnvironmentId.make("local"), runId: "run" },
+            hops: 0,
+            workflows: [{ environmentId: EnvironmentId.make("local"), name }],
+          });
+          yield* given(to, id);
+        });
+        yield* steer(turn, "second");
+        assert.deepStrictEqual(yield* behind(asked), ["second", "first"]);
+        yield* begin(yield* send(made, { agentOf: asked }));
+        yield* end(yield* lastRun(asked));
+
+        yield* TestClock.adjust("1 second");
+        const undone = yield* send(asked, "user");
+        yield* begin(undone);
+        assert.isUndefined(yield* behind(asked));
+        yield* become(undone, "rolled_back");
+        assert.deepStrictEqual(yield* behind(asked), ["second", "first"]);
+        const resumed = yield* send(asked, "system");
+        yield* begin(resumed);
+        yield* steer(resumed, "third");
+        assert.deepStrictEqual(yield* behind(asked), ["third", "second", "first"]);
+        yield* end(yield* lastRun(asked));
+        yield* steer(yield* lastRun(made), "fourth");
+        yield* begin(yield* send(asked, { launched: made }));
+        assert.sameMembers((yield* behind(asked))!, ["fourth", "third", "second", "first"]);
+        yield* end(yield* lastRun(asked));
+
+        yield* begin(yield* send(asked, "user"));
+        const busy = yield* lastRun(asked);
+        yield* orchestrator.dispatch({
+          type: "delegated_task.request",
+          commandId: CommandId.make("delegate"),
+          parentThreadId: asked,
+          parentRunId: busy.id,
+          parentNodeId: busy.rootNodeId!,
+          task: "Help.",
+          modelSelection: { instanceId, model: "gpt-5.1-codex" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          createdBy: "agent",
+          creationSource: "mcp",
+        });
+        const [task] = (yield* projections.getThreadRecords(asked, ["subagents"])).subagents;
+        const helping = yield* lastRun(task!.childThreadId!);
+        yield* begin(helping);
+        yield* steer(helping, "fifth");
+        assert.isUndefined(yield* behind(asked));
+        yield* given(busy, MessageId.make("helped"), {
+          createdBy: "agent",
+          creationSource: "server",
+          delegatedCompletion: { parentRunId: busy.id, generation: 1, taskIds: [task!.id] },
+        });
+        assert.deepStrictEqual(yield* behind(asked), ["fifth"]);
+        yield* given(busy, MessageId.make("both ended"), {
+          createdBy: "agent",
+          creationSource: "server",
+          notification: {
+            source: { kind: "subagent" },
+            outcome: "completed",
+            summary: "2 subagents finished",
+            threads: [{ threadId: made }, { threadId: ThreadId.make("elsewhere") }],
+          },
+        });
+        assert.sameMembers((yield* behind(asked))!, ["fifth", "fourth", "second", "first"]);
+        const queued = yield* run("later");
+        assert.strictEqual(queued.status, "queued");
+        const edit = (by: string) => ({
+          type: "queued-run.edit" as const,
+          commandId: CommandId.make(`edit:${by}`),
+          threadId: asked,
+          runId: queued.id,
+          text: "Something else.",
+        });
+        const editFrom = Effect.fnUntraced(function* (from: ThreadId, askedBy?: RunId) {
+          const command = edit(from);
+          yield* orchestrator
+            .dispatch(command)
+            .pipe(
+              yield* writtenByCaller(command.commandId, { thread: { threadId: from } }, askedBy),
+            );
+          return namesOf(yield* causeOfMessage(sql, queued.userMessageId));
+        });
+        assert.deepStrictEqual(yield* editFrom(ThreadId.make("unused")), ["later"]);
+        assert.deepStrictEqual(yield* editFrom(made), ["later", "fourth", "second", "first"]);
+        yield* ThreadMessageIntake.dispatchCommand(edit("a person"), { managesProviders: true });
+        const goesOn = yield* editFrom(ThreadId.make("answers"), turn.id);
+        assert.deepStrictEqual(goesOn, ["second", "first"]);
+        yield* ThreadMessageIntake.dispatchCommand(edit("them"), { managesProviders: true });
+        yield* end(busy);
+        yield* begin(yield* lastRun(asked));
+        assert.strictEqual((yield* lastRun(asked)).status, "running");
+        assert.isUndefined(yield* behind(asked));
+      }),
+    );
+  }).pipe(Effect.provide(layerIntake)),
+);
+
+it.effect("a turn from before is told to nobody when its record is written again", () =>
+  Effect.gen(function* () {
+    const { thread, send, end, lastRun, events, boot, outcomes } = yield* server;
+    const before = yield* send(yield* thread("before"), "user");
+    yield* end(before);
+    const waiter = workflow("waiter", { version: 1, payload: Schema.Struct({}) }, () =>
+      Effect.asVoid(wait("next", { on: settled, timeout: "10 minutes" })),
+    );
+    yield* boot(
+      [held, waiter],
+      Effect.fnUntraced(function* (workflows) {
+        const { runId } = yield* workflows.start("waiter", {}, { idempotencyKey: "one" });
+        yield* workflows.waitFor(runId, (run) => run.detail === "next");
+        const at = yield* DateTime.now;
+        const { id: turn, threadId } = before;
+        yield* events.write({
+          events: [
+            {
+              id: EventId.make("captured"),
+              type: "run.updated",
+              threadId,
+              runId: turn,
+              occurredAt: at,
+              payload: {
+                ...(yield* lastRun(threadId)),
+                checkpointId: CheckpointId.make("checkpoint:late"),
+              },
+            },
+          ],
+        });
+        yield* workflows.sweep;
+      }),
+    );
+    assert.deepStrictEqual(yield* outcomes, []);
   }).pipe(Effect.provide(layerServer)),
 );
 
@@ -565,8 +900,14 @@ it.effect("an agent starts no workflow that is behind its turn, until a person w
     const next = workflow("next", { version: 1, payload: Schema.Struct({}) }, () =>
       Effect.asVoid(wait("go", { returns: Schema.Null })),
     );
+    const asks = workflow("asks", { version: 1, payload: Schema.Struct({}) }, () =>
+      Effect.andThen(
+        ask("sure", { title: "Sure?", choices: ["Yes"] }),
+        step("fail", { returns: Schema.Undefined }, Effect.fail("No.")),
+      ),
+    );
     yield* boot(
-      [job, next],
+      [job, next, asks],
       Effect.fnUntraced(function* (workflows) {
         const { runId } = yield* workflows.start("job", {}, { idempotencyKey: "first" });
         yield* workflows.waitFor(runId, (now) => now.status !== "running");
@@ -598,12 +939,38 @@ it.effect("an agent starts no workflow that is behind its turn, until a person w
         yield* workflows.waitFor(other.runId, (now) => now.detail === "go");
         const go = { runId: other.runId, wait: "go" };
         yield* workflows.signal(go, null, { id: "go", fromThread: working });
-        const [woken] = yield* sql<{ cause: string }>`
-          SELECT cause_json AS cause FROM workflow_runs WHERE run_id = ${other.runId}
-        `;
-        assert.include(woken?.cause, '"job"');
+        yield* workflows.resume(other.runId);
+        const cancelled = yield* workflows.start("next", {}, { idempotencyKey: "to cancel" });
+        yield* workflows.cancel(cancelled.runId, "Done.", { fromThread: working });
+        const started = yield* startFrom(working, "next");
+        const bystander = yield* thread("bystander");
+        yield* begin(yield* send(bystander, "user"));
+        yield* workflows.cancel(started.runId, "Done.", { fromThread: bystander });
+        for (const { cause } of yield* sql<{ cause: string }>`
+          SELECT cause_json AS cause FROM workflow_runs WHERE workflow = 'next'
+        `) {
+          assert.include(cause, '"job"');
+        }
 
-        yield* startFrom(working, "next");
+        const { runId: asking } = yield* startFrom(working, "asks");
+        const byJob = Effect.map(
+          sql<{ cause: string | null }>`
+            SELECT cause_json AS cause FROM workflow_runs WHERE run_id = ${asking}
+          `,
+          ([run]) => run!.cause?.includes('"job"') ?? false,
+        );
+        const paused = workflows.waitFor(asking, (now) => now.status === "paused");
+        yield* workflows.waitFor(asking, (now) => now.detail === "sure");
+        assert.isTrue(yield* byJob);
+        yield* workflows.answer(asking, "sure", { choice: "Yes" });
+        yield* paused;
+        assert.isFalse(yield* byJob);
+        yield* workflows.resume(asking, { fromThread: working });
+        yield* paused;
+        assert.isTrue(yield* byJob);
+        yield* workflows.resume(asking);
+        assert.isFalse(yield* byJob);
+
         yield* turn(working);
         yield* startFrom(working, "job");
         assert.lengthOf(yield* runsOf(workflows, "job"), 2);

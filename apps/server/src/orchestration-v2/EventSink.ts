@@ -90,6 +90,16 @@ const CurrentProviderBatch = Context.Reference<ProviderBatchPublication | undefi
   "t3/orchestration-v2/EventSink/CurrentProviderBatch",
   { defaultValue: () => undefined },
 );
+/** Written in the transaction that commits command `commandId`, so not at all if that is refused. */
+export const CommitAlongside = Context.Reference<
+  | {
+      readonly commandId: CommandId;
+      readonly write: (
+        events: ReadonlyArray<OrchestrationV2StoredEvent>,
+      ) => Effect.Effect<void, SqlError.SqlError>;
+    }
+  | undefined
+>("t3/orchestration-v2/EventSink/CommitAlongside", { defaultValue: () => undefined });
 // Projecting `provider-thread.updated` also rewrites its app thread's row.
 const projectedThreadIds = (events: ReadonlyArray<OrchestrationV2DomainEvent>) =>
   events.flatMap((event) =>
@@ -1409,6 +1419,8 @@ const layerBase: Layer.Layer<
             );
           }
           const outcomes = yield* applyStoredEvents(storedEvents);
+          const alongside = yield* CommitAlongside;
+          if (alongside?.commandId === input.commandId) yield* alongside.write(storedEvents);
           const cancelledEffectIds = yield* cancelUnsettledEffects(
             input.threadId,
             input.cancelUnsettledEffects,

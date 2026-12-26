@@ -71,9 +71,9 @@ model.
   secret. No answer holds a secret. Narrower callers can still read runs. An agent acting for a
   thread never answers or withdraws a question a run asks a person, ends no wait the server ends
   itself, and starts no workflow that is already behind its turn. The workflow engine refuses these,
-  so every caller that names the thread gets the same rule. The CLI names it from the agent's
-  environment, which that agent can change: this guides an agent in good faith and is not a security
-  boundary.
+  so every caller that names the thread gets the same rule, and may do no more with runs than that
+  thread's own modes allow. The CLI names it from the agent's environment, which that agent can
+  change: this guides an agent in good faith and is not a security boundary.
 - **Local MCP commands belong to one provider session.** Only its current credential can use its
   gateway routes. Worktrees of the same project share discovery replies on disk. Keep credentials,
   command arguments and environment settings out of those files.

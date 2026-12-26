@@ -64,7 +64,7 @@ const WorkflowTool = Tool.make("t3_workflow", {
     threadId: Schema.optional(
       TrimmedNonEmptyString.annotate({
         description:
-          "The T3 thread whose agent asks for this start, signal or withdraw. An agent answers and withdraws no question, and starts no loop of workflows.",
+          "The T3 thread whose agent asks. It is held to its thread's modes, answers and withdraws no question, and starts no loop of workflows.",
       }),
     ),
     reason: Schema.optional(Schema.String),

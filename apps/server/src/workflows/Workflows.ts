@@ -25,6 +25,12 @@ import type { SecretStoreError } from "../auth/ServerSecretStore.ts";
 import type { LookFrom } from "./WorkflowEventLog.ts";
 import type * as WorkflowStore from "./WorkflowStore.ts";
 
+/** Who acts on a run: a person, or else a run, by its `cause`, or the agent of a thread. */
+export interface ActedBy {
+  readonly cause?: WorkflowCause | null | undefined;
+  readonly fromThread?: string | undefined;
+}
+
 /** Hook ids of workflows start with this; a scheduled task's hook id never does. */
 export const HOOK_PREFIX = "wf-";
 
@@ -91,6 +97,8 @@ export class Workflows extends Context.Service<
          * refuse the start, which the workflow's history shows.
          */
         readonly fromThread?: string | undefined;
+        /** The run whose step starts it, in the same way. */
+        readonly fromRun?: string | undefined;
         readonly title?: string;
         readonly from?: LookFrom;
       },
@@ -130,8 +138,12 @@ export class Workflows extends Context.Service<
       answeredBy?: { readonly label: string; readonly sessionId?: string | undefined },
     ) => Effect.Effect<void, WorkflowInputError>;
     /** Run a paused run's failed step again. */
-    readonly resume: (runId: string) => Effect.Effect<void, WorkflowError>;
-    readonly cancel: (runId: string, reason?: string) => Effect.Effect<void, WorkflowError>;
+    readonly resume: (runId: string, by?: ActedBy) => Effect.Effect<void, WorkflowError>;
+    readonly cancel: (
+      runId: string,
+      reason?: string,
+      by?: ActedBy,
+    ) => Effect.Effect<void, WorkflowError>;
     /**
      * End a run's open question unanswered, as its timeout would: its `ask` returns `None` and the
      * run goes on. `not_open` when the question was answered, timed out or never asked. Refused
@@ -140,11 +152,7 @@ export class Workflows extends Context.Service<
     readonly withdraw: (
       runId: string,
       name: string,
-      options: {
-        readonly by: string;
-        readonly reason?: string | undefined;
-        readonly fromThread?: string | undefined;
-      },
+      options: ActedBy & { readonly by: string; readonly reason?: string | undefined },
     ) => Effect.Effect<"withdrawn" | "not_open", WorkflowError>;
     readonly get: (runId: string) => Effect.Effect<
       {

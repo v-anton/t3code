@@ -3,6 +3,7 @@ import * as NodeUtil from "node:util";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  EnvironmentId,
   EventId,
   MessageId,
   ProjectId,
@@ -45,6 +46,7 @@ import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { causeOfMessage } from "../workflows/workflowCause.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
 
 const isScheduledTaskError = Schema.is(ScheduledTaskError);
@@ -1332,9 +1334,18 @@ it.effect("a bound run follows its thread when promotion moves it mid-send", () 
       // A save from a client or tool that predates the mode keeps it.
       const { task } = yield* service.upsert(input);
 
-      const result = yield* service.runNow({ id: task.id });
+      const cause = {
+        root: { environmentId: EnvironmentId.make("local"), runId: "run" },
+        hops: 0,
+        workflows: [{ environmentId: EnvironmentId.make("local"), name: "asks for it" }],
+      };
+      const result = yield* service.runNow({ id: task.id }, cause);
 
       assert.equal(result.threadId, threadId);
+      const [sent] = yield* sql<{ message_id: string }>`
+        SELECT message_id FROM orchestration_v2_projection_messages WHERE thread_id = ${threadId}
+      `;
+      assert.deepEqual(yield* causeOfMessage(sql, sent!.message_id), cause);
       const attempts = yield* Ref.get(sends);
       assert.deepEqual(
         attempts.map((attempt) => attempt.projectId),

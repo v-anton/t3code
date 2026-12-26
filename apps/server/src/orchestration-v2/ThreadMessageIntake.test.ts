@@ -55,6 +55,7 @@ const layerIntakeTest = ServerConfig.layerTest(process.cwd(), {
 }).pipe(
   Layer.provideMerge(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))),
   Layer.provideMerge(ServerSettings.layerTest()),
+  Layer.provideMerge(SqlitePersistence.layerMemory),
 );
 
 function makeIntakeRuntime(captured: Array<OrchestrationV2ServerCommand>) {

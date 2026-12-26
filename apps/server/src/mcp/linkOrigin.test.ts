@@ -16,7 +16,9 @@ import {
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import {
+  type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
+  type OrchestrationV2RuntimeRequest,
   type ThreadGroup,
   withMessageSenderNote,
 } from "@t3tools/contracts/orchestrationV2";
@@ -32,6 +34,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
 
@@ -57,6 +60,7 @@ import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { causeOfMessage } from "../workflows/workflowCause.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as SpawnGroup from "./spawnGroup.ts";
@@ -803,9 +807,11 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
           lastError: null,
         },
       });
-      yield* projections.apply({
+      const asks = (
+        responseCapability: OrchestrationV2RuntimeRequest["responseCapability"],
+      ): OrchestrationV2DomainEvent => ({
         ...event,
-        id: EventId.make("live-question-agent-answer:request"),
+        id: EventId.make(`live-question-agent-answer:request:${responseCapability.type}`),
         type: "runtime-request.updated",
         payload: {
           id: requestId,
@@ -814,11 +820,12 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
           nativeRequestRef: null,
           kind: "user_input",
           status: "pending",
-          responseCapability: { type: "live", providerSessionId: sessionId },
+          responseCapability,
           createdAt: now,
           resolvedAt: null,
         },
       });
+      yield* projections.apply(asks({ type: "message" }));
       yield* projections.apply({
         ...event,
         id: EventId.make("live-question-agent-answer:item"),
@@ -860,13 +867,25 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
         threadId: ThreadId.make("thread:laptop-asker"),
         title: "Laptop asker",
       };
-      const answering = { ...trusted, client: { ...trusted.client!, senderThread: sender } };
-      const answered = yield* call(answering, "t3_pending_request", {
-        action: "respond",
-        threadId,
-        requestId,
-        answers: { colour: "Green" },
-      });
+      const workflowCause = {
+        root: { environmentId: sender.environmentId, runId: "run:laptop" },
+        hops: 1,
+        workflows: [{ environmentId: sender.environmentId, name: "ask-the-box" }],
+      };
+      const answering = {
+        ...trusted,
+        client: { ...trusted.client!, senderThread: sender, workflowCause },
+      };
+      const answer = (scope: typeof answering, answers: Record<string, string>) =>
+        call(scope, "t3_pending_request", { action: "respond", threadId, requestId, answers });
+      const another = {
+        ...workflowCause,
+        workflows: [{ ...workflowCause.workflows[0]!, name: "another" }],
+      };
+      const refused = { ...answering, client: { ...answering.client, workflowCause: another } };
+      assert.equal((yield* answer(refused, {})).isError, true);
+      yield* projections.apply(asks({ type: "live", providerSessionId: sessionId }));
+      const answered = yield* answer(answering, { colour: "Green" });
       assert.equal(answered.isError, false, JSON.stringify(answered.content));
 
       const { messages, turnItems } = yield* projections.getThreadProjection(threadId);
@@ -876,6 +895,35 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
       assert.equal(reply?.text, "Which colour?\nGreen");
       assert.equal(reply?.createdBy, "agent");
       assert.equal(reply?.creationSource, "mcp");
+
+      const send = (id: string, dispatchMode: "start_immediately" | "queue_after_active") =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`send:${id}`),
+          threadId,
+          messageId: MessageId.make(id),
+          text: "Mine.",
+          attachments: [],
+          dispatchMode: { type: dispatchMode },
+          createdBy: "user",
+          creationSource: "web",
+        });
+      yield* send("active", "start_immediately");
+      yield* send("queued", "queue_after_active");
+      const { runs } = yield* projections.getThreadRecords(threadId, ["runs"]);
+      const [active, queued] = runs.slice(-2).map((run) => run.id);
+      const edit = (scope: typeof trusted, queuedRunId = queued) =>
+        call(scope, "t3_queue", { action: "edit", threadId, queuedRunId, text: "Rewritten." });
+      const edited = yield* edit(answering);
+      assert.equal(edited.isError, false, JSON.stringify(edited.content));
+      const sql = yield* SqlClient.SqlClient;
+      for (const written of [`async-answer:${requestId}`, "queued"]) {
+        assert.deepEqual(yield* causeOfMessage(sql, written), workflowCause);
+      }
+      assert.equal((yield* edit(answering, active)).isError, true);
+      assert.isNull(yield* causeOfMessage(sql, "active"));
+      assert.equal((yield* edit(claudeCode)).isError, false);
+      assert.isNull(yield* causeOfMessage(sql, "queued"));
     }),
   );
 });

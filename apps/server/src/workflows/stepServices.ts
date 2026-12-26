@@ -22,7 +22,7 @@ import {
   unavailable as forgeUnavailable,
   WorkflowForge,
 } from "./WorkflowForge.ts";
-import type { WorkflowError, WorkflowInputError } from "./Workflows.ts";
+import type { WorkflowError, WorkflowInputError, Workflows } from "./Workflows.ts";
 import { unavailable as threadsUnavailable, WorkflowThreads } from "./WorkflowThreads.ts";
 import {
   prefixUpperBound,
@@ -117,16 +117,11 @@ export type StartRun = (
     /** The version the caller was written against. Without it, the newest registered. */
     readonly version?: number;
     readonly subject?: ReferenceInput;
-    readonly cause?: WorkflowCause | null;
+    readonly fromRun?: string | undefined;
   },
 ) => Effect.Effect<{ readonly runId: string }, WorkflowError>;
 
 export type CancelRun = (runId: string, reason: string) => Effect.Effect<void, WorkflowError>;
-export type WithdrawQuestion = (
-  runId: string,
-  name: string,
-  options: { readonly by: string; readonly reason?: string | undefined },
-) => Effect.Effect<"withdrawn" | "not_open", WorkflowError>;
 export type ListRuns = (filter: RunFilter) => Effect.Effect<ReadonlyArray<RunSummary>>;
 
 /** Other runs, from the step that is running: starting, finding and cancelling them. */
@@ -188,8 +183,8 @@ export class EngineLink extends Context.Service<
           readonly signal: SendSignal;
           readonly signalAll: SendSignalToAll;
           readonly start: StartRun;
-          readonly cancel: CancelRun;
-          readonly withdraw: WithdrawQuestion;
+          readonly cancel: Workflows["Service"]["cancel"];
+          readonly withdraw: Workflows["Service"]["withdraw"];
           readonly list: ListRuns;
           /** Tell the run that invoked `runId`, if one did, how it ended. */
           readonly ended: (runId: string) => Effect.Effect<void>;
@@ -316,10 +311,7 @@ export const forStep = (
       Runs.of({
         start: Effect.fn("Runs.start")(function* (workflow, input, options) {
           const engine = yield* engineOf(link);
-          return yield* engine.start(workflow, input, {
-            ...options,
-            cause: yield* store.causedBy(runId),
-          });
+          return yield* engine.start(workflow, input, { ...options, fromRun: runId });
         }),
         cancel: Effect.fn("Runs.cancel")(function* (target, reason) {
           // Cancelling interrupts the run, and this step is the run: it would cut itself off
@@ -330,11 +322,15 @@ export const forStep = (
             );
           }
           const engine = yield* engineOf(link);
-          return yield* engine.cancel(target, reason);
+          return yield* engine.cancel(target, reason, { cause: yield* store.causedBy(runId) });
         }),
         withdraw: Effect.fn("Runs.withdraw")(function* (target, wait, reason) {
           const engine = yield* engineOf(link);
-          return yield* engine.withdraw(target, wait, { by: `run ${runId}`, reason });
+          return yield* engine.withdraw(target, wait, {
+            by: `run ${runId}`,
+            reason,
+            cause: yield* store.causedBy(runId),
+          });
         }),
         list: Effect.fn("Runs.list")(function* (filter) {
           const engine = yield* engineOf(link);
