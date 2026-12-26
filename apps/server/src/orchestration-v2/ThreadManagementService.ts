@@ -2088,9 +2088,12 @@ const make = Effect.gen(function* () {
   });
 
   const refusedToCaller = (thread: OrchestrationV2AppThread) =>
-    refusalUnderCapabilityLimit(thread, serverSettings, (threadId) =>
-      Effect.map(orchestrator.getThreadRecords(threadId, []), (records) => records.thread),
-    ).pipe(Effect.map((refusal) => refusal !== undefined));
+    refusalUnderCapabilityLimit(thread, serverSettings, {
+      thread: (threadId) =>
+        Effect.map(orchestrator.getThreadRecords(threadId, []), (records) => records.thread),
+      runs: (threadId) =>
+        Effect.map(orchestrator.getThreadRecords(threadId, ["runs"]), ({ runs }) => runs),
+    }).pipe(Effect.map((refusal) => refusal !== undefined));
 
   const forceStopThread: ThreadManagementServiceShape["forceStopThread"] = Effect.fn(
     "ThreadManagementService.forceStopThread",

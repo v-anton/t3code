@@ -1,6 +1,13 @@
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { expect, it } from "@effect/vitest";
-import { CommandId, EventId, NodeId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  EventId,
+  NodeId,
+  ProjectId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import type { CapabilityProfile } from "@t3tools/contracts/capabilityProfile";
 import type {
   OrchestrationV2AppThread,
@@ -23,6 +30,7 @@ import * as PersistenceFixtures from "../../testkit/PersistenceFixtures.ts";
 import * as ToolServices from "../../testkit/ToolServices.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
@@ -81,6 +89,7 @@ const samplesOf = (schema: JsonSchema, callerThreadId: ThreadId): ReadonlyArray<
 };
 
 const instanceId = ProviderInstanceId.make("codex");
+const SCRATCH_PROJECT_ID = ProjectId.make("project:scratch");
 
 const PROFILES = {
   reviewer: {
@@ -345,10 +354,16 @@ const serveTools = Effect.fnUntraced(function* (
       Layer.provide(Layer.merge(layerThreads, layerEveryProjectOnForge)),
       Layer.provide(
         Layer.succeedContext(
-          Context.add(services, ServerSettings.ServerSettingsService, {
-            ...settings,
-            hidesCapabilityProfile: settingsUnreadable,
-          }),
+          services.pipe(
+            Context.add(ServerSettings.ServerSettingsService, {
+              ...settings,
+              hidesCapabilityProfile: settingsUnreadable,
+            }),
+            Context.add(ManagedProjectFolders.ManagedProjectFolders, {
+              ...Context.get(services, ManagedProjectFolders.ManagedProjectFolders),
+              isScratchProject: (projectId) => Effect.succeed(projectId === SCRATCH_PROJECT_ID),
+            }),
+          ),
         ),
       ),
     ),
@@ -631,6 +646,78 @@ it.live("a dry run sees what a call's arguments would have refused", () =>
     }
     const { runs: working } = yield* threads.getThreadRecords(inWorktreeId, ["runs"]);
     expect(working.map(({ status }) => status)).not.toContain("cancelled");
+
+    yield* limitCodex({});
+    const plansId = ThreadId.make("thread:dry-run-plans");
+    yield* seedThread(plansId, [], { runtimeMode: "auto", interactionMode: "plan" }).pipe(
+      Effect.provide(services),
+    );
+    const linkedId = ThreadId.make("thread:dry-run-linked");
+    yield* seedThread(linkedId, [], {
+      runtimeMode: "auto",
+      linkOrigin: {
+        label: "Origin",
+        sessionId: "session:origin",
+        access: "auto",
+      },
+    }).pipe(Effect.provide(services));
+    for (const id of [plansId, linkedId]) {
+      yield* seedRun(id, {
+        rootNodeId: NodeId.make(`node:${id}`),
+        providerInstanceId: instanceId,
+      }).pipe(Effect.provide(services));
+    }
+    const scratchId = ThreadId.make("thread:dry-run-scratch");
+    yield* seedThread(scratchId, [{ paths: "workspace" }], { projectId: SCRATCH_PROJECT_ID }).pipe(
+      Effect.provide(services),
+    );
+    const box = { environmentId: "environment:box" };
+    const onBox = { target: { ...box, projectId: "project:there", model: "gpt-5" } };
+    for (const [id, tool, args, decidedBy, refusal] of [
+      ...[{ runtimeMode: "full-access" }, { interactionMode: "default" }].flatMap(
+        (modes) =>
+          [
+            // No provider is registered here, so only the forwarded call gets as far as the modes.
+            [plansId, "delegate_task", { task: "Look", ...modes }, "permission_mode", undefined],
+            [plansId, "create_threads", { threads: [modes] }, "permission_mode", undefined],
+            [
+              plansId,
+              "delegate_task",
+              { task: "Look", ...onBox, ...modes },
+              "permission_mode",
+              "_escalation_denied",
+            ],
+          ] as const,
+      ),
+      [linkedId, "t3_environment_links", {}, "access", "capability_denied"],
+      [
+        linkedId,
+        "t3_thread_send",
+        { ...box, threadId, message: "Look" },
+        "access",
+        "capability_denied",
+      ],
+      [linkedId, "delegate_task", { task: "Look", ...onBox }, "access", "capability_denied"],
+      [
+        scratchId,
+        "t3_thread_launch",
+        { ...launch, workspaceStrategy, message: "Look" },
+        "workspace_paths",
+        undefined,
+      ],
+    ] as const) {
+      const session = yield* openSession(services, id);
+      const foretold = yield* session.call("t3_tool_check", { tool, arguments: args });
+      expect(foretold.result?.structuredContent, encodeJson([tool, args])).toMatchObject({
+        verdict: "denied",
+        decidedBy,
+      });
+      if (refusal !== undefined) {
+        expect(textOf(yield* session.call(tool, args)), encodeJson([tool, args])).toContain(
+          refusal,
+        );
+      }
+    }
 
     yield* limitCodex({ preset: "reviewer" });
     const itsOwnIdThere = { environmentId: "environment:box", threadId, message: "Look" };

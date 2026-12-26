@@ -7428,7 +7428,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const refuseOutsideCapabilityLimit = Effect.fn(
     "orchestrationV2.dispatch.refuseOutsideCapabilityLimit",
   )(function* (command: OrchestrationV2ServerCommand, thread: OrchestrationV2AppThread) {
-    const reason = yield* refusalUnderCapabilityLimit(thread, serverSettings, findThread);
+    const reason = yield* refusalUnderCapabilityLimit(thread, serverSettings, {
+      thread: findThread,
+      runs: (threadId) =>
+        projectionStore.getThreadRecords(threadId, ["runs"]).pipe(
+          Effect.map(({ runs }) => runs),
+          Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
+        ),
+    });
     if (reason !== undefined) {
       return yield* new OrchestratorCapabilityRefusedError({
         commandId: command.commandId,

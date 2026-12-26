@@ -1,4 +1,7 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import {
+  type OrchestratorMcpDelegateTaskInput,
+  OrchestratorMcpFailure,
+} from "@t3tools/contracts/orchestratorMcp";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
 
@@ -7,6 +10,7 @@ import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../../../peer/PeerLinks.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
+import { resolveInteractionMode, resolveRuntimeMode } from "../../delegatedTaskModes.ts";
 import { readCaller, requestedProfiles } from "../../threadAccess.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -22,6 +26,19 @@ const UNMATCHED_WAIT_CODES = {
   never_listed: "task_not_found_never_listed",
   foreground_subagent: "task_owned_by_foreground_subagent",
 } as const;
+
+/** What `delegate_task` and `create_threads` refuse before they start anything, for the dry run. */
+const requestedLimits = Effect.fnUntraced(function* (
+  input: Pick<
+    OrchestratorMcpDelegateTaskInput,
+    "capabilityProfile" | "runtimeMode" | "interactionMode"
+  >,
+) {
+  const { limits } = yield* readCaller();
+  yield* requestedProfiles(input.capabilityProfile);
+  yield* resolveRuntimeMode(limits.runtimeMode, input.runtimeMode);
+  yield* resolveInteractionMode(limits.interactionMode, input.interactionMode);
+});
 
 const handlers = {
   orchestrator_capabilities: McpToolAccess.reads((input) =>
@@ -42,10 +59,11 @@ const handlers = {
     (input) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
-        yield* requestedProfiles(input.capabilityProfile);
+        yield* requestedLimits(input);
         if (PeerForwarding.remoteTarget(scope, input.target?.environmentId) === undefined)
           return {};
         if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
+        yield* PeerForwarding.linkingCaller;
         return { elsewhere: true as const };
       }),
   ),
@@ -205,9 +223,7 @@ const handlers = {
       }),
     ),
     ({ threads }) =>
-      Effect.forEach(threads, (thread) => requestedProfiles(thread.capabilityProfile), {
-        discard: true,
-      }).pipe(Effect.as({})),
+      Effect.forEach(threads, requestedLimits, { discard: true }).pipe(Effect.as({})),
   ),
   t3_thread_list: McpToolAccess.afterForwarding(
     McpToolAccess.readsHistory((input) =>
@@ -311,12 +327,21 @@ const handlers = {
         };
       }),
   ),
-  t3_environment_links: McpToolAccess.reads(() =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const forwarding = yield* PeerForwarding.PeerForwarding;
-      return yield* forwarding.links(scope);
-    }),
+  t3_environment_links: McpToolAccess.withFacts(
+    McpToolAccess.reads(() =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const forwarding = yield* PeerForwarding.PeerForwarding;
+        return yield* forwarding.links(scope);
+      }),
+    ),
+    () =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        yield* PeerForwarding.linkingCaller;
+        if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
+        return {};
+      }),
   ),
   // A link lets every agent here reach the other environment, so it is an
   // environment setting: full access, and never for linked work.
