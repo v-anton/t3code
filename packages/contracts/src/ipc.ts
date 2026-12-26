@@ -1149,6 +1149,13 @@ export const DesktopAppleSpeechTranscribeInputSchema = Schema.Struct({
 export const SystemSettingsPaneSchema = Schema.Literals(["full-disk-access"]);
 export type SystemSettingsPane = typeof SystemSettingsPaneSchema.Type;
 
+export const DesktopUserPresenceSchema = Schema.Struct({
+  /** True for the main window, a thread pop-out, or a page in the built-in browser. */
+  anyWindowFocused: Schema.Boolean,
+  lockedOrSuspended: Schema.Boolean,
+});
+export type DesktopUserPresence = typeof DesktopUserPresenceSchema.Type;
+
 export interface DesktopBridge {
   isCustomFrontend?: () => boolean;
   restoreBundledFrontend?: () => Promise<void>;
@@ -1168,6 +1175,10 @@ export interface DesktopBridge {
   setNotificationBadge: (badge: { count: number; image: string | null }) => Promise<void>;
   onNotificationBadgeClear: (listener: () => void) => () => void;
   onSystemResume: (listener: () => void) => () => void;
+  /** Calls the listener with the current state at once, then on every change. */
+  onUserPresence?: (listener: (presence: DesktopUserPresence) => void) => () => void;
+  /** Input the page cannot hear: in a thread pop-out or the built-in browser, never an agent's. */
+  onUserInput?: (listener: () => void) => () => void;
   onTrackpadScrollBegin: (listener: () => void) => () => void;
   onTrackpadScrollEnd: (listener: () => void) => () => void;
   /** Chromium can hold a `localStorage` write in memory for up to a minute; this commits it to disk. */
