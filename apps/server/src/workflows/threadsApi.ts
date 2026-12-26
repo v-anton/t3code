@@ -1,17 +1,11 @@
 // Threads as a workflow file sees them, all for inside `step` or `onEnd`.
 import * as Effect from "effect/Effect";
 
-import { checkOptions } from "./options.ts";
+import { checkOptions, checkText } from "./options.ts";
 import { noteReference, threadReference } from "./runReferences.ts";
 import { StepCalls } from "./stepServices.ts";
 import { type StepCall, WorkflowThreads } from "./WorkflowThreads.ts";
 
-// Files are not type-checked, and a run's data can hold nothing where an id was expected.
-const checkText = (what: string, value: unknown) => {
-  if (typeof value !== "string" || value.trim() === "") {
-    throw new Error(`${what} is a text that is not empty, not ${String(value)}.`);
-  }
-};
 const touched = (threadId: string) => noteReference(threadReference({ threadId }));
 
 /** Makes one call that changes `threadId`, numbered so that the step run again repeats it. */

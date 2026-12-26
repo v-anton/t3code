@@ -12,6 +12,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { checkOptions } from "./options.ts";
+import { unavailable as previewUnavailable, WorkflowPreview } from "./previewApi.ts";
 import { type StepReferences, stepReferences } from "./runReferences.ts";
 import type { WorkflowDefinition } from "./workflow.ts";
 import {
@@ -156,10 +157,11 @@ export class StepCalls extends Context.Service<
 >()("t3/workflows/stepServices/StepCalls") {}
 
 /** What steps reach outside the engine, which an engine without it says when it is called. */
-export type Outside = WorkflowForge | WorkflowThreads;
+export type Outside = WorkflowForge | WorkflowThreads | WorkflowPreview;
 export const outside = Effect.gen(function* () {
   const forge = yield* Effect.serviceOption(WorkflowForge);
   const threads = yield* Effect.serviceOption(WorkflowThreads);
+  const preview = yield* Effect.serviceOption(WorkflowPreview);
   return Context.make(
     WorkflowForge,
     // The engine and the bodies call it too, from fibers that read BigInts.
@@ -168,6 +170,10 @@ export const outside = Effect.gen(function* () {
     Context.add(
       WorkflowThreads,
       Option.getOrElse(threads, () => threadsUnavailable),
+    ),
+    Context.add(
+      WorkflowPreview,
+      Option.getOrElse(preview, () => previewUnavailable),
     ),
   );
 });

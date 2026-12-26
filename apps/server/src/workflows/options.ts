@@ -29,3 +29,10 @@ export const checkOptions = (
   const listed = (keys: ReadonlyArray<string>) => keys.map((key) => `\`${key}\``).join(", ");
   throw new Error(`${what} does not take ${listed(unknown)}. It takes ${listed(allowed)}.`);
 };
+
+/** Refuses an id or a text that is not there: a run's data can hold nothing where one was meant. */
+export const checkText = (what: string, value: unknown) => {
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new Error(`${what} is a text that is not empty, not ${String(value)}.`);
+  }
+};

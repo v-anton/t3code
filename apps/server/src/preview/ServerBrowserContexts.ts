@@ -397,9 +397,9 @@ export class ServerBrowserContexts {
     );
   }
 
-  async scratchPage() {
+  async scratchPage(options?: Parameters<Browser["newContext"]>[0]) {
     if (this.closing) throw new Error("The preview browser is closed.");
-    const context = await this.sharedContext();
+    const context = await this.sharedContext(options);
     try {
       const page = await context.newPage();
       page.once("close", () => void context.close().catch(Function.constVoid));

@@ -34,6 +34,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { watchDirectoryPath } from "../watchDirectoryReplacements.ts";
+import { WorkflowPreview } from "./previewApi.ts";
 import { engineTag, text, type WorkflowDefinition } from "./workflow.ts";
 import type * as WorkflowEngine from "./WorkflowEngine.ts";
 import * as WorkflowAgentThreads from "./WorkflowAgentThreads.ts";
@@ -1068,7 +1069,10 @@ export const layer = Layer.effectContext(
   Effect.gen(function* () {
     const override = yield* definitionsOverride;
     const config = yield* ServerConfig.ServerConfig;
-    const forge = Layer.succeed(WorkflowForge.WorkflowForge, yield* WorkflowForge.WorkflowForge);
+    const outside = Layer.merge(
+      Layer.succeed(WorkflowForge.WorkflowForge, yield* WorkflowForge.WorkflowForge),
+      Layer.succeed(WorkflowPreview, yield* WorkflowPreview),
+    );
     const sql = yield* SqlClient.SqlClient;
     const settings = yield* ServerSettings.ServerSettingsService;
     const where = Option.getOrElse(override, () => config.workflowsDir);
@@ -1082,7 +1086,7 @@ export const layer = Layer.effectContext(
               .layer(definitions)
               .pipe(
                 Layer.provide(Layer.merge(WorkflowAgentThreads.layer, WorkflowThreads.layer)),
-                Layer.provide(forge),
+                Layer.provide(outside),
               ),
         ),
         where,
