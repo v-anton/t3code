@@ -3,6 +3,7 @@ import * as DateTime from "effect/DateTime";
 import {
   DEFAULT_SNOOZE_PRESETS,
   INDEFINITE_SNOOZE_UNTIL,
+  MAX_SNOOZE_PRESET_MINUTES,
   type SnoozePresetSetting,
 } from "@t3tools/contracts/settings";
 
@@ -77,6 +78,7 @@ export interface ThreadSnoozeShell extends QueuedThreadShell {
   readonly source?: Pick<EnvironmentThreadShell["source"], "pendingRuntimeRequest">;
   readonly snoozedUntil?: string | null;
   readonly snoozedAt?: string | null;
+  readonly snoozedUntilPullRequest?: true | undefined;
   readonly hasPendingApprovals: boolean;
   readonly hasPendingUserInput: boolean;
   readonly pendingUserInputAt?: string | null;
@@ -222,12 +224,16 @@ export interface SnoozePreset {
   readonly label: string;
   readonly whenLabel: string;
   readonly snoozedUntil: string;
+  /** Goes into the snooze command with `snoozedUntil`, which is then only the time limit. */
+  readonly untilPullRequestChanges?: true;
 }
 
 export interface SnoozePresetOptions {
   readonly presets?: ReadonlyArray<SnoozePresetSetting>;
   readonly formatTime?: (date: Date) => string;
   readonly locale?: string | undefined;
+  /** Whether the thread's environment can wait for a pull request and the thread has an open one. */
+  readonly pullRequest?: boolean;
 }
 
 // toLocaleTimeString builds a new ICU formatter per call, which is slow on Hermes.
@@ -412,6 +418,19 @@ export function resolveSnoozePresets(
         seen.add(wakeMinute(preset));
         return true;
       })
+      .concat(
+        options.pullRequest === true
+          ? {
+              id: "pull-request",
+              label: resolve(msg("Until pull request changes")),
+              whenLabel: "",
+              snoozedUntil: DateTime.formatIso(
+                DateTime.makeUnsafe(now.getTime() + MAX_SNOOZE_PRESET_MINUTES * 60_000),
+              ),
+              untilPullRequestChanges: true as const,
+            }
+          : [],
+      )
       .concat({
         id: "indefinite",
         label: resolve(msg({ context: "snooze until woken by hand" })`Indefinitely`),
@@ -449,9 +468,18 @@ export function pickSnoozePreset(input: {
 
 export function snoozeWakeLabel(
   snoozedUntil: string,
-  options: { readonly now: string },
+  options: {
+    readonly now: string;
+    /** The thread's `snoozedUntilPullRequest`: its time is then a limit, not when it wakes. */
+    readonly untilPullRequest?: boolean | undefined;
+  },
   resolve: M = mSource,
 ): string {
+  if (options.untilPullRequest) {
+    return resolve(
+      msg({ context: "short: a snoozed thread wakes when its pull request changes" })`PR`,
+    );
+  }
   if (isIndefiniteSnooze(snoozedUntil)) return "∞";
   const wakeMs = Date.parse(snoozedUntil);
   const nowMs = Date.parse(options.now);

@@ -143,6 +143,32 @@ export const ThreadPullRequestWatch = Schema.Struct({
 });
 export type ThreadPullRequestWatch = typeof ThreadPullRequestWatch.Type;
 
+export const ThreadSnoozePullRequest = Schema.Struct({
+  ...ThreadPullRequestKey.fields,
+  /** The snooze's own record of what is old news. It is no watch: no agent waits on it. */
+  baseline: ThreadPullRequestWatch,
+  /** CI registers check by check after a push, so a pass counts once a later read repeats it. */
+  unconfirmedPass: Schema.optional(
+    Schema.Struct({
+      headSha: Schema.NullOr(TrimmedNonEmptyString),
+      checks: Schema.Array(TrimmedNonEmptyString),
+      at: IsoDateTime,
+    }),
+  ),
+});
+export type ThreadSnoozePullRequest = typeof ThreadSnoozePullRequest.Type;
+
+/**
+ * What ends a snooze before its time. It belongs to the snooze whose `snoozedAt` is `startedAt`, so
+ * anything that ends or replaces that snooze ends it too.
+ */
+export const ThreadSnoozeCondition = Schema.Struct({
+  kind: Schema.Literal("pull-request"),
+  startedAt: IsoDateTime,
+  pullRequests: Schema.Array(ThreadSnoozePullRequest),
+});
+export type ThreadSnoozeCondition = typeof ThreadSnoozeCondition.Type;
+
 /** `merged` also ends when the PR closes or the agent unwatches it. */
 export const PullRequestWatchUntil = Schema.Literals(["checks", "merged"]);
 export type PullRequestWatchUntil = typeof PullRequestWatchUntil.Type;

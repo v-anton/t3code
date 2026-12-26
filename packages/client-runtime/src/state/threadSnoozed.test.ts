@@ -260,6 +260,16 @@ describe("resolveSnoozePresets", () => {
     ).toEqual(["In 3 hours 23:00", "In 6 hours Thu 2:00", "Tomorrow 21:00", "Next week Mon 18:00"]);
   });
 
+  it("offers a pull request wait only when asked, limited to 30 days", () => {
+    const now = new Date(NOW);
+    const offered = (pullRequest: boolean) =>
+      resolveSnoozePresets(now, { pullRequest }).filter((preset) => preset.untilPullRequestChanges);
+    expect(offered(false)).toEqual([]);
+    expect(offered(true).map((preset) => Date.parse(preset.snoozedUntil) - now.getTime())).toEqual([
+      30 * 24 * 60 * 60_000,
+    ]);
+  });
+
   it("drops a today preset once its time passes and moves a weekday on that day to next week", () => {
     // Monday 18:30.
     const now = localDate(2026, 4, 13, 18, 30);
@@ -342,6 +352,14 @@ describe("planThreadUndo snooze restoration", () => {
     });
     expect(planThreadUndo("snooze", snoozedExistingQuestion, { now: NOW })).toEqual([
       { action: "snooze", snoozedUntil: FUTURE_WAKE },
+    ]);
+
+    const waitsForPullRequest = {
+      ...makeShell({ snoozedUntil: FUTURE_WAKE, snoozedAt: SNOOZED_AT }),
+      snoozedUntilPullRequest: true as const,
+    };
+    expect(planThreadUndo("snooze", waitsForPullRequest, { now: NOW })).toEqual([
+      { action: "snooze", snoozedUntil: FUTURE_WAKE, untilPullRequestChanges: true },
     ]);
 
     const expired = makeShell({ snoozedUntil: PAST_WAKE, snoozedAt: SNOOZED_AT });

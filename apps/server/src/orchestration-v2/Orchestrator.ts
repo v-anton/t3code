@@ -126,6 +126,13 @@ import {
 } from "./contextBoundary.ts";
 import { isPlaceholderThreadTitle } from "./placeholderThreadTitle.ts";
 import {
+  type PullRequestSnoozeWake,
+  pullRequestSnoozeEnd,
+  pullRequestSnoozeOf,
+  reconcilePullRequestSnooze,
+  startPullRequestSnooze,
+} from "./pullRequestSnooze.ts";
+import {
   combinePullRequestWatchWakes,
   pullRequestWatchChecksRunning,
   extendQueuedApproval,
@@ -858,6 +865,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.pull-request.watch":
     case "thread.pull-request-watch.sync":
     case "thread.pull-request-watch.checks-reopen":
+    case "thread.pull-request-snooze.sync":
     case "thread.pull-request.sync":
     case "thread.title.regeneration.complete":
     case "thread.workspace.move":
@@ -5230,6 +5238,107 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
   });
 
+  /** Ends the snooze and leaves its note in one commit. There is no message, so nothing runs. */
+  const wakePullRequestSnooze = Effect.fn("orchestrationV2.wakePullRequestSnooze")(function* (
+    command: OrchestrationV2ServerCommand,
+    thread: OrchestrationV2AppThread,
+    wake: PullRequestSnoozeWake,
+    now: DateTime.Utc,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    // Clients show a thread as woken from the time its snooze ended, so that time stays set.
+    const wokeAt = DateTime.min(thread.snoozedUntil ?? now, now);
+    yield* emit(
+      events,
+      command,
+    )({
+      type: "turn-item.updated",
+      threadId: thread.id,
+      occurredAt: now,
+      payload: {
+        id: TurnItemId.make(
+          `turn-item:pr-snooze:${thread.id}:${DateTime.formatIso(thread.snoozedAt ?? now)}`,
+        ),
+        threadId: thread.id,
+        runId: null,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: yield* nextTurnItemOrdinal({ thread }),
+        status: "completed",
+        title: null,
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+        type: "notification",
+        source: { kind: "monitor" },
+        ...wake,
+      },
+    });
+    yield* emit(
+      events,
+      command,
+    )({
+      type: "thread.unsnoozed",
+      threadId: thread.id,
+      providerInstanceId: thread.providerInstanceId,
+      occurredAt: now,
+      payload: {
+        ...thread,
+        snoozedUntil: wokeAt,
+        lastSnoozeWakeAt: wokeAt,
+        snoozeCondition: null,
+        updatedAt: now,
+      },
+    });
+  });
+
+  const dispatchPullRequestSnoozeSync = Effect.fn("orchestrationV2.dispatch.pullRequestSnoozeSync")(
+    function* (
+      command: Extract<
+        OrchestrationV2ServerCommand,
+        { readonly type: "thread.pull-request-snooze.sync" }
+      >,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    ) {
+      const thread = yield* projectionStore
+        .getThread(command.threadId)
+        .pipe(
+          Effect.mapError(
+            (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+          ),
+        );
+      const condition = pullRequestSnoozeOf(thread);
+      // The user or an earlier wake ended this snooze while the host was read.
+      if (condition === null || condition.startedAt !== command.startedAt) return;
+      const now = yield* DateTime.now;
+      const { update } = command;
+      if ("wake" in update) {
+        return yield* wakePullRequestSnooze(command, thread, update.wake, now, events);
+      }
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "thread.pull-request-synced",
+        threadId: command.threadId,
+        providerInstanceId: thread.providerInstanceId,
+        occurredAt: now,
+        payload: {
+          ...thread,
+          snoozeCondition: {
+            ...condition,
+            pullRequests: condition.pullRequests.map((entry) =>
+              threadPullRequestKeysEqual(entry, update.pullRequest) ? update.pullRequest : entry,
+            ),
+          },
+        },
+      });
+    },
+  );
+
   // Recheck under the lock after reading the host. Record the watch first so wake events carry it.
   const dispatchPullRequestWatchSync = Effect.fn("orchestrationV2.dispatch.pullRequestWatchSync")(
     function* (
@@ -6145,6 +6254,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       restoredUnsettledAt = parsed.value;
     }
     let snoozedUntil: DateTime.Utc | null = null;
+    let pullRequestSnooze: ReturnType<typeof startPullRequestSnooze> = null;
     if (command.type === "thread.snooze") {
       const projection = yield* loadSnoozeRecords(command);
       const parsedSnoozedUntil = DateTime.make(command.snoozedUntil);
@@ -6167,6 +6277,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
       snoozedUntil = parsedSnoozedUntil.value;
+      if (command.untilPullRequestChanges) {
+        pullRequestSnooze = startPullRequestSnooze(thread, snoozedUntil, now);
+        if (pullRequestSnooze === null) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: `Thread ${command.threadId} has no open pull request to wait for.`,
+          });
+        }
+      }
     }
     let groupSnoozedUntil: DateTime.Utc | null = null;
     if (
@@ -6197,7 +6317,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               task.needsUserActionAt === undefined ||
               DateTime.toEpochMillis(member.snoozedAt) < Date.parse(task.needsUserActionAt)),
         );
-      if (members.length > 0 && members.every(asleep)) {
+      // A wait for a pull request holds only its own thread; its time limit is no wake time to share.
+      const timed = members.filter((member) => member.snoozedUntilPullRequest === undefined);
+      if (timed.length > 0 && members.every(asleep)) {
         const projection = yield* loadSnoozeRecords(command);
         const shell = yield* projectionStore
           .getThreadShell(command.threadId)
@@ -6210,9 +6332,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           backgroundWorkNeedsUserAction(shell.pendingBackgroundTasks ?? []) ||
           shell.status === "failed";
         if (!needsUser && (yield* snoozeBlocker(command, projection)) === null) {
-          groupSnoozedUntil = members.reduce(
+          groupSnoozedUntil = timed.reduce(
             (latest, member) => DateTime.max(latest, member.snoozedUntil!),
-            members[0]!.snoozedUntil!,
+            timed[0]!.snoozedUntil!,
           );
         }
       }
@@ -6236,7 +6358,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       markUnreadVisitedAt = DateTime.subtract(latestRunCompletedAt, { milliseconds: 1 });
     }
-    const updatedThread: OrchestrationV2AppThread = (() => {
+    const mutatedThread: OrchestrationV2AppThread = (() => {
       switch (command.type) {
         case "thread.archive":
           return {
@@ -6298,6 +6420,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             snoozedUntil,
             limitRecovery: thread.limitRecovery ? { ...thread.limitRecovery, snooze: false } : null,
             snoozedAt: now,
+            snoozeCondition: null,
+            ...pullRequestSnooze,
             updatedAt: now,
           };
         }
@@ -6841,6 +6965,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           };
       }
     })();
+    const updatedThread =
+      mutatedThread === thread ? thread : reconcilePullRequestSnooze(mutatedThread, now);
     if (command.type === "thread.pull-request-watch.checks-reopen") {
       if (updatedThread === thread) return;
       yield* emit(
@@ -6878,6 +7004,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         occurredAt: now,
         payload: link,
       });
+      // Settling on merge would end the snooze without a note, so it wakes in the same commit.
+      const ended =
+        command.type === "thread.pull-request-link.sync"
+          ? pullRequestSnoozeEnd(updatedThread, link)
+          : null;
+      if (ended !== null) {
+        yield* wakePullRequestSnooze(command, updatedThread, ended, now, events);
+      }
       return;
     }
     if (command.type === "thread.pull-request.watch" && updatedThread === thread) return;
@@ -19500,6 +19634,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.pull-request-watch.sync":
         yield* dispatchPullRequestWatchSync(command, events, effects);
         break;
+      case "thread.pull-request-snooze.sync":
+        yield* dispatchPullRequestSnoozeSync(command, events);
+        break;
       case "thread.guest-share.open":
       case "thread.guest-share.redeem":
       case "thread.guest-share.close":
@@ -20000,6 +20137,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "thread.visit" ||
           // A read can answer a watch again before a push's reopen lands; nothing is left to clear.
           command.type === "thread.pull-request-watch.checks-reopen" ||
+          // The snooze ended while its pull request was read.
+          command.type === "thread.pull-request-snooze.sync" ||
           // Stopping an unlinked or already-stopped watch, or repeating an active watch, changes nothing.
           command.type === "thread.pull-request.watch" ||
           command.type === "thread.interrupt.unresponsive" ||

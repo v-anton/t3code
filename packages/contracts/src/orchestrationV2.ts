@@ -76,6 +76,8 @@ import {
   ThreadPullRequestSnapshot,
   ThreadPullRequestStack,
   ThreadPullRequestWatch,
+  ThreadSnoozeCondition,
+  ThreadSnoozePullRequest,
   PullRequestWatchUntil,
 } from "./threadPullRequest.ts";
 import {
@@ -661,6 +663,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   snoozedUntil: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   lastSnoozeWakeAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
+  /** Stays on the server. Clients read the shell's `snoozedUntilPullRequest`. */
+  snoozeCondition: Schema.optional(Schema.NullOr(ThreadSnoozeCondition)),
   limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecovery)),
   guestShare: Schema.optional(Schema.NullOr(ThreadGuestShare)),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -2883,6 +2887,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   unsettledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   snoozedUntil: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
+  /** The snooze waits for a pull request to change; `snoozedUntil` is only its time limit. */
+  snoozedUntilPullRequest: Schema.optional(Schema.Literal(true)),
   limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecovery)),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -2975,6 +2981,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   unsettledAt: OrchestrationV2ThreadShell.fields.unsettledAt,
   snoozedUntil: OrchestrationV2ThreadShell.fields.snoozedUntil,
   snoozedAt: OrchestrationV2ThreadShell.fields.snoozedAt,
+  snoozedUntilPullRequest: OrchestrationV2ThreadShell.fields.snoozedUntilPullRequest,
   limitRecovery: OrchestrationV2ThreadShell.fields.limitRecovery,
   pinnedAt: OrchestrationV2ThreadShell.fields.pinnedAt,
   autoSettleDisabledAt: OrchestrationV2ThreadShell.fields.autoSettleDisabledAt,
@@ -3768,6 +3775,8 @@ export const OrchestrationV2Command = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     snoozedUntil: IsoDateTime,
+    /** Also wakes when a pull request of the thread changes. `snoozedUntil` is then the time limit. */
+    untilPullRequestChanges: Schema.optional(Schema.Literal(true)),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.unsnooze"),
@@ -4281,6 +4290,23 @@ const OrchestrationV2InternalCommand = Schema.Union([
     threadId: ThreadId,
     /** A push may change the head. A CI rerun keeps it. */
     afterPush: Schema.optional(Schema.Literal(true)),
+  }),
+  /** What a read of the host means for the snooze that started at `startedAt`. */
+  Schema.Struct({
+    type: Schema.Literal("thread.pull-request-snooze.sync"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    startedAt: IsoDateTime,
+    update: Schema.Union([
+      Schema.Struct({ pullRequest: ThreadSnoozePullRequest }),
+      Schema.Struct({
+        wake: Schema.Struct({
+          outcome: OrchestrationV2Notification.fields.outcome,
+          summary: TrimmedNonEmptyString,
+          detail: Schema.String,
+        }),
+      }),
+    ]),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.pull-request-watch.sync"),

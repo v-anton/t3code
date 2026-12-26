@@ -1,5 +1,6 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
+import { awaitablePullRequests } from "../threadPullRequests.ts";
 import { threadRuntimeCanArchive } from "./models.ts";
 import type { EnvironmentThreadShell } from "./shell.ts";
 import { canSnooze, effectiveSnoozed } from "./threadSettled.ts";
@@ -114,6 +115,8 @@ export interface BulkThreadActionsPlan {
   readonly settle: ReadonlyArray<EnvironmentThreadShell>;
   readonly unsettle: ReadonlyArray<EnvironmentThreadShell>;
   readonly snooze: ReadonlyArray<EnvironmentThreadShell>;
+  /** Every thread in `snooze` can wait for a pull request, so the menu can offer it for all. */
+  readonly snoozeUntilPullRequest: boolean;
   readonly unsnooze: ReadonlyArray<EnvironmentThreadShell>;
   readonly pin: ReadonlyArray<EnvironmentThreadShell>;
   readonly unpin: ReadonlyArray<EnvironmentThreadShell>;
@@ -148,6 +151,7 @@ export function resolveBulkThreadActions(input: {
   readonly now: string;
   readonly settlementEnvironmentIds: ReadonlySet<EnvironmentId>;
   readonly snoozeEnvironmentIds: ReadonlySet<EnvironmentId>;
+  readonly pullRequestSnoozeEnvironmentIds?: ReadonlySet<EnvironmentId>;
   readonly pinningEnvironmentIds: ReadonlySet<EnvironmentId>;
   readonly titleRegenerationEnvironmentIds: ReadonlySet<EnvironmentId>;
   readonly canOperateEnvironment: (environmentId: EnvironmentId) => boolean;
@@ -225,6 +229,13 @@ export function resolveBulkThreadActions(input: {
     settle,
     unsettle,
     snooze,
+    snoozeUntilPullRequest:
+      snooze.length > 0 &&
+      snooze.every(
+        (thread) =>
+          input.pullRequestSnoozeEnvironmentIds?.has(thread.environmentId) === true &&
+          awaitablePullRequests(thread).length > 0,
+      ),
     unsnooze,
     pin,
     unpin,

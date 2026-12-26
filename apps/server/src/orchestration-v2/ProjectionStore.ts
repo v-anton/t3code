@@ -139,6 +139,7 @@ import {
   JAVASCRIPT_TRIM_WHITESPACE,
 } from "./deferredCommandMessage.ts";
 import { cjkSearchPairs, readableSearchText } from "./messageSearchIndex.ts";
+import { pullRequestSnoozeOf } from "./pullRequestSnooze.ts";
 import { PULL_REQUEST_WATCH_CANDIDATE_CONDITION } from "./pullRequestWatch.ts";
 import {
   OPEN_REMOTE_DELEGATED_TASK,
@@ -274,7 +275,16 @@ type LimitRecoveryRow = ProjectionLimitRecoveryCandidate & { readonly latestRunM
 
 export type ProjectionThreadPullRequests = Pick<
   OrchestrationV2AppThread,
-  "id" | "projectId" | "lineage" | "settledOverride" | "settledAt" | "pullRequests" | "handoff"
+  | "id"
+  | "projectId"
+  | "lineage"
+  | "settledOverride"
+  | "settledAt"
+  | "pullRequests"
+  | "handoff"
+  | "snoozedUntil"
+  | "snoozedAt"
+  | "snoozeCondition"
 >;
 
 export type ProjectionSettlementCandidate = Pick<
@@ -2101,6 +2111,7 @@ const SweepThread = OrchestrationV2AppThreadJsonSchema.mapFields((fields) => ({
   snoozedUntil: fields.snoozedUntil,
   snoozedAt: fields.snoozedAt,
   lastSnoozeWakeAt: fields.lastSnoozeWakeAt,
+  snoozeCondition: fields.snoozeCondition,
 }));
 const decodeSweepThread = Schema.decodeUnknownEffect(Schema.fromJsonString(SweepThread));
 
@@ -2767,6 +2778,9 @@ export function threadShellFromProjection(
     unsettledAt: projection.thread.unsettledAt ?? null,
     snoozedUntil: projection.thread.snoozedUntil ?? null,
     snoozedAt: projection.thread.snoozedAt ?? null,
+    ...(pullRequestSnoozeOf(projection.thread) === null
+      ? {}
+      : { snoozedUntilPullRequest: true as const }),
     pinnedAt: projection.thread.pinnedAt ?? null,
 
     autoSettleDisabledAt: projection.thread.autoSettleDisabledAt ?? null,
@@ -3050,6 +3064,9 @@ function shellFromState(input: {
     unsettledAt: input.state.thread.unsettledAt ?? null,
     snoozedUntil: input.state.thread.snoozedUntil ?? null,
     snoozedAt: input.state.thread.snoozedAt ?? null,
+    ...(pullRequestSnoozeOf(input.state.thread) === null
+      ? {}
+      : { snoozedUntilPullRequest: true as const }),
     pinnedAt: input.state.thread.pinnedAt ?? null,
 
     autoSettleDisabledAt: input.state.thread.autoSettleDisabledAt ?? null,
@@ -14003,6 +14020,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   settledAt: thread.settledAt,
                   ...(thread.handoff === undefined ? {} : { handoff: thread.handoff }),
                   pullRequests: thread.pullRequests ?? [],
+                  ...(thread.snoozeCondition == null
+                    ? {}
+                    : {
+                        snoozedUntil: thread.snoozedUntil,
+                        snoozedAt: thread.snoozedAt,
+                        snoozeCondition: thread.snoozeCondition,
+                      }),
                 })),
                 Effect.tap((thread) =>
                   Effect.sync(() =>

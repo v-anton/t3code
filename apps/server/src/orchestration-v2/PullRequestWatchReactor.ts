@@ -2,6 +2,7 @@ import { CommandId, MessageId, type ThreadId } from "@t3tools/contracts/baseSche
 import {
   isOrchestrationV2WorkActive,
   type OrchestrationV2Notification,
+  type OrchestrationV2ServerCommand,
 } from "@t3tools/contracts/orchestrationV2";
 import type {
   PullRequestComment,
@@ -12,6 +13,8 @@ import type {
 import type {
   ThreadPullRequestLink,
   ThreadPullRequestWatch,
+  ThreadSnoozeCondition,
+  ThreadSnoozePullRequest,
 } from "@t3tools/contracts/threadPullRequest";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import { commandIndicatesFailure, compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
@@ -22,12 +25,14 @@ import {
 import {
   normalizeThreadPullRequestKey,
   threadPullRequestKeyOf,
+  threadPullRequestKeysEqual,
   visibleThreadPullRequests,
 } from "../sourceControl/threadPullRequests.ts";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FiberMap from "effect/FiberMap";
@@ -53,6 +58,13 @@ import * as AgentPullRequestEnds from "./AgentPullRequestEnds.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { isTerminalRunStatus } from "./ThreadManagementService.ts";
+import {
+  combinePullRequestSnoozeWakes,
+  evaluatePullRequestSnooze,
+  type PullRequestSnoozeWake,
+  pullRequestSnoozeOf,
+  pullRequestSnoozeTimeLimitWake,
+} from "./pullRequestSnooze.ts";
 import {
   combinePullRequestWatchWakes,
   evaluatePullRequestWatch,
@@ -118,6 +130,8 @@ interface WatchTarget {
   readonly thread: ProjectionStore.ProjectionThreadPullRequests;
   readonly link: ThreadPullRequestLink;
   readonly watch: ThreadPullRequestWatch;
+  /** Set when the thread's snooze waits here instead of its agent. `watch` is then its baseline. */
+  readonly snooze?: ThreadSnoozePullRequest;
 }
 
 interface WatchGroup {
@@ -170,7 +184,16 @@ interface HeldWake {
   readonly reason?: WatchEndReason;
 }
 
-const watchKey = ({ thread, watch }: WatchTarget) => `${thread.id} ${watch.startedAt}`;
+interface HeldSnoozeWake {
+  readonly groupKey: string;
+  readonly target: WatchTarget;
+  readonly wake: PullRequestSnoozeWake;
+}
+
+const isSnooze = ({ snooze }: WatchTarget) => snooze !== undefined;
+
+const watchKey = ({ thread, watch, snooze }: WatchTarget) =>
+  `${snooze === undefined ? "" : "snooze "}${thread.id} ${watch.startedAt}`;
 
 type WatchEndReason =
   | "merged"
@@ -232,7 +255,8 @@ function planRead(
   // Nothing on the host changes when the no-checks deadline passes, or when a push to another
   // branch clears a watch's answer, so either alone prompts a read.
   const checksDue = group.targets.some(
-    ({ watch }) =>
+    ({ watch, snooze }) =>
+      snooze?.unconfirmedPass !== undefined ||
       watch.checksPending === undefined ||
       (watch.checksAwaitedSince != null &&
         now - Date.parse(watch.checksAwaitedSince) >= PULL_REQUEST_WATCH_NO_CHECKS_MS),
@@ -248,7 +272,8 @@ function planRead(
   const activity =
     last.remarks !== fingerprint.remarks ||
     !last.remarksComplete ||
-    now - last.at >= FINGERPRINT_REREAD_MS;
+    // An edit to a review-thread comment is news for an agent, not for a snooze.
+    (now - last.at >= FINGERPRINT_REREAD_MS && !group.targets.every(isSnooze));
   return {
     detail:
       activity ||
@@ -425,13 +450,71 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     });
   });
 
-  const giveUp = (target: WatchTarget, cause: Cause.Cause<PullRequestService.PullRequestError>) => {
+  const syncSnooze = Effect.fn("PullRequestWatchReactor.syncSnooze")(function* (
+    threadId: ThreadId,
+    startedAt: string,
+    update: Extract<
+      OrchestrationV2ServerCommand,
+      { readonly type: "thread.pull-request-snooze.sync" }
+    >["update"],
+  ) {
+    yield* engine.dispatch({
+      type: "thread.pull-request-snooze.sync",
+      // Not derived from the snooze: a stored rejection would block every later wake.
+      commandId: CommandId.make(`server:pr-snooze:${threadId}:${yield* random.uuidV4()}`),
+      threadId,
+      startedAt,
+      update,
+    });
+  });
+
+  /** Snooze wakes the current pass found, sent as one note per thread. */
+  let heldSnoozes: Array<HeldSnoozeWake> = [];
+  const holdSnooze = (item: HeldSnoozeWake) => Effect.sync(() => void heldSnoozes.push(item));
+  const sendHeldSnoozes = Effect.suspend(() => {
+    const byThread = Map.groupBy(heldSnoozes, ({ target }) => target.thread.id);
+    heldSnoozes = [];
+    return Effect.forEach(
+      byThread,
+      ([threadId, items]) => {
+        const [first, ...rest] = items.map(({ wake }) => wake);
+        return syncSnooze(threadId, items[0]!.target.watch.startedAt, {
+          wake: combinePullRequestSnoozeWakes([first!, ...rest]),
+        }).pipe(
+          Effect.catchCause((cause) => {
+            for (const { groupKey } of items) lastReads.delete(groupKey);
+            return logFailure("pull request snooze wake failed", { threadId })(cause);
+          }),
+        );
+      },
+      { discard: true },
+    );
+  });
+
+  const giveUp = (
+    groupKey: string,
+    target: WatchTarget,
+    cause: Cause.Cause<PullRequestService.PullRequestError>,
+  ) => {
     const error = Option.getOrUndefined(Cause.findErrorOption(cause));
     // The message is the host's own setup instruction, never the subprocess output in `cause`.
     const unusable =
       error?._tag === "PullRequestUnavailableError" && error.reason !== "provider-unsupported"
         ? error.message
         : null;
+    if (target.snooze !== undefined) {
+      return holdSnooze({
+        groupKey,
+        target,
+        wake: {
+          outcome: "failed",
+          summary: `#${target.link.number}: could not read it`,
+          detail:
+            unusable ??
+            `T3 Code failed to read it from the host ${READ_FAILURE_LIMIT} times in a row.`,
+        },
+      });
+    }
     return record(target, null, {
       text:
         unusable === null
@@ -672,7 +755,9 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
 
   // A merged PR's watch holds its thread from settling, so it must not wait out the host.
   const endMergedSnapshots = (group: WatchGroup) => {
-    const merged = group.targets.filter((target) => target.link.snapshot?.state === "merged");
+    const merged = group.targets.filter(
+      (target) => !isSnooze(target) && target.link.snapshot?.state === "merged",
+    );
     return eachTarget({ ...group, targets: merged }, (target) =>
       target.link.snapshot ? finished(group.key, target, target.link.snapshot) : Effect.void,
     ).pipe(
@@ -750,7 +835,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       readFailures.set(group.key, failures);
       if (
         failures >= READ_FAILURE_LIMIT &&
-        (yield* eachTarget(unended, (target) => giveUp(target, detailRead.cause)))
+        (yield* eachTarget(unended, (target) => giveUp(group.key, target, detailRead.cause)))
       ) {
         readFailures.delete(group.key);
       }
@@ -759,6 +844,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     readFailures.delete(group.key);
     const detail = detailRead.value;
     for (const target of group.targets) {
+      if (isSnooze(target)) continue;
       const life = lifeOf(target);
       const headSha = detail.headSha ?? life.headSha;
       const pushed = life.headSha !== null && headSha !== life.headSha;
@@ -773,7 +859,11 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     }
     if (detail.state !== "open") {
       lastReads.delete(group.key);
-      return yield* eachTarget(group, (target) => finished(group.key, target, detail));
+      // Link sync wakes a snooze in the commit that records the merge or close.
+      return yield* eachTarget(
+        { ...group, targets: group.targets.filter((target) => !isSnooze(target)) },
+        (target) => finished(group.key, target, detail),
+      );
     }
 
     // A failed comments read leaves remarks incomplete, so the next pass reads them again;
@@ -894,6 +984,14 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       remarks: fingerprint?.remarks ?? null,
     });
     yield* eachTarget({ ...group, targets }, (target) => {
+      if (target.snooze !== undefined) {
+        const { next, wake } = evaluatePullRequestSnooze(target.snooze, detail, remarks, now);
+        if (wake !== null) return holdSnooze({ groupKey: group.key, target, wake });
+        return watchesEqual(next.baseline, target.watch) &&
+          next.unconfirmedPass?.at === target.snooze.unconfirmedPass?.at
+          ? Effect.void
+          : syncSnooze(target.thread.id, target.watch.startedAt, { pullRequest: next });
+      }
       const report = evaluatePullRequestWatch(target.watch, detail, remarks, now);
       if (report.changes.length > 0) {
         const wake = {
@@ -966,17 +1064,42 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       return;
     }
     held = [];
+    heldSnoozes = [];
     const threads = yield* projections.getThreadsWithPullRequests();
-    const targets = threads.flatMap((thread) =>
-      visibleThreadPullRequests(thread.pullRequests ?? []).flatMap((link) =>
-        link.watch === undefined ||
-        (typeof trigger === "object" && threadPullRequestKeyOf(link) !== trigger.pullRequest)
-          ? []
-          : [{ thread, link, watch: link.watch }],
-      ),
-    );
+    const now = yield* DateTime.now;
+    const outOfTime: Array<readonly [ThreadId, ThreadSnoozeCondition]> = [];
+    const targets = threads.flatMap((thread) => {
+      const condition = pullRequestSnoozeOf(thread);
+      const expired =
+        thread.snoozedUntil != null && DateTime.isLessThanOrEqualTo(thread.snoozedUntil, now);
+      if (condition !== null && expired) outOfTime.push([thread.id, condition]);
+      return visibleThreadPullRequests(thread.pullRequests ?? []).flatMap(
+        (link): ReadonlyArray<WatchTarget> => {
+          if (typeof trigger === "object" && threadPullRequestKeyOf(link) !== trigger.pullRequest) {
+            return [];
+          }
+          const snooze = expired
+            ? undefined
+            : condition?.pullRequests.find((entry) => threadPullRequestKeysEqual(entry, link));
+          return [
+            ...(link.watch === undefined ? [] : [{ thread, link, watch: link.watch }]),
+            ...(snooze === undefined ? [] : [{ thread, link, watch: snooze.baseline, snooze }]),
+          ];
+        },
+      );
+    });
     if (trigger === "sweep") {
-      const present = new Set(targets.map(lifeKey));
+      yield* Effect.forEach(
+        outOfTime,
+        ([threadId, condition]) =>
+          syncSnooze(threadId, condition.startedAt, {
+            wake: pullRequestSnoozeTimeLimitWake(condition),
+          }).pipe(
+            Effect.catchCause(logFailure("pull request snooze time limit failed", { threadId })),
+          ),
+        { discard: true },
+      );
+      const present = new Set(targets.filter((target) => !isSnooze(target)).map(lifeKey));
       yield* Effect.forEach(
         [...lives].filter(([key]) => !present.has(key)),
         ([key, life]) => reportEnd(key, life, "stopped"),
@@ -992,14 +1115,17 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
         const last = lastReads.get(key);
         if (last?.pendingChecks === undefined || !last.watches.has(watchKey(target))) continue;
       }
-      lifeOf(target);
-      const reason = endsWithoutRead(target);
-      if (reason !== undefined) {
-        ending.push([target, reason]);
-        continue;
+      if (!isSnooze(target)) {
+        lifeOf(target);
+        const reason = endsWithoutRead(target);
+        if (reason !== undefined) {
+          ending.push([target, reason]);
+          continue;
+        }
       }
       // The watch must survive a failed handoff, but it cannot wake the source during the move.
-      if (target.thread.handoff?.state === "departing") continue;
+      const move = target.thread.handoff?.state;
+      if (move === "departing" || move === "departed") continue;
       byPullRequest.set(key, [...(byPullRequest.get(key) ?? []), target]);
     }
     const groups = [...byPullRequest].map(([key, members]): WatchGroup => ({
@@ -1038,6 +1164,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
           ),
         { concurrency: GROUP_READS, discard: true },
       );
+      yield* sendHeldSnoozes;
       return yield* sendHeld;
     }
     // Every fingerprint is asked for at once so the host can batch them, and each group reads
@@ -1078,6 +1205,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
         ),
       { concurrency: "unbounded", discard: true },
     );
+    yield* sendHeldSnoozes;
     yield* sendHeld;
   }, runPass);
 
@@ -1209,11 +1337,18 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
         );
       }
     });
-    // A watch's first read is its baseline, so it reads now: CI that finishes before the next
-    // sweep would otherwise be taken as old news and never wake the thread. A push or rerun
+    // The first read of a watch or snooze is its baseline, so it reads now: CI that finishes before
+    // the next sweep would otherwise be taken as old news and never wake the thread. A push or rerun
     // clears a watch's checks answer, and its queued wakes wait for the read that sets it again.
     yield* forkParked(
       Stream.runForEach(engine.streamReactorEvents("lifecycle"), (event) => {
+        if (event.type === "thread.snoozed") {
+          return Effect.forEach(
+            pullRequestSnoozeOf(event.payload)?.pullRequests ?? [],
+            (entry) => readOnChange(threadPullRequestKeyOf(entry)),
+            { discard: true },
+          );
+        }
         if (event.type !== "thread.pull-request-synced") return Effect.void;
         const unread = visibleThreadPullRequests(event.payload.pullRequests ?? []).flatMap((link) =>
           link.watch === undefined ||

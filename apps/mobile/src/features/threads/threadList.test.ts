@@ -1550,6 +1550,7 @@ describe("thread multi-select state and bulk action planning", () => {
         now: NOW,
         settlementEnvironmentIds: supported,
         snoozeEnvironmentIds: supported,
+        pullRequestSnoozeEnvironmentIds: new Set([environmentId]),
         pinningEnvironmentIds: supported,
         titleRegenerationEnvironmentIds: supported,
         canOperateEnvironment: (id) => id === environmentId || id === legacyEnv,
@@ -1569,6 +1570,20 @@ describe("thread multi-select state and bulk action planning", () => {
     expect(allLegacy.primaryAction).toBe("archive");
     expect(allLegacy.settle).toEqual([]);
     expect(allLegacy.archive.map((thread) => thread.id)).toEqual(["legacy"]);
+
+    const branchPullRequest = {
+      projectId: active.projectId,
+      repository: "example/repo",
+      number: 1,
+      url: "https://github.com/example/repo/pull/1",
+    };
+    const waiting = { ...active, branchPullRequest };
+    expect(plan([waiting]).snoozeUntilPullRequest).toBe(true);
+    expect(plan([waiting, active]).snoozeUntilPullRequest).toBe(false);
+    // An older server ignores the request and would sleep to the time limit.
+    expect(plan([waiting, { ...triageOnly, branchPullRequest }]).snoozeUntilPullRequest).toBe(
+      false,
+    );
 
     const queuedOnly = plan([queued]);
     expect(queuedOnly.settle).toEqual([]);

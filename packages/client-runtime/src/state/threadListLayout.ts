@@ -146,13 +146,18 @@ export function threadTitleActions(thread: EnvironmentThreadShell, now: string) 
   } as const;
 }
 
-export function threadTitleSnoozes(now: Date, presets: readonly SnoozePresetSetting[], resolve: M) {
-  const shown = resolveSnoozePresets(now, { presets }, resolve);
+export function threadTitleSnoozes(
+  now: Date,
+  presets: readonly SnoozePresetSetting[],
+  resolve: M,
+  pullRequest = false,
+) {
+  const shown = resolveSnoozePresets(now, { presets, pullRequest }, resolve);
   return shown.map(({ id, label, whenLabel }) => ({
     id,
     title: label,
     subtitle: whenLabel,
-    pick: () => pickSnoozePreset({ id, shown, now: new Date(), presets, resolve })?.snoozedUntil,
+    pick: () => pickSnoozePreset({ id, shown, now: new Date(), presets, resolve }),
   }));
 }
 
@@ -166,11 +171,16 @@ export function resolveThreadListSnoozePresets(
     readonly secondary: "snooze" | null;
     readonly now: string;
     readonly presets: ReadonlyArray<SnoozePresetSetting> | undefined;
+    readonly pullRequest?: boolean;
   },
   resolve: M = mSource,
 ): ReadonlyArray<SnoozePreset> {
   return input.secondary === "snooze"
-    ? resolveSnoozePresets(new Date(input.now), presetOptions(input.presets), resolve)
+    ? resolveSnoozePresets(
+        new Date(input.now),
+        { ...presetOptions(input.presets), pullRequest: input.pullRequest === true },
+        resolve,
+      )
     : [];
 }
 
@@ -771,7 +781,10 @@ function layoutThreadGroupSection(input: {
           dot: collapsed ? resolveProjectFolderDot(members) : null,
           pullRequestCount: threadGroupPullRequestCount(members),
           sharedWakeAt:
-            section === "snoozed" && members.every((member) => member.snoozedUntil === wake)
+            section === "snoozed" &&
+            members.every(
+              (member) => member.snoozedUntil === wake && !member.snoozedUntilPullRequest,
+            )
               ? wake
               : null,
           environmentIds: [...new Set(members.map((member) => member.environmentId))].sort(),
@@ -1138,7 +1151,11 @@ export function buildThreadListRowItems<P extends ThreadListPendingTask>(input: 
       item.thread.snoozedUntil != null &&
       input.snoozeLabelNow !== undefined &&
       !(item.thread.group && sharedWakeGroups.has(item.thread.group.id))
-        ? snoozeWakeLabel(item.thread.snoozedUntil, { now: input.snoozeLabelNow }, resolve)
+        ? snoozeWakeLabel(
+            item.thread.snoozedUntil,
+            { now: input.snoozeLabelNow, untilPullRequest: item.thread.snoozedUntilPullRequest },
+            resolve,
+          )
         : undefined;
     const move =
       item.variant === "card"

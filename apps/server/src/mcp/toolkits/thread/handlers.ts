@@ -518,6 +518,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             ...common,
             type: "thread.snooze",
             snoozedUntil: input.snoozedUntil ?? INDEFINITE_SNOOZE_UNTIL,
+            ...(input.untilPullRequestChanges && { untilPullRequestChanges: true }),
           };
           break;
         case "unsnooze":

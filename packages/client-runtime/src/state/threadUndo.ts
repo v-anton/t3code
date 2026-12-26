@@ -53,7 +53,11 @@ export type ThreadUndoStep =
   /** `orderKey: null` restores a pin saved without a manual order; omitted pins at the top. */
   | { readonly action: "pin"; readonly orderKey?: string | null }
   | { readonly action: "reorderActive"; readonly orderKey: string }
-  | { readonly action: "snooze"; readonly snoozedUntil: string };
+  | {
+      readonly action: "snooze";
+      readonly snoozedUntil: string;
+      readonly untilPullRequestChanges?: true;
+    };
 
 export type ThreadUndoPlan = readonly [ThreadUndoStep, ...ThreadUndoStep[]];
 
@@ -71,7 +75,7 @@ export function planThreadUndo(
 ): ThreadUndoPlan {
   // oxlint-disable-next-line effecttsgo/global-date -- synchronous planner; callers can inject `now` and the wall clock is only the default
   const now = options?.now ?? new Date().toISOString();
-  const snoozedUntil =
+  const snooze: ReadonlyArray<ThreadUndoStep> =
     thread?.snoozedUntil != null &&
     effectiveSnoozed(
       {
@@ -81,20 +85,20 @@ export function planThreadUndo(
       },
       { now },
     )
-      ? thread.snoozedUntil
-      : null;
-  if (action === "snooze") {
-    if (snoozedUntil != null) {
-      return [{ action: "snooze", snoozedUntil }];
-    }
-    return [{ action: "unsnooze" }];
-  }
+      ? [
+          {
+            action: "snooze",
+            snoozedUntil: thread.snoozedUntil,
+            ...(thread.snoozedUntilPullRequest && { untilPullRequestChanges: true }),
+          },
+        ]
+      : [];
+  if (action === "snooze") return [snooze[0] ?? { action: "unsnooze" }];
   const pin: ThreadUndoStep = {
     action: "pin",
     ...(thread != null ? { orderKey: thread.pinOrderKey ?? null } : {}),
   };
   // Pinning clears snooze on the server; restore it after restoring pin placement.
-  const snooze = snoozedUntil != null ? [{ action: "snooze" as const, snoozedUntil }] : [];
   if (action === "unpin") return [pin, ...snooze];
   // Settling clears the pin and the manual active position; a pinned thread keeps both for unpin.
   // The server rejects active reorders while pinned, so the active order goes first.

@@ -95,7 +95,7 @@ export function ThreadHeader(props: {
           ...choices.map(({ pick, ...item }) => ({
             ...item,
             onPress: () => {
-              const until = pick();
+              const until = pick()?.snoozedUntil;
               if (until) void triage.snoozeThread(thread, until);
               else
                 Dialog.alert(

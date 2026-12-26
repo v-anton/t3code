@@ -1,6 +1,7 @@
 import type { CheckpointId, MessageId, NodeId } from "@t3tools/contracts/baseSchemas";
 import {
   isIntermediateCheckpointBaseline,
+  type OrchestrationV2AppThread,
   type OrchestrationV2Checkpoint,
   type OrchestrationV2CheckpointFileTotals,
   type OrchestrationV2DomainEvent,
@@ -709,6 +710,16 @@ export function projectContextHandoffForWire(
   };
 }
 
+const projectThreadForWire = (thread: OrchestrationV2AppThread): OrchestrationV2AppThread => {
+  const { snoozeCondition, ...projected } = thread;
+  return snoozeCondition === undefined ? thread : projected;
+};
+
+const hasSnoozeCondition = (
+  event: OrchestrationV2DomainEvent,
+): event is Extract<OrchestrationV2DomainEvent, { readonly payload: OrchestrationV2AppThread }> =>
+  "snoozeCondition" in event.payload;
+
 export function projectThreadProjectionForWire(
   projection: OrchestrationV2ThreadProjection,
   options?: WireProjectionOptions,
@@ -724,6 +735,7 @@ export function projectThreadProjectionForWire(
   };
   return {
     ...projection,
+    thread: projectThreadForWire(projection.thread),
     checkpoints: projection.checkpoints.map(projectRewindCheckpoint),
     contextHandoffs: projection.contextHandoffs.map(projectContextHandoffForWire),
     ...(options?.compactItemBodies === true
@@ -746,7 +758,9 @@ export function projectDomainEventForWire(
       ? { ...event, payload: projectContextHandoffForWire(event.payload) }
       : event.type === "checkpoint.captured"
         ? { ...event, payload: projectRewindCheckpoint(event.payload) }
-        : event;
+        : hasSnoozeCondition(event)
+          ? { ...event, payload: projectThreadForWire(event.payload) }
+          : event;
 }
 
 // Keyed on the stored event PubSub hands every subscriber, so all of them share one projection

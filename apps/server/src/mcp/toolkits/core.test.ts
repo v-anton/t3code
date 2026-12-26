@@ -479,17 +479,21 @@ it.effect("snoozes a thread indefinitely when an agent gives no wake time", () =
   const dispatched: Array<unknown> = [];
   return Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
-    const result = yield* server
-      .callTool({ name: "t3_thread_organize", arguments: { action: "snooze" } })
-      .pipe(
-        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
-        Effect.provideService(McpSchema.McpServerClient, client),
-      );
+    const snooze = (options: object) =>
+      server
+        .callTool({ name: "t3_thread_organize", arguments: { action: "snooze", ...options } })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+    const result = yield* snooze({});
     expect(result.content).toEqual([
       { type: "text", text: expect.not.stringContaining("snooze requires snoozedUntil") },
     ]);
+    yield* snooze({ untilPullRequestChanges: true });
     expect(dispatched).toMatchObject([
       { type: "thread.snooze", snoozedUntil: "9999-12-31T23:59:59.000Z" },
+      { type: "thread.snooze", untilPullRequestChanges: true },
     ]);
   }).pipe(
     Effect.provide(
