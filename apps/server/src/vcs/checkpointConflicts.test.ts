@@ -11,6 +11,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import { CheckpointRef } from "@t3tools/contracts/baseSchemas";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { branchChangesMeet } from "./checkpointConflicts.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
 
@@ -194,6 +195,63 @@ it.layer(layerTest)("checkConflicts", (it) => {
         yield* checkpoints.checkConflicts({ cwd, a: branch("a"), b: branch("b") }),
         expected === null ? { _tag: "Clean" } : { _tag: "Conflicts", paths: expected },
       );
+    }),
+  );
+
+  it.effect("leaves out a path only when the default branch provably changed it for one side", () =>
+    Effect.gen(function* () {
+      const { cwd, checkpoints, git, commit, commitBranch } = yield* makeRepository();
+      yield* commit({ "both.txt": "start\n", "moved-on.txt": "start\n" });
+      yield* commitBranch("early", { "both.txt": "early\n", "moved-on.txt": "early\n" });
+      yield* git(["checkout", "main"]);
+      yield* commit({ "moved-on.txt": "the default branch\n" });
+      yield* commitBranch("late", { "both.txt": "late\n" });
+      const check = Effect.gen(function* () {
+        const [a, b] = yield* Effect.all([
+          checkpoints.readBranchChanges({ cwd, ...branch("early") }),
+          checkpoints.readBranchChanges({ cwd, ...branch("late") }),
+        ]);
+        assert(a._tag === "BranchChanges" && b._tag === "BranchChanges");
+        assert.isTrue(branchChangesMeet(a, b));
+        return yield* checkpoints.checkBranchConflicts({ cwd, a, b });
+      });
+
+      // Without a remote nothing says which changes are whose.
+      assert.deepEqual(yield* check, {
+        _tag: "Conflicts",
+        paths: ["both.txt", "moved-on.txt"],
+      });
+      yield* git(["update-ref", "refs/remotes/origin/main", "main"]);
+      yield* git(["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+      assert.deepEqual(yield* check, { _tag: "Conflicts", paths: ["both.txt"] });
+    }),
+  );
+
+  it.effect.each<{ readonly name: string; readonly a: Files; readonly b: Files }>([
+    { name: "a file where the other has a folder", a: { notes: "a\n" }, b: { "notes/one": "b\n" } },
+    {
+      name: "a file added to a folder the other moved",
+      a: { "d/1": null, "d/2": null, "e/1": folder("1"), "e/2": folder("2") },
+      b: { "d/new": "new\n" },
+    },
+  ])("a pair in conflict without a common path is still compared: $name", ({ a, b }) =>
+    Effect.gen(function* () {
+      const { cwd, checkpoints, git, commit, commitBranch } = yield* makeRepository();
+      yield* commit({ "d/1": folder("1"), "d/2": folder("2") });
+      yield* commitBranch("a", a);
+      yield* git(["checkout", "main"]);
+      yield* commit({ "unrelated.txt": "the default branch moved on\n" });
+      yield* git(["update-ref", "refs/remotes/origin/HEAD", "main"]);
+      yield* commitBranch("b", b);
+      const [changesA, changesB] = yield* Effect.all([
+        checkpoints.readBranchChanges({ cwd, ...branch("a") }),
+        checkpoints.readBranchChanges({ cwd, ...branch("b") }),
+      ]);
+      assert(changesA._tag === "BranchChanges" && changesB._tag === "BranchChanges");
+      const check = yield* checkpoints.checkBranchConflicts({ cwd, a: changesA, b: changesB });
+      assert.strictEqual(check._tag, "Conflicts");
+      assert.isTrue(branchChangesMeet(changesA, changesB));
+      assert.isTrue(branchChangesMeet(changesB, changesA));
     }),
   );
 
