@@ -139,6 +139,7 @@ import {
   JAVASCRIPT_TRIM_WHITESPACE,
 } from "./deferredCommandMessage.ts";
 import { cjkSearchPairs, readableSearchText } from "./messageSearchIndex.ts";
+import { isSilentRunForShell, linkCardStillAsks, waitingUserCards } from "./pendingUserRequests.ts";
 import { PULL_REQUEST_WATCH_CANDIDATE_CONDITION } from "./pullRequestWatch.ts";
 import {
   OPEN_REMOTE_DELEGATED_TASK,
@@ -2527,26 +2528,6 @@ function secretRequestAsPendingInput(
 }
 
 /**
- * A secret card is answered while its agent waits in the run. A link card's
- * agent asked without waiting, so the card waits on the user after its run,
- * until the user writes in the thread again or a later run completes, either of
- * which moves past it. The shell SQL checks the later run in its link queries.
- */
-const waitsOnUser = (
-  item: OrchestrationV2TurnItem,
-  liveRunIds: ReadonlySet<RunId>,
-  latestUserAuthoredMessageAt: DateTime.Utc | null,
-  latestCompletedRunRequestedAt: DateTime.Utc | null,
-) =>
-  (item.type === "link_request" &&
-    linkCardStillAsks(item, latestUserAuthoredMessageAt) &&
-    linkCardStillAsks(item, latestCompletedRunRequestedAt)) ||
-  (item.type === "secret_request" && item.runId !== null && liveRunIds.has(item.runId));
-
-const linkCardStillAsks = (item: OrchestrationV2TurnItem, movedOnAt: DateTime.Utc | null) =>
-  movedOnAt === null || !DateTime.isGreaterThan(movedOnAt, item.startedAt ?? item.updatedAt);
-
-/**
  * A provider-native subagent thread never gets runs; its work is a runless root turn whose status
  * follows the subagent, so the shell presents that turn as its activity.
  */
@@ -2581,7 +2562,6 @@ export function threadShellFromProjection(
   const activityRun =
     runs.filter(isActivityRunForShell).toSorted((left, right) => right.ordinal - left.ordinal)[0] ??
     null;
-  const liveRunIds = new Set(runs.filter(isActivityRunForShell).map((run) => run.id));
   const runlessWork =
     activityRun === null && isProviderNativeSubagentThread(projection.thread)
       ? (projection.nodes.findLast((node) => node.kind === "root_turn" && node.runId === null) ??
@@ -2608,30 +2588,12 @@ export function threadShellFromProjection(
     userMessages.find(
       (message) => message.createdBy === "user" && message.scheduledTaskId === undefined,
     )?.updatedAt ?? null;
-  const latestCompletedRunRequestedAt =
-    runs
-      .filter((run) => run.status === "completed")
-      .toSorted(
-        (left, right) =>
-          DateTime.toEpochMillis(right.requestedAt) - DateTime.toEpochMillis(left.requestedAt),
-      )[0]?.requestedAt ?? null;
   if (pendingRuntimeRequest === null || pendingRuntimeRequest.kind === "user_input") {
     const waitingCard = secretRequestAsPendingInput(
-      projection.turnItems
-        .filter(
-          (item) =>
-            item.status === "waiting" &&
-            waitsOnUser(
-              item,
-              liveRunIds,
-              latestUserAuthoredMessageAt,
-              latestCompletedRunRequestedAt,
-            ),
-        )
-        .toSorted(
-          (left, right) =>
-            DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt),
-        )[0] ?? null,
+      waitingUserCards(projection).toSorted(
+        (left, right) =>
+          DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt),
+      )[0] ?? null,
     );
     if (
       waitingCard !== null &&
@@ -2811,21 +2773,6 @@ function activeProviderGoalForShell(
   activeProviderThreadId: OrchestrationV2ThreadProjection["thread"]["activeProviderThreadId"],
 ): OrchestrationV2ThreadShell["goal"] {
   return providerThreads.find((thread) => thread.id === activeProviderThreadId)?.goal ?? null;
-}
-
-function isSilentRunForShell(
-  run: OrchestrationV2ThreadProjection["runs"][number],
-  projection: Pick<OrchestrationV2ThreadProjection, "messages" | "turnItems">,
-): boolean {
-  return (
-    run.status !== "failed" &&
-    projection.messages.some(
-      (message) => message.id === run.userMessageId && idleCompactionOf(message) !== undefined,
-    ) &&
-    !projection.turnItems.some(
-      (item) => item.runId === run.id && item.type === "compaction" && item.status === "failed",
-    )
-  );
 }
 
 const BACKGROUND_WAKE_SOURCE_KINDS = new Set(["background_task", "command", "monitor"]);

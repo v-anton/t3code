@@ -246,6 +246,12 @@ import {
   threadsStartingWork,
 } from "./DispatchModeLimit.ts";
 import {
+  isSettledTask,
+  loadPendingUserRequests,
+  requestNoticeId,
+  taskAwaits,
+} from "./pendingUserRequests.ts";
+import {
   applyToProjection,
   emptyProjection,
   isSnoozed,
@@ -2963,7 +2969,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ]);
   });
 
-  const isStaleQuestionWake = Effect.fn("Orchestrator.isStaleQuestionWake")(function* (
+  const isStaleRequestWake = Effect.fn("Orchestrator.isStaleRequestWake")(function* (
     projection: Pick<OrchestrationV2ThreadProjection, "thread" | "subagents">,
     messageId: MessageId,
     notification: OrchestrationV2ThreadProjection["messages"][number]["notification"],
@@ -2979,28 +2985,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         .getThreadRecords(threadId, ["subagents"], { subagentIds: source.taskIds })
         .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause }))))
         .subagents[0];
-    // An unknown task gives no evidence the question is obsolete.
+    // An unknown task gives no evidence the request is obsolete.
     if (task === undefined) return false;
     const childThreadId = task.childThreadId;
-    if (["completed", "failed", "cancelled", "interrupted"].includes(task.status)) return true;
     // The linked task's follower withdraws its wake when the request closes there.
-    if (childThreadId === null) return task.remoteChild === undefined;
-    const child = yield* projectionStore
-      .getThreadRecords(childThreadId, ["runtimeRequests"], { runtimeRequestStatuses: ["pending"] })
-      .pipe(
-        Effect.mapError(
-          (cause) => new OrchestratorProjectionError({ threadId: childThreadId, cause }),
-        ),
-      );
-    return !child.runtimeRequests.some(
-      (request) =>
-        request.kind === "user_input" &&
-        request.status === "pending" &&
-        messageId === `message:delegated-task-question:${threadId}:${request.id}`,
+    if (childThreadId === null) return isSettledTask(task) || task.remoteChild === undefined;
+    const requests = yield* loadPendingUserRequests(
+      projectionStore.getThreadRecords,
+      childThreadId,
+    ).pipe(
+      Effect.mapError(
+        (cause) => new OrchestratorProjectionError({ threadId: childThreadId, cause }),
+      ),
+    );
+    return !requests.some(
+      (request) => requestNoticeId(threadId, request.id) === messageId && taskAwaits(task, request),
     );
   });
 
-  const cancelStaleQuestionWakes = Effect.fn("Orchestrator.cancelStaleQuestionWakes")(function* (
+  const cancelStaleRequestWakes = Effect.fn("Orchestrator.cancelStaleRequestWakes")(function* (
     projection: OrchestrationV2ThreadProjection,
   ) {
     const events = yield* Ref.make<Array<OrchestrationV2DomainEvent>>([]);
@@ -3009,11 +3012,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const message = projection.messages.find((candidate) => candidate.id === run.userMessageId);
       if (
         message === undefined ||
-        !(yield* isStaleQuestionWake(projection, message.id, message.notification).pipe(
+        !(yield* isStaleRequestWake(projection, message.id, message.notification).pipe(
           // A child thread read must not fail the parent's unrelated next queued run.
           Effect.catchTags({
             OrchestratorProjectionError: (cause) =>
-              Effect.logWarning("Failed to check a queued task question wake", {
+              Effect.logWarning("Failed to check a queued task request wake", {
                 runId: run.id,
                 cause,
               }).pipe(Effect.as(false)),
@@ -3090,7 +3093,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return;
       }
 
-      if (yield* cancelStaleQuestionWakes(projection)) {
+      if (yield* cancelStaleRequestWakes(projection)) {
         projection = yield* readCommandProjection(threadId, recentRuns);
       }
       const deferred = rewindStarts.get(threadId);
@@ -8833,7 +8836,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return;
       }
     }
-    if (yield* isStaleQuestionWake(projection, command.messageId, command.notification)) {
+    if (yield* isStaleRequestWake(projection, command.messageId, command.notification)) {
       yield* emit(
         events,
         command,
