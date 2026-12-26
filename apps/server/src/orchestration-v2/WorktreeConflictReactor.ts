@@ -39,7 +39,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 /** Turns that end together share one pass. */
 const DEBOUNCE = "1 second";
 /** A repository's newest worktrees and pairs are compared; the rest are reported as unchecked. */
-export const MAX_COMPARED_WORKTREES = 60;
+const MAX_COMPARED_WORKTREES = 60;
 export const MAX_MERGED_PAIRS = 100;
 /** Checks at once. They share the two background Git slots, so more would only wait there. */
 const CONCURRENT_CHECKS = 2;
@@ -248,7 +248,7 @@ const only = (
   });
 
 /** What a subscriber that has `sent` still needs to know. */
-export function worktreeConflictEvents(
+function worktreeConflictEvents(
   sent: RadarState | null,
   next: RadarState,
 ): ReadonlyArray<WorktreeConflictsEvent> {

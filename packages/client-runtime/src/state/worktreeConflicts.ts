@@ -65,7 +65,7 @@ export interface ThreadWorktreeConflicts {
  * What concerns a thread that works in `folder`: its `worktreePath`, or its project's folder. Both
  * empty does not mean no conflicts; see {@link WorktreeConflictsState}.
  */
-export function worktreeConflictsInFolder(
+function worktreeConflictsInFolder(
   state: WorktreeConflictsState,
   folder: string,
 ): ThreadWorktreeConflicts {
