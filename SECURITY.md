@@ -30,7 +30,7 @@ revocation and ceilings hold, not what a full-scope session can do once issued.
 | Narrow client                                                                                    | Pairing link with explicit scopes                                        | Only the RPCs and routes its scopes allow. Can never widen its own grant.                                                                                                                                                |
 | MCP client (outside agent, subject `mcp-client`)                                                 | OAuth on `/mcp`                                                          | Only `/mcp`, within a read-only grant or a runtime-mode ceiling. Every other route rejects it.                                                                                                                           |
 | Linked environment (peer link)                                                                   | OAuth client `t3code-peer-link`                                          | Work it starts carries its `linkOrigin` and never exceeds the access it was paired with. A thread moved here arrives the same way; only a user of this environment can adopt it, which lifts that limit for that thread. |
-| Agent run by T3                                                                                  | Thread's runtime mode and thread credential                              | Within its runtime mode, managed policy, and the MCP access declared per tool.                                                                                                                                           |
+| Agent run by T3                                                                                  | Thread's runtime mode and thread credential                              | Within its runtime mode, managed policy, and the MCP access declared per tool. A T3 tool profile narrows T3's own tools further, and nothing else.                                                                       |
 | Guest link                                                                                       | HMAC token for one share                                                 | Read one thread and propose messages. Never a session; no RPC, WebSocket, or MCP path accepts it.                                                                                                                        |
 | Signed asset URL                                                                                 | Minted with `filesystem:read`                                            | One file, by device and inode identity, until it expires.                                                                                                                                                                |
 | Webhook sender                                                                                   | A task's webhook URL, plus its signing secret when the task requires one | Start that one task's run with content of its choosing. Nothing in the request is trusted beyond the signature check.                                                                                                    |
@@ -48,12 +48,14 @@ revocation and ceilings hold, not what a full-scope session can do once issued.
    `mcp-client` session reaching a non-`/mcp` route; a read-only MCP grant
    calling a write tool.
 3. **Mode or policy escalation.** An agent, MCP client, or peer link acting
-   above its runtime-mode ceiling, `linkOrigin`, `T3-Mode-Limit`, or managed
-   policy.
+   above its runtime-mode ceiling, `linkOrigin`, `T3-Mode-Limit`, T3 tool
+   profile, or managed policy. For a profile that means a T3 tool, called by the
+   thread or by any thread it starts or drives, doing what the profile refuses.
 4. **Guest escape.** A guest token reading another thread, acting beyond
    proposing messages, or surviving a closed or replaced share.
 5. **Revocation that doesn't take effect.** A revoked session, device key,
-   pairing link, or peer link that still works. Documented exceptions: signed
+   pairing link, or peer link that still works, or a T3 tool profile that a
+   thread's next call does not meet. Documented exceptions: signed
    asset URLs last until they expire, and a relay Worker isolate that already
    accepted a host's environment credential keeps accepting it for up to 30
    seconds after the credential or link is revoked.
@@ -103,6 +105,10 @@ revocation and ceilings hold, not what a full-scope session can do once issued.
 - A full-access agent can do whatever the user can. Prompt injection that stays
   within the agent's mode is the provider's concern; one that lets it act above
   that mode is in scope (see 3).
+- A T3 tool profile limits T3's own MCP tools and is not a sandbox. An agent
+  that gets the same result from its shell, its provider's tools or another MCP
+  server crosses no boundary. Its `paths` rule covers the files T3 tools open,
+  not the ones the agent reads itself.
 - A compromised relay signing key can mint for linked environments. That is
   the stated trust assumption; device approval is the mitigation. An
   environment trusts the key it pinned at link time, then the keys in the
@@ -144,6 +150,7 @@ revocation and ceilings hold, not what a full-scope session can do once issued.
 - Session issuance, pairing, token exchange: [`auth/http.ts`](apps/server/src/auth/http.ts), [`auth/EnvironmentAuth.ts`](apps/server/src/auth/EnvironmentAuth.ts), [`auth/dpop.ts`](apps/server/src/auth/dpop.ts)
 - Per-RPC scopes: [`auth/RpcAuthorization.ts`](apps/server/src/auth/RpcAuthorization.ts). It also enforces the scopes [`clientRpcPermissions.ts`](packages/contracts/src/clientRpcPermissions.ts) declares for client UI.
 - MCP: [`auth/McpOAuth.ts`](apps/server/src/auth/McpOAuth.ts), [`mcp/McpToolAccess.ts`](apps/server/src/mcp/McpToolAccess.ts), [`mcp/threadAccess.ts`](apps/server/src/mcp/threadAccess.ts), [`mcp/linkOrigin.ts`](apps/server/src/mcp/linkOrigin.ts)
+- T3 tool profiles: [`capabilityProfile.ts`](packages/shared/src/capabilityProfile.ts) decides, [`mcp/McpToolAccess.ts`](apps/server/src/mcp/McpToolAccess.ts) applies it to each call, [`CapabilityLimit.ts`](apps/server/src/orchestration-v2/CapabilityLimit.ts) to the threads a call creates or drives
 - Guest links: [`guest/GuestShareService.ts`](apps/server/src/guest/GuestShareService.ts)
 - Files and assets: [`workspace/WorkspaceFileSystem.ts`](apps/server/src/workspace/WorkspaceFileSystem.ts), [`assets/AssetAccess.ts`](apps/server/src/assets/AssetAccess.ts)
 - Managed policy: [`apps/server/src/policy`](apps/server/src/policy)

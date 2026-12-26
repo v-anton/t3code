@@ -27,6 +27,54 @@ When an agent below **Full access** opens a PR using T3 Code's built-in pull req
 - Providers that can't show this prompt push without running hooks and inform the agent.
 - Direct shell commands (`git push`, `gh pr create`) follow the provider's normal command approval rules instead.
 
+## Limit an agent's T3 tools
+
+T3 Code gives agents tools of its own, for example to start threads, use the browser and open pull requests. **T3 tools** sets which of them an agent may use.
+
+This limits T3 Code's own tools only. The agent keeps its shell, its provider's tools and your other MCP servers, so an agent limited to **Reviewer** can still edit files or run `gh pr create` in its shell. Use a permission mode to control those. A limit does not change the permission mode, and it is not a sandbox.
+
+| Limit           | T3 tools the agent can use                                                             |
+| --------------- | -------------------------------------------------------------------------------------- |
+| **Reviewer**    | Reads threads, pull requests, CI and issues. Changes nothing but its own thread.       |
+| **Implementer** | Also starts and steers threads, and uses the browser and devices.                      |
+| **Deployer**    | Also opens, reviews and merges pull requests, reruns CI, and creates and edits issues. |
+
+- **One thread**: On web and desktop, choose **T3 tools** in the thread's menu or the command palette. On mobile, open the thread's settings from the model button.
+- **Every thread of a provider**: Choose **T3 tools** in **Settings → Providers** under that provider.
+- **Every agent on an environment**: An administrator can set a limit in a [managed policy](./managed-policy.md#t3-tools).
+
+All the limits on a thread apply together, and each one must allow a tool. A change applies from the agent's next tool call, also in a turn that is already running. An agent that lists its tools once per session may not see tools that you give back until its session restarts. Threads that an agent starts keep its limits, on [linked machines](./remote-access.md#link-another-environment) too. T3 Code refuses to start one on a linked machine whose version cannot apply them. An agent can only narrow a limit. To widen one, change it yourself.
+
+An agent under a limit that you or it set cannot schedule tasks, or change projects, MCP servers or environment settings, because those would keep working without the limit. It can always hand in a result that it was asked for.
+
+### Choose single tools
+
+A limit can also name tools or groups of tools, and it can keep T3 Code's tools to files in the thread's workspace. Tell an agent which limit a thread it starts should get, or set one for a provider in `settings.json`:
+
+```json
+{
+  "providerInstances": {
+    "codex": {
+      "driver": "codex",
+      "capabilityProfile": {
+        "preset": "reviewer",
+        "allow": ["browser"],
+        "deny": ["preview_evaluate"],
+        "paths": "workspace"
+      }
+    }
+  }
+}
+```
+
+- `preset` is `reviewer`, `implementer` or `deployer`. Without it, `allow` lists the only tools the agent gets.
+- `allow` and `deny` take tool names, or these groups: `attachments`, `browser`, `devices`, `environment`, `feedback`, `html`, `issues`, `messages`, `orchestration`, `pull-requests`, `theme`, `widgets` and `worktrees`. `deny` wins over `allow`.
+- `"paths": "workspace"` stops T3 Code's HTML tools from opening files outside the thread's worktree or project folder, and stops file uploads in the browser. It does not limit the files an agent reads in other ways.
+
+The menus show such a limit as **Custom**. If T3 Code cannot read a limit in `settings.json`, it refuses that provider's agents every T3 tool until you fix it.
+
+To find out what a limit allows, ask the agent to check a call with `t3_tool_check`. It says what T3 Code would decide and which limit decides it, without making the call.
+
 ## Provider differences
 
 Providers enforce permissions differently, and some read-only actions proceed even in **Supervised**:
