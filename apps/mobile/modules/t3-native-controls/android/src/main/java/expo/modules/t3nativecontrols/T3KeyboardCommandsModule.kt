@@ -125,18 +125,21 @@ class T3KeyboardCommandsView(
     val focused = appContext.currentActivity?.window?.currentFocus
     val press =
       if (enabledCommands.contains("needsYouKey")) queuePress(event, targetOf(focused)) else null
-    // Escape and Enter belong to the text that is still being composed.
-    if (press != null && composes(focused)) return true
     val payload = when {
       command != null -> mapOf("command" to command)
       chord -> mapOf("command" to "needsYou")
       press != null -> mapOf("command" to "needsYouKey", "press" to press)
       else -> return false
     }
-    val target = press?.get("target")
-    if (target == "control" || (target == "text" && press["key"] == "Escape")) takeFocus()
+    // Escape and Enter belong to the text that is still being composed.
+    val composing = press != null && composes(focused)
     // A chord that is held down opens the page once.
-    if (!chord || event.repeatCount == 0) onCommand(payload)
+    val held = chord && event.repeatCount != 0
+    if (!composing && !held) {
+      val target = press?.get("target")
+      if (target == "control" || (target == "text" && press["key"] == "Escape")) takeFocus()
+      onCommand(payload)
+    }
     return true
   }
 
@@ -192,16 +195,20 @@ private val QUEUE_KEYS =
 private fun queuePress(event: KeyEvent, target: String): Map<String, Any>? {
   // Some layouts type the digits with Shift.
   val name =
-    if (event.isShiftPressed) event.unicodeChar.toChar().takeIf { it in '1'..'9' }?.toString()
-    else keyName(event)
+    if (event.isShiftPressed) {
+      event.unicodeChar.toChar().takeIf { it in '1'..'9' }?.toString()
+    } else {
+      keyName(event)
+    }
   val key = name?.takeIf { event.action == KeyEvent.ACTION_DOWN && it in QUEUE_KEYS }
   val sends = key == "Enter" && event.isCtrlPressed
-  val taken = !event.isCtrlPressed && when (target) {
+  val plain = !event.isCtrlPressed && when (target) {
     "text" -> key == "Escape"
     "control" -> key != "Enter"
     else -> true
   }
-  if (key == null || event.isAltPressed || event.isMetaPressed || !(sends || taken)) return null
+  val taken = !event.isAltPressed && !event.isMetaPressed && (sends || plain)
+  if (key == null || !taken) return null
   return mapOf(
     "key" to key,
     "modifier" to if (sends) "mod" else "none",
