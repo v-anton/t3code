@@ -194,7 +194,7 @@ export const make = (
           const [id = "", head] = lines.split("\n^");
           return { id, head };
         }) as [CheckpointCommit, CheckpointCommit, CheckpointCommit?, CheckpointCommit?];
-      if (!forkA && (commitA.head === undefined || commitB.head === undefined)) {
+      if (commitA.head === undefined || commitB.head === undefined) {
         return yield* Effect.fail(unavailable("no-commits"));
       }
 
@@ -267,8 +267,22 @@ export const make = (
           ],
           env,
         ).pipe(Effect.map((result) => result.stdout.trim()));
-      const rebuiltForkA = forkA && (yield* rebuild(forkA));
-      const rebuiltForkB = forkB && (forkB.id === forkA?.id ? rebuiltForkA : yield* rebuild(forkB));
+      // Only while both sides still build on the commit it was taken on. A side that switched away
+      // holds other files, where edits it never had would pass for edits it undid.
+      const sharesForkPoint =
+        forkA?.head !== undefined &&
+        forkA.head === forkB?.head &&
+        (yield* git(
+          topLevel,
+          ["merge-base", "--octopus", forkA.head, commitA.head, commitB.head],
+          env,
+          /^/,
+          // Exits 1 when they share no history.
+          1,
+        )).stdout.trim() === forkA.head;
+      const rebuiltForkA = sharesForkPoint ? yield* rebuild(forkA) : undefined;
+      const rebuiltForkB =
+        sharesForkPoint && forkB?.id !== forkA.id ? yield* rebuild(forkB) : rebuiltForkA;
       const [sideA, sideB] = yield* Effect.all(
         [rebuild(commitA, rebuiltForkA), rebuild(commitB, rebuiltForkB)],
         { concurrency: 2 },

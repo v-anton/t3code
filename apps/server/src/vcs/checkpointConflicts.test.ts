@@ -309,6 +309,28 @@ it.layer(layerTest)("checkConflicts", (it) => {
     }),
   );
 
+  it.effect("a fork point stops counting once a side left the branch it was taken on", () =>
+    Effect.gen(function* () {
+      const { cwd, checkpoints, git, write, commit, commitBranch, capture } =
+        yield* makeRepository();
+      yield* commit({ "file.txt": "start\n" });
+      yield* commitBranch("feature", { "file.txt": "feature\n" });
+      yield* capture("fork-point");
+      yield* write({ "other.txt": "from the fork\n" });
+      yield* capture("fork");
+      yield* git(["checkout", "main"]);
+      yield* write({ "file.txt": "from the parent\n" });
+      yield* capture("parent");
+
+      const forkPointRef = checkpoint("fork-point");
+      const parent = { checkpointRef: checkpoint("parent"), forkPointRef };
+      const fork = { checkpointRef: checkpoint("fork"), forkPointRef };
+      const conflicts = { _tag: "Conflicts", paths: ["file.txt"] } as const;
+      assert.deepEqual(yield* checkpoints.checkConflicts({ cwd, a: parent, b: fork }), conflicts);
+      assert.deepEqual(yield* checkpoints.checkConflicts({ cwd, a: fork, b: parent }), conflicts);
+    }),
+  );
+
   it.effect("a submodule conflicts when its commits diverged, not when one side is ahead", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
