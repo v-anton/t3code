@@ -5264,95 +5264,116 @@ describe("OrchestratorMcpService thread stop", () => {
       }),
   );
 
-  it.effect("t3_thread_send refuses a different message under a clientRequestId already used", () =>
-    Effect.gen(function* () {
-      const cwd = yield* checkpointWorkspace("mcp-thread-send-reused-key");
-      const layerTest = layerIsolatedMcpEnvironment({
-        name: "mcp-thread-send-reused-key",
-        adapters: [liveAdapter(cwd)],
-      });
-      yield* Effect.gen(function* () {
-        const orchestrator = yield* Orchestrator.OrchestratorV2;
-        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          commandId: CommandId.make("create"),
-          threadId,
-          projectId: ProjectId.make("project:mcp-send-reused-key"),
-          title: "Reused key",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: cwd,
-          createdBy: "user",
-          creationSource: "web",
+  it.effect(
+    "t3_thread_send refuses a reused clientRequestId, and a result T3 tools cannot bring",
+    () =>
+      Effect.gen(function* () {
+        const cwd = yield* checkpointWorkspace("mcp-thread-send-reused-key");
+        const layerTest = layerIsolatedMcpEnvironment({
+          name: "mcp-thread-send-reused-key",
+          adapters: [liveAdapter(cwd)],
         });
-        const running = yield* orchestrator.streamDomainEvents.pipe(
-          Stream.filter(
-            (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
-          ),
-          Stream.take(1),
-          Stream.runDrain,
-          Effect.forkScoped,
-        );
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make("send:work"),
-          threadId,
-          messageId: MessageId.make("message:work"),
-          text: "work",
-          attachments: [],
-          dispatchMode: { type: "start_immediately" },
-          createdBy: "user",
-          creationSource: "web",
-        });
-        yield* worker.drain();
-        yield* Fiber.join(running);
-
-        const first = yield* service.sendToThread(client, {
-          threadId,
-          message: "Message A",
-          mode: "queue",
-          clientRequestId: "k1",
-        });
-        assert.equal(first.delivery, "queued");
-        yield* orchestrator.dispatch({
-          type: "queued-run.edit",
-          commandId: CommandId.make("edit:k1"),
-          threadId,
-          runId: RunId.make(first.runId),
-          text: "Message A, edited by the user",
-        });
-
-        // The same call again is a retry and returns the first result, even after an edit.
-        const retried = yield* service.sendToThread(client, {
-          threadId,
-          message: "Message A",
-          mode: "queue",
-          clientRequestId: "k1",
-        });
-        assert.equal(retried.runId, first.runId);
-
-        const reused = yield* service
-          .sendToThread(client, {
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("create"),
             threadId,
-            message: "Message B",
+            projectId: ProjectId.make("project:mcp-send-reused-key"),
+            title: "Reused key",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: cwd,
+            createdBy: "user",
+            creationSource: "web",
+          });
+          const running = yield* orchestrator.streamDomainEvents.pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "provider-turn.updated" && event.payload.status === "running",
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+            Effect.forkScoped,
+          );
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("send:work"),
+            threadId,
+            messageId: MessageId.make("message:work"),
+            text: "work",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* worker.drain();
+          yield* Fiber.join(running);
+
+          const first = yield* service.sendToThread(client, {
+            threadId,
+            message: "Message A",
             mode: "queue",
             clientRequestId: "k1",
-          })
-          .pipe(Effect.result);
-        const texts = (yield* orchestrator.getThreadProjection(threadId)).messages.map(
-          (message) => message.text,
-        );
-        // Either B is refused with an error, or it is delivered; never dropped in silence.
-        assert.isTrue(
-          Result.isFailure(reused) || texts.includes("Message B"),
-          `Message B was neither refused nor delivered: ${JSON.stringify({ reused, texts })}`,
-        );
-      }).pipe(Effect.provide(layerTest));
-    }),
+          });
+          assert.equal(first.delivery, "queued");
+          yield* orchestrator.dispatch({
+            type: "queued-run.edit",
+            commandId: CommandId.make("edit:k1"),
+            threadId,
+            runId: RunId.make(first.runId),
+            text: "Message A, edited by the user",
+          });
+
+          // The same call again is a retry and returns the first result, even after an edit.
+          const retried = yield* service.sendToThread(client, {
+            threadId,
+            message: "Message A",
+            mode: "queue",
+            clientRequestId: "k1",
+          });
+          assert.equal(retried.runId, first.runId);
+
+          const reused = yield* service
+            .sendToThread(client, {
+              threadId,
+              message: "Message B",
+              mode: "queue",
+              clientRequestId: "k1",
+            })
+            .pipe(Effect.result);
+          const texts = (yield* orchestrator.getThreadProjection(threadId)).messages.map(
+            (message) => message.text,
+          );
+          // Either B is refused with an error, or it is delivered; never dropped in silence.
+          assert.isTrue(
+            Result.isFailure(reused) || texts.includes("Message B"),
+            `Message B was neither refused nor delivered: ${JSON.stringify({ reused, texts })}`,
+          );
+
+          yield* orchestrator.dispatch({
+            type: "thread.capability-profiles.set",
+            commandId: CommandId.make("t3-tools-off"),
+            threadId,
+            capabilityProfiles: [{ preset: "off" }],
+          });
+          const typed = yield* service
+            .sendToThread(client, {
+              threadId,
+              message: "Return a verdict",
+              outputSchema: { type: "object" },
+              clientRequestId: "k2",
+            })
+            .pipe(Effect.flip);
+          // A workflow on a linked machine tries every other code again.
+          assert.equal(typed.code, "invalid_request");
+          assert.include(typed.message, "T3 tools are off");
+        }).pipe(Effect.provide(layerTest));
+      }),
   );
 
   it.effect(

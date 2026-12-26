@@ -41,10 +41,13 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpServer from "effect/http/HttpServer";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { applyOrchestrationV2ProjectionEvent } from "../../../../packages/client-runtime/src/state/orchestrationV2Projection.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as ServerConfig from "../config.ts";
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
@@ -55,6 +58,8 @@ import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as McpClientOAuth from "../mcp/McpClientOAuth.ts";
+import * as McpGateway from "../mcp/McpGateway.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -940,6 +945,14 @@ const layerPausingMcpRegistry = (pause: {
       });
     }),
   ).pipe(Layer.provide(layerTestMcpRegistry));
+
+const layerMcpGateway = McpGateway.layer.pipe(
+  Layer.provide(ProjectionStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory))),
+  Layer.provide(McpClientOAuth.layer),
+  Layer.provide(ServerSecretStore.layer),
+  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-session-manager-gateway-" })),
+  Layer.provide(Layer.mergeAll(FetchHttpClient.layer, NodeServices.layer, NodeCrypto.layer)),
+);
 
 const seedBrowserAccessProject = (projectId: ProjectId) =>
   Effect.gen(function* () {
@@ -2695,13 +2708,14 @@ it.effect("ProviderSessionManagerV2 honors a project browser-access opt-out", ()
 );
 
 it.effect.each([
-  { source: "thread", process: "shared" },
-  { source: "thread", process: "exclusive" },
-  { source: "provider", process: "exclusive" },
-  { source: "organization", process: "shared" },
+  { source: "thread", process: "shared", detached: false },
+  { source: "thread", process: "shared", detached: true },
+  { source: "thread", process: "exclusive", detached: false },
+  { source: "provider", process: "exclusive", detached: false },
+  { source: "organization", process: "shared", detached: false },
 ] as const)(
-  "ProviderSessionManagerV2 gives an agent in its $process process no T3 server or credential once the $source turns T3 tools off",
-  ({ source, process }) =>
+  "ProviderSessionManagerV2 gives an agent in its $process process (detached: $detached) no T3 server or credential once the $source turns T3 tools off",
+  ({ source, process, detached }) =>
     Effect.gen(function* () {
       const off = { preset: "off" } as const;
       const state = yield* Ref.make(emptyState);
@@ -2716,15 +2730,14 @@ it.effect.each([
           },
         },
       });
+      const userServer = {
+        enabled: true,
+        transport: { type: "stdio", command: "user-mcp", args: [], env: [] },
+      } as const;
       const layerSettings = ServerSettings.layerTest(
         {
           ...instance(),
-          mcpServers: {
-            docs: {
-              enabled: true,
-              transport: { type: "stdio", command: "docs-mcp", args: [], env: [] },
-            },
-          },
+          mcpServers: { docs: userServer },
           disabledAgentMcpServers: ["noisy"],
         },
         source === "organization"
@@ -2790,6 +2803,9 @@ it.effect.each([
         const before = source === "organization" ? undefined : yield* openWith;
         if (before) {
           assert.isTrue(yield* isAdmitted(before));
+          if (detached) {
+            yield* manager.detach({ providerSessionId, threadId, detail: "Thread moved." });
+          }
           yield* setOff(true);
         }
         const without = yield* openWith;
@@ -2798,13 +2814,19 @@ it.effect.each([
         assert.isFalse(without.browserToolsAvailable);
         assert.deepEqual(userServers(without), ["docs"]);
         assert.deepEqual(without.tools?.disabledAgentMcpServers, ["noisy"]);
+
+        // A live Claude session asks before each turn whether the user's servers changed.
+        yield* settings.updateSettings({ mcpServers: { docs: userServer, tickets: userServer } });
+        const refreshed = yield* without.refreshGatewayTools!(created.payload);
+        assert.deepEqual(userServers(refreshed!), ["docs", "tickets"]);
+        assert.isUndefined(refreshed!.t3);
         if (before === undefined) return;
 
         assert.isFalse(yield* isAdmitted(before));
         yield* setOff(false);
         const after = yield* openWith;
         assert.isTrue(yield* isAdmitted(after));
-        assert.deepEqual(userServers(after), ["docs"]);
+        assert.deepEqual(userServers(after), ["docs", "tickets"]);
       }).pipe(
         Effect.provide(
           Layer.merge(
@@ -2814,7 +2836,7 @@ it.effect.each([
               mcpConfigs,
               capabilities: process === "shared" ? CodexCapabilities : ExclusiveCapabilities,
               serverSettingsLayer: layerSettings,
-            }),
+            }).pipe(Layer.provide(layerMcpGateway)),
             layerSettings,
           ),
         ),

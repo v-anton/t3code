@@ -9442,7 +9442,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: schemaProblem,
       });
     }
-    if (command.outputSchema !== undefined) {
+    // A continuation nobody pressed is taken, so the thread shows why its turn could not start.
+    if (
+      command.outputSchema !== undefined ||
+      (command.manualContinuationOfRunId !== undefined && outputSchema !== undefined)
+    ) {
       yield* refuseOutputWithoutT3Tools(command, command.threadId, {
         capabilityProfiles: projection.thread.capabilityProfiles,
         providerInstanceId: modelSelection.instanceId,

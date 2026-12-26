@@ -866,7 +866,7 @@ export const layerWithOptions = (
         },
       );
       const mcpPrepareLock = yield* KeyedLock.make<ThreadId>();
-      const gatewayHooks = (threadId: ThreadId, fingerprint: string | undefined) => {
+      const toolRefresh = (threadId: ThreadId, fingerprint: string | undefined) => {
         if (Option.isNone(mcpGateway)) return {};
         const refreshGatewayTools = Effect.fn("ProviderSessionManagerV2.refreshGatewayTools")(
           function* (
@@ -885,7 +885,7 @@ export const layerWithOptions = (
             const updated = {
               ...session,
               mcpProject: mcpProjectFor(settings, thread),
-              ...gatewayHooks(threadId, configured.fingerprint),
+              ...toolRefresh(threadId, configured.fingerprint),
               tools: yield* routeThroughGateway(session, tools),
             };
             yield* mcpSessions.set(updated);
@@ -893,10 +893,14 @@ export const layerWithOptions = (
           },
           (effect) => mcpPrepareLock.withLock(threadId, effect),
         );
+        return { refreshGatewayTools };
+      };
+      const gatewayHooks = (threadId: ThreadId, fingerprint: string | undefined) => {
+        if (Option.isNone(mcpGateway)) return {};
         return {
+          ...toolRefresh(threadId, fingerprint),
           gatewaySignInRequired: (server: string) =>
             mcpGateway.value.signInRequired(threadId, server),
-          refreshGatewayTools,
           ...(mcpGatewayEnabled && Option.isSome(commandRelay)
             ? { relayCommands: commandRelay.value.relay }
             : {}),
@@ -1071,6 +1075,7 @@ export const layerWithOptions = (
                 browserToolsAvailable: false,
                 subagent,
                 mcpProject,
+                ...toolRefresh(threadId, routedFingerprint),
                 tools,
                 hasPendingWake,
               });
@@ -2480,24 +2485,24 @@ export const layerWithOptions = (
               yield* cancelIdleFiber(attached.idleFiber);
               const prepared = yield* prepareMcpSession(input.threadId, input.providerInstanceId);
               preparedForCleanup = prepared;
-              if (prepared.mcpCredentialId !== undefined) {
-                const mcpCredentialId = prepared.mcpCredentialId;
-                const recorded = yield* Ref.modify(sessions, (current) => {
-                  const key = sessionKey(input.providerSessionId);
-                  const entry = current.get(key);
-                  if (entry === undefined || !entry.attachedThreadIds.has(input.threadId)) {
-                    return [false, current] as const;
-                  }
-                  const mcpCredentialIdByThread = new Map(entry.mcpCredentialIdByThread);
-                  mcpCredentialIdByThread.set(input.threadId, mcpCredentialId);
-                  const updated = new Map(current);
-                  updated.set(key, { ...entry, mcpCredentialIdByThread });
-                  return [true, updated] as const;
-                });
-                // Detached while preparing: its detach found no credential to end, so this does.
-                if (!recorded && Option.isSome(mcpGateway)) {
-                  yield* mcpGateway.value.revokeCredential(mcpCredentialId);
+              const { mcpCredentialId } = prepared;
+              const recorded = yield* Ref.modify(sessions, (current) => {
+                const key = sessionKey(input.providerSessionId);
+                const entry = current.get(key);
+                if (entry === undefined || !entry.attachedThreadIds.has(input.threadId)) {
+                  return [false, current] as const;
                 }
+                const mcpCredentialIdByThread = new Map(entry.mcpCredentialIdByThread);
+                // An earlier attachment can have had T3's tools before they were turned off.
+                if (mcpCredentialId === undefined) mcpCredentialIdByThread.delete(input.threadId);
+                else mcpCredentialIdByThread.set(input.threadId, mcpCredentialId);
+                const updated = new Map(current);
+                updated.set(key, { ...entry, mcpCredentialIdByThread });
+                return [true, updated] as const;
+              });
+              // Detached while preparing: its detach found no credential to end, so this does.
+              if (!recorded && mcpCredentialId !== undefined && Option.isSome(mcpGateway)) {
+                yield* mcpGateway.value.revokeCredential(mcpCredentialId);
               }
               const entry = (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId));
               if (entry !== undefined) {

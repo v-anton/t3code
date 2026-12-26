@@ -574,6 +574,23 @@ it.layer(layerWithProfiles)("CapabilityLimit", (it) => {
         dispatchMode: queued.dispatchMode,
       });
 
+      const stoppedId = ThreadId.make("thread:typed-stopped");
+      yield* orchestrator.dispatch(threadCreate(stoppedId));
+      yield* orchestrator.dispatch(typed(stoppedId, "typed-stopped"));
+      yield* orchestrator.dispatch({
+        type: "thread.stop",
+        commandId: CommandId.make("stop:typed-stopped"),
+        threadId: stoppedId,
+      });
+      yield* setProfiles(stoppedId, "typed-stopped", { preset: "off" });
+      const [stopped] = yield* runsOf(stoppedId);
+      yield* refusalOf({
+        ...sendMessage(stoppedId, "continue-typed"),
+        text: "",
+        manualContinuationOfRunId: stopped!.id,
+      });
+      assert.lengthOf(yield* runsOf(stoppedId), 1);
+
       const providerThreadId = ThreadId.make("thread:typed-provider-off");
       const byProvider = yield* refusalOf(
         threadCreate(providerThreadId, {
