@@ -156,6 +156,8 @@
     "./state/guest-share": "./src/state/guestShare.ts",
     "./state/item-support": "./src/state/itemSupport.ts",
     "./state/models": "./src/state/models.ts",
+    "./state/needs-you": "./src/state/needsYou.ts",
+    "./state/needs-you-session": "./src/state/needsYouSession.ts",
     "./state/new-thread-project": "./src/state/newThreadProject.ts",
     "./state/orchestration": "./src/state/orchestration.ts",
     "./state/thread-stream": "./src/state/threadStream.ts",
