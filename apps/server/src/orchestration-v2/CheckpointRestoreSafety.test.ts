@@ -14,9 +14,10 @@ import {
   TrimmedNonEmptyString,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
-import type {
-  OrchestrationV2DomainEvent,
-  OrchestrationV2Subagent,
+import {
+  ORCHESTRATION_V2_SHARED_WORKSPACE_RESTORE_CODE,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2Subagent,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -44,6 +45,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import { layerNoTaskFolders } from "../../testkit/ProviderTurnStartFixtures.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+import { dispatchErrorCode } from "./UserFacingErrors.ts";
 import {
   makeProviderSession,
   makeProviderThread,
@@ -496,7 +498,10 @@ it.effect.each([
         const error = yield* service
           .execute({ threadId, providerThreadId, checkpointId, scopeId, restoreFiles })
           .pipe(Effect.flip);
-        assert.equal(error.reason, "shared-workspace");
+        assert.equal(
+          dispatchErrorCode(CheckpointRollbackService.rollbackFailureClientMessage(error)),
+          ORCHESTRATION_V2_SHARED_WORKSPACE_RESTORE_CODE,
+        );
         assert.equal(providerRollbackCalls, 0);
         assert.equal(yield* fs.readFileString(otherFile), "other thread's uncommitted work");
       } else {

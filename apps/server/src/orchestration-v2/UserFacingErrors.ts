@@ -1,11 +1,14 @@
 import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
 import {
   ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE,
+  ORCHESTRATION_V2_SHARED_WORKSPACE_RESTORE_CODE,
   type OrchestrationV2ForkIsolationRefusalCode,
 } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as Predicate from "effect/Predicate";
 import * as SqlError from "effect/sql/SqlError";
+
+import { SHARED_WORKSPACE_RESTORE_MESSAGE } from "./CheckpointRestoreSafety.ts";
 
 const GENERIC_ERROR_PREFIXES = [
   "Failed to dispatch orchestration V2 command",
@@ -41,6 +44,7 @@ const DISPATCH_ERROR_CODES: ReadonlyMap<string, string> = new Map([
     (message) => [message, ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE] as const,
   ),
   ...Object.entries(FORK_ISOLATION_REFUSALS).map(([code, message]) => [message, code] as const),
+  [SHARED_WORKSPACE_RESTORE_MESSAGE, ORCHESTRATION_V2_SHARED_WORKSPACE_RESTORE_CODE],
 ]);
 
 /** The refusal of an isolated fork that would still work as a shared one. */

@@ -135,6 +135,7 @@ import {
 import { outputRequestProblem } from "./runOutput.ts";
 import {
   BACKGROUND_WORK_REFUSALS,
+  dispatchErrorCode,
   FORK_ISOLATION_REFUSALS,
   userFacingDispatchErrorMessage,
 } from "./UserFacingErrors.ts";
@@ -18081,6 +18082,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: `Rollback ${command.requestId} is no longer the thread's current rollback.`,
         });
       }
+      const code = dispatchErrorCode(command.message);
       const now = yield* DateTime.now;
       yield* emit(
         events,
@@ -18092,7 +18094,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         occurredAt: now,
         payload: {
           ...thread,
-          rollbackFailure: { requestId: command.requestId, message: command.message },
+          rollbackFailure: {
+            requestId: command.requestId,
+            message: command.message,
+            ...(code === undefined ? {} : { code }),
+          },
           updatedAt: now,
         },
       });
