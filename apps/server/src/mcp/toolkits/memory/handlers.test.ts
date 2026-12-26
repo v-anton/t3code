@@ -1,6 +1,13 @@
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId, EventId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  EventId,
+  GuestShareId,
+  ProjectId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import type { MemoryRecord, MemorySearchHit } from "@t3tools/contracts/memory";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -128,6 +135,49 @@ const serve = Effect.gen(function* () {
     });
     tokens.set(name, issued.config.authorizationHeader.slice("Bearer ".length));
   }
+  const guestThreadId = threadOf("guest");
+  yield* projections.apply(
+    threadCreatedEvent(
+      `seed:${guestThreadId}`,
+      makeThread(guestThreadId, now, {
+        projectId: projects.app,
+        guestShare: {
+          id: GuestShareId.make("share:guest"),
+          host: "guest.example.com",
+          guestName: "Guest",
+          createdAt: DateTime.formatIso(now),
+          expiresAt: DateTime.formatIso(DateTime.add(now, { hours: 1 })),
+          messages: [],
+        },
+      }),
+    ),
+  );
+  const guestIssued = yield* registry.issue({
+    threadId: guestThreadId,
+    providerInstanceId: TEST_PROVIDER_INSTANCE_ID,
+    capabilities: new Set(["orchestration"]),
+  });
+  tokens.set("guest", guestIssued.config.authorizationHeader.slice("Bearer ".length));
+  const subagentThreadId = threadOf("subagent");
+  yield* projections.apply(
+    threadCreatedEvent(
+      `seed:${subagentThreadId}`,
+      makeThread(subagentThreadId, now, {
+        projectId: projects.app,
+        lineage: {
+          parentThreadId: threadOf("app"),
+          relationshipToParent: "subagent",
+          rootThreadId: threadOf("app"),
+        },
+      }),
+    ),
+  );
+  const subagentIssued = yield* registry.issue({
+    threadId: subagentThreadId,
+    providerInstanceId: TEST_PROVIDER_INSTANCE_ID,
+    capabilities: new Set(["orchestration"]),
+  });
+  tokens.set("subagent", subagentIssued.config.authorizationHeader.slice("Bearer ".length));
   const linkedScope: McpInvocationContext.McpInvocationScope = {
     environmentId,
     requestNamespace: "link",
@@ -154,7 +204,7 @@ const serve = Effect.gen(function* () {
 
   const httpClient = yield* HttpClient.HttpClient;
   const rpc = Effect.fn("rpc")(function* (
-    caller: keyof typeof projects | "link",
+    caller: keyof typeof projects | "guest" | "subagent" | "link",
     method: string,
     params: object,
   ) {
@@ -337,6 +387,18 @@ it.effect("follows the calling thread's own switch and its project's Labs settin
     expect(yield* memories.list()).toEqual([]);
     yield* memories.setThreadOptOut(threadOf("notes"), false);
     expect(yield* offered).toEqual({ app: [], notes: ["t3_memory"], link: ["t3_memory"] });
+
+    // Guest-shared and subagent threads never see or reach t3_memory even when memory is on.
+    yield* settings.updateSettings({
+      memory: { enabled: true },
+      projectSettingsOverrides: { [projects.app]: { memoryEnabled: true } },
+    });
+    expect(yield* listed("guest")).toEqual([]);
+    expect(yield* call("guest", search)).toMatchObject({ message: "Tool 't3_memory' not found" });
+    expect(yield* listed("subagent")).toEqual([]);
+    expect(yield* call("subagent", search)).toMatchObject({
+      message: "Tool 't3_memory' not found",
+    });
 
     // The handler refuses a call that gets past the listing.
     const refused = yield* Effect.gen(function* () {

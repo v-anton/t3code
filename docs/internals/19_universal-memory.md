@@ -39,6 +39,6 @@ The idle timers are not persisted. After a restart, unread runs wait until the t
 
 ## Memories stay with the user's own threads
 
-Threads shared with a guest and delegated children get no index, no hints and no extraction. A guest could read the memories through the agent, and a child already has its own brief. Both services ask `isThreadEligibleForMemory`. The `t3_memory` gate does not, so an agent in such a thread can still search and save unless the thread is paused.
+Threads shared with a guest and delegated children get no index, no hints, no `t3_memory` tool access, and no extraction. A guest could read the memories through the agent, and a child already has its own brief. Delivery, extraction, and the `t3_memory` MCP gate all check `isThreadEligibleForMemory`.
 
 Share status, settings and the pause can all change while a session or model call is open. Check them again when you save, not only when you deliver.

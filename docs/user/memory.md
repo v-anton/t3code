@@ -32,7 +32,7 @@ When you rewind a thread, T3 Code also undoes the memories that the removed turn
 
 Choose **Pause memory for this thread** in the thread's menu, or in the command palette on mobile. The agent stops reading and saving memories there, and auto-capture skips the thread. Choose **Resume memory for this thread** to undo it.
 
-T3 Code does not hand memories to a thread you share through a [guest link](./guest-links.md) or to a [subagent](./subagents.md) it starts, and auto-capture skips both. Their agents can still look memories up. Pause memory for a thread before you share it if your guest should not see what agents remember.
+T3 Code keeps memories out of threads you share through a [guest link](./guest-links.md) and [subagents](./subagents.md) it starts: their agents get no index, hints, or `t3_memory` tool access, and auto-capture skips them.
 
 ## Agents' own memory
 
