@@ -52,6 +52,7 @@ import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { useClientSettings } from "../../hooks/useSettings";
 import { GuestShareIndicator } from "./GuestShareControls";
+import { WorktreeConflictsIndicator } from "./ThreadWorktreeConflicts";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 interface ChatHeaderProps {
@@ -323,7 +324,7 @@ export const ChatHeader = memo(function ChatHeader({
       ref={breadcrumbContainerRef}
       className={cn(
         "flex min-w-0 flex-1 items-center gap-2 sm:gap-3",
-        rightPanelOpen ? "pr-10" : "pr-24",
+        rightPanelOpen ? "pr-10" : "pr-28 sm:pr-24",
       )}
       onContextMenu={handleHeaderContextMenu}
     >
@@ -486,7 +487,12 @@ export const ChatHeader = memo(function ChatHeader({
           ) : null}
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
-      {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
+      {isServerThread ? (
+        <>
+          <WorktreeConflictsIndicator threadRef={activeThreadRef} />
+          <GuestShareIndicator threadRef={activeThreadRef} />
+        </>
+      ) : null}
     </div>
   );
 });

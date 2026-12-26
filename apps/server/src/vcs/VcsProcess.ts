@@ -106,11 +106,16 @@ export const WORKSPACE_GIT_HARDENED_CONFIG_ARGS = [
 // Caller operations are diagnostic strings; only known labels may become metric attributes.
 const gitMetricOperations = new Set([
   CHECKPOINT_CAPTURE_OPERATION,
+  "GitVcsDriver.checkpoints.checkBranchConflicts",
   "GitVcsDriver.checkpoints.checkConflicts",
   "GitVcsDriver.checkpoints.deleteCheckpointRefs",
   "GitVcsDriver.checkpoints.diffCheckpoints",
   "GitVcsDriver.checkpoints.hasHeadCommit",
   "GitVcsDriver.checkpoints.listAuthoredPaths",
+  "GitVcsDriver.checkpoints.readBranchChanges",
+  "GitVcsDriver.checkpoints.readChangesSince",
+  "GitVcsDriver.checkpoints.readRenames",
+  "GitVcsDriver.checkpoints.readSharedCommit",
   "GitVcsDriver.checkpoints.resolveCheckpointCommit",
   "GitVcsDriver.checkpoints.resolveGitCommonDir",
   "GitVcsDriver.checkpoints.resolveHeadCommit",

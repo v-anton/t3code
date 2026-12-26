@@ -21,6 +21,7 @@ import { ThreadAutomationsPanel } from "./ThreadAutomationsPanel";
 import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
 import { ThreadRepositorySections } from "./ThreadRepositorySections";
 import { ThreadServersPanel } from "./ThreadServersPanel";
+import { ThreadWorktreeConflicts } from "./ThreadWorktreeConflicts";
 import {
   ThreadDetailsContext,
   ThreadDetailsUsage,
@@ -146,6 +147,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
     props.offersWorkspaceModes &&
     (props.forceNewWorktree || (props.envMode === "worktree" && props.worktreePath === null));
   const showChanges = visible.changes && !awaitsNewWorktree;
+  const offersConflicts = offersGit && props.isServerThread;
   const branchToolbarProps = {
     showGitControls: folderIsRepo,
     environmentId: props.environmentId,
@@ -292,18 +294,25 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
               </>
             ) : null,
           git:
-            show.git && props.gitCwd ? (
-              <GitActionsControl
-                compact={density !== "full"}
-                showActions={visible.gitActions}
-                showChanges={showChanges}
-                gitCwd={props.gitCwd}
-                name={props.activeProjectName ?? ""}
-                workspaceMutationId={props.workspaceMutationId}
-                activeThreadRef={activeThreadRef}
-                {...(props.draftId ? { draftId: props.draftId } : {})}
-                {...(props.onOpenChanges ? { onOpenChanges: props.onOpenChanges } : {})}
-              />
+            show.git || offersConflicts ? (
+              <>
+                {show.git && props.gitCwd ? (
+                  <GitActionsControl
+                    compact={density !== "full"}
+                    showActions={visible.gitActions}
+                    showChanges={showChanges}
+                    gitCwd={props.gitCwd}
+                    name={props.activeProjectName ?? ""}
+                    workspaceMutationId={props.workspaceMutationId}
+                    activeThreadRef={activeThreadRef}
+                    {...(props.draftId ? { draftId: props.draftId } : {})}
+                    {...(props.onOpenChanges ? { onOpenChanges: props.onOpenChanges } : {})}
+                  />
+                ) : null}
+                {offersConflicts ? (
+                  <ThreadWorktreeConflicts threadRef={activeThreadRef} showNotes={showChanges} />
+                ) : null}
+              </>
             ) : null,
           repositories: show.repositories ? (
             <ThreadRepositorySections

@@ -3,11 +3,12 @@ import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
-import type * as DateTime from "effect/DateTime";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import type { PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
 import type * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import type { WorkedFolder } from "./ProjectionStore.ts";
 
 export interface ThreadDeletionPlan {
   readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
@@ -29,6 +30,7 @@ export const planThreadDeletion = Effect.fn("ThreadDeletion.planThreadDeletion")
     | "providerThreads"
   >;
   readonly attachmentIds: ReadonlyArray<string>;
+  readonly workedFolders: ReadonlyArray<WorkedFolder>;
   readonly now: DateTime.Utc;
   readonly idAllocator: IdAllocator.IdAllocatorV2["Service"];
 }): Effect.fn.Return<ThreadDeletionPlan, IdAllocator.IdAllocatorV2Error> {
@@ -61,6 +63,17 @@ export const planThreadDeletion = Effect.fn("ThreadDeletion.planThreadDeletion")
     }
   });
 
+  // Ended or not, a turn after the last snapshot can have changed any of the folders until now. A
+  // side chat has no snapshots.
+  const lastSnapshot = projection.runs.reduce(
+    (last, run) => (run.checkpointId === null ? last : Math.max(last, run.ordinal)),
+    0,
+  );
+  const hasUnsavedWork =
+    projection.thread.lineage.sideChat !== true &&
+    projection.runs.some(
+      (run) => run.ordinal > lastSnapshot && run.startedAt !== null && run.status !== "rolled_back",
+    );
   yield* emitEvent({
     type: "thread.deleted",
     threadId: command.threadId,
@@ -69,6 +82,10 @@ export const planThreadDeletion = Effect.fn("ThreadDeletion.planThreadDeletion")
     payload: {
       ...projection.thread,
       deletedAt: projection.thread.deletedAt ?? now,
+      workedFolders: input.workedFolders.flatMap((folder) => {
+        const until = hasUnsavedWork ? DateTime.formatIso(now) : folder.until;
+        return until === null ? [] : [{ cwd: folder.cwd, until }];
+      }),
       titleRegeneration: null,
       updatedAt: now,
     },

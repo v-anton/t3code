@@ -11,6 +11,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import { CheckpointRef } from "@t3tools/contracts/baseSchemas";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { branchChangesMeet } from "./checkpointConflicts.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
 
@@ -111,6 +112,16 @@ it.layer(layerTest)("checkConflicts", (it) => {
         yield* repository.write({ "shared.txt": "theirs\n", "theirs.txt": "new\n" }, linked);
         yield* repository.capture("ours");
         yield* repository.capture("theirs", linked);
+        assert.deepEqual(
+          yield* checkpoints.readCaptureFolders({
+            cwd,
+            checkpointRefs: ["ours", "theirs", "unknown"].map(checkpoint),
+          }),
+          new Map([
+            [checkpoint("ours"), cwd],
+            [checkpoint("theirs"), linked],
+          ]),
+        );
 
         const ran = path.join(root, "ran");
         const program = path.join(root, "program");
@@ -194,6 +205,145 @@ it.layer(layerTest)("checkConflicts", (it) => {
         yield* checkpoints.checkConflicts({ cwd, a: branch("a"), b: branch("b") }),
         expected === null ? { _tag: "Clean" } : { _tag: "Conflicts", paths: expected },
       );
+    }),
+  );
+
+  it.effect("leaves out a path only when the default branch provably changed it for one side", () =>
+    Effect.gen(function* () {
+      const { cwd, checkpoints, git, commit, commitBranch } = yield* makeRepository();
+      yield* commit({ "both.txt": "start\n", "moved-on.txt": "start\n" });
+      yield* commitBranch("early", { "both.txt": "early\n", "moved-on.txt": "early\n" });
+      yield* git(["checkout", "main"]);
+      yield* commit({ "moved-on.txt": "the default branch\n" });
+      yield* commitBranch("late", { "both.txt": "late\n" });
+      const check = Effect.gen(function* () {
+        const [a, b] = yield* Effect.all([
+          checkpoints.readBranchChanges({ cwd, ...branch("early") }),
+          checkpoints.readBranchChanges({ cwd, ...branch("late") }),
+        ]);
+        assert(a._tag === "BranchChanges" && b._tag === "BranchChanges");
+        assert.isTrue(branchChangesMeet(a, b));
+        return yield* checkpoints.checkBranchConflicts({ cwd, a, b });
+      });
+
+      // Without a remote nothing says which changes are whose.
+      assert.deepEqual(yield* check, {
+        _tag: "Conflicts",
+        paths: ["both.txt", "moved-on.txt"],
+      });
+      yield* git(["update-ref", "refs/remotes/origin/main", "main"]);
+      yield* git(["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+      assert.deepEqual(yield* check, { _tag: "Conflicts", paths: ["both.txt"] });
+    }),
+  );
+
+  it.effect.each<{
+    readonly name: string;
+    /** What the default branch did after `a` left it. */
+    readonly main?: Files;
+    readonly a: Files;
+    readonly b: Files;
+    readonly expected: ReadonlyArray<string>;
+  }>([
+    {
+      name: "a file where the other has a folder",
+      a: { notes: "a\n" },
+      b: { "notes/one": "b\n" },
+      expected: ["notes"],
+    },
+    {
+      name: "a file added to a folder the other moved",
+      a: { "d/s/1": null, "d/s/2": null, "e/s/1": folder("1"), "e/s/2": folder("2") },
+      b: { "d/new": "new\n" },
+      expected: ["e/new"],
+    },
+    {
+      name: "a file the default branch renamed",
+      main: { "d/s/1": null, renamed: folder("1") },
+      a: { "d/s/1": folder("a") + folder("1") },
+      b: { renamed: folder("b") + folder("1") },
+      expected: ["renamed"],
+    },
+    {
+      name: "files added to a folder the default branch moved",
+      main: { "d/s/1": null, "d/s/2": null, "e/s/1": folder("1"), "e/s/2": folder("2") },
+      a: { "d/new": "a\n" },
+      b: { "e/new": "b\n" },
+      expected: ["e/new"],
+    },
+  ])(
+    "a pair in conflict without a common path is still compared: $name",
+    ({ main, a, b, expected }) =>
+      Effect.gen(function* () {
+        const { cwd, checkpoints, git, commit, commitBranch } = yield* makeRepository();
+        yield* commit({ "d/s/1": folder("1"), "d/s/2": folder("2") });
+        yield* commitBranch("a", a);
+        yield* git(["checkout", "main"]);
+        yield* commit({ "unrelated.txt": "the default branch moved on\n", ...main });
+        yield* git(["update-ref", "refs/remotes/origin/HEAD", "main"]);
+        yield* commitBranch("b", b);
+        const read = Effect.fnUntraced(function* (name: string) {
+          const changes = yield* checkpoints.readBranchChanges({ cwd, ...branch(name) });
+          assert(changes._tag === "BranchChanges");
+          return changes;
+        });
+        for (const [first, second] of [
+          ["a", "b"],
+          ["b", "a"],
+        ] as const) {
+          const [one, other] = [yield* read(first), yield* read(second)];
+          assert.deepEqual(yield* checkpoints.checkBranchConflicts({ cwd, a: one, b: other }), {
+            _tag: "Conflicts",
+            paths: expected,
+          });
+          const renames = yield* checkpoints.readRenames({
+            cwd,
+            from: one.own?.base ?? "",
+            to: other.own?.base ?? "",
+          });
+          assert(!("_tag" in renames));
+          assert.isTrue(branchChangesMeet(one, other, renames));
+
+          // As without a default branch.
+          const base = yield* checkpoints.readSharedCommit({ cwd, heads: [one.head, other.head] });
+          assert(typeof base === "string");
+          const [sinceOne, sinceOther] = [
+            yield* checkpoints.readChangesSince({ cwd, base, commit: one.commit }),
+            yield* checkpoints.readChangesSince({ cwd, base, commit: other.commit }),
+          ];
+          assert(!("_tag" in sinceOne) && !("_tag" in sinceOther));
+          assert.isTrue(branchChangesMeet(sinceOne, sinceOther));
+        }
+      }),
+  );
+
+  it.effect("branches that merged each other parted at no single commit", () =>
+    Effect.gen(function* () {
+      const { cwd, checkpoints, git, commit, commitBranch } = yield* makeRepository();
+      yield* commit({ "file.txt": "start\n" });
+      yield* commitBranch("a", { "file.txt": "a\n" });
+      yield* commitBranch("b", { "file.txt": "b\n" });
+      yield* git(["branch", "a-before", "a"]);
+      // Each keeps its own text, so since either commit only one of them changed the file.
+      yield* git(["merge", "-s", "ours", "-m", "test", "a-before"]);
+      yield* commit({ "b.txt": "b\n" });
+      yield* git(["checkout", "a"]);
+      yield* git(["merge", "-s", "ours", "-m", "test", "b~2"]);
+      yield* commit({ "a.txt": "a\n" });
+
+      const read = (name: string) => checkpoints.readBranchChanges({ cwd, ...branch(name) });
+      const [a, b] = [yield* read("a"), yield* read("b")];
+      assert(a._tag === "BranchChanges" && b._tag === "BranchChanges");
+      assert.deepEqual(yield* checkpoints.checkBranchConflicts({ cwd, a, b }), {
+        _tag: "Conflicts",
+        paths: ["file.txt"],
+      });
+      assert.isNull(yield* checkpoints.readSharedCommit({ cwd, heads: [a.head, b.head] }));
+
+      yield* git(["update-ref", "refs/remotes/origin/HEAD", "b"]);
+      const withDefault = yield* read("a");
+      assert(withDefault._tag === "BranchChanges");
+      assert.isNull(withDefault.own);
     }),
   );
 

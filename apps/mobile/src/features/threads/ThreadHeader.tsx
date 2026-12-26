@@ -9,8 +9,10 @@ import {
   threadTitleActions,
   threadTitleDeadline,
 } from "@t3tools/client-runtime/state/thread-list";
+import { worktreeConflictsMarkerLabel } from "@t3tools/client-runtime/state/worktree-conflicts";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 import * as Dialog from "../../components/ui/Dialog";
@@ -21,6 +23,7 @@ import {
   useEnvironmentScope,
   useEnvironmentScopeDenied,
 } from "../../state/session";
+import { useThreadWorktreeConflictCount } from "../../state/worktree-conflicts";
 import { useNowAfter } from "../../lib/clock";
 import { useThreadListActions } from "../home/useThreadListActions";
 import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
@@ -43,6 +46,8 @@ import {
 
 export function ThreadHeader(props: {
   readonly thread?: EnvironmentThreadShell;
+  /** Null until the server has the thread. */
+  readonly threadRef?: ScopedThreadRef | null;
   readonly title: string;
   readonly subtitle: string;
   readonly subtitleAccent?: boolean;
@@ -127,6 +132,7 @@ export function ThreadHeader(props: {
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const openInEditor = useAtomCommand(shellEnvironment.openInEditor, { reportFailure: false });
   const filesVisible = props.inspectorMode === "files" && panes.auxiliaryPaneVisible;
+  const conflictCount = useThreadWorktreeConflictCount(props.threadRef ?? null);
   const actions: AppBarAction[] = [];
   if (props.hasThreadCwd) {
     actions.push({
@@ -162,7 +168,25 @@ export function ThreadHeader(props: {
     gitMenu && props.activityMenu
       ? { ...gitMenu, items: [...props.activityMenu.items, ...gitMenu.items] }
       : (gitMenu ?? props.activityMenu);
-  const menus = [threadMenu, terminalMenu].filter((menu): menu is AppBarMenu => menu != null);
+  const openConflicts = props.gitControls.onOpenGitInspector;
+  // The Git button carries this: one more button would leave no room for the title.
+  const markedMenu: AppBarMenu | null | undefined =
+    threadMenu && openConflicts && conflictCount > 0
+      ? {
+          ...threadMenu,
+          icon: "exclamationmark.triangle",
+          items: [
+            {
+              id: "conflicts",
+              title: worktreeConflictsMarkerLabel(conflictCount, m),
+              icon: "exclamationmark.triangle",
+              onPress: openConflicts,
+            },
+            ...threadMenu.items,
+          ],
+        }
+      : threadMenu;
+  const menus = [markedMenu, terminalMenu].filter((menu): menu is AppBarMenu => menu != null);
 
   const bar = (
     <AppBar

@@ -8,6 +8,7 @@ import {
 } from "@t3tools/client-runtime/state/vcs";
 import type { ThreadRepositorySection } from "@t3tools/client-runtime/state/thread-repositories";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { resolveCheckoutBranch } from "@t3tools/client-runtime/checkout-branch";
 import { changeRequestTermKind } from "../../../lib/changeRequestTerm";
@@ -49,12 +50,14 @@ import { useSelectedThreadWorktree } from "../../../state/use-selected-thread-wo
 import { vcsEnvironment } from "../../../state/vcs";
 import { menuItemIconName, statusSummary } from "./gitSheetComponents";
 import { ThreadRepositoryRows } from "./ThreadRepositoryRows";
+import { ThreadWorktreeConflicts } from "./ThreadWorktreeConflicts";
 import {
   LinkedPullRequestRow,
   linkedPullRequestKey,
   useLinkedPullRequestLines,
 } from "../LinkedPullRequestList";
 import { useLinkedPullRequestActions } from "../useLinkedPullRequestActions";
+import { useOpenLinkedThread } from "../useOpenLinkedThread";
 
 type GitOverviewSheetProps = StaticScreenProps<
   {
@@ -89,8 +92,13 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
     closeInspectorSheet ? closeInspectorSheet(present) : present();
   const environmentId = EnvironmentId.make(props.route.params.environmentId);
   const threadId = ThreadId.make(props.route.params.threadId);
-  const { selectedThread, selectedThreadProject, selectedEnvironmentRuntime } =
-    useThreadSelection();
+  const {
+    selectedThread,
+    selectedThreadDetailRef,
+    selectedThreadProject,
+    selectedEnvironmentRuntime,
+  } = useThreadSelection();
+  const openLinkedThread = useOpenLinkedThread();
   const openPullRequest = useOpenPullRequest({
     replace: presentation === "sheet",
     context: selectedThread ?? undefined,
@@ -389,6 +397,12 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
     }
   };
 
+  const openConflictingThread = (ref: ScopedThreadRef) => {
+    const params = { environmentId: String(ref.environmentId), threadId: String(ref.threadId) };
+    if (presentation === "sheet") navigation.dispatch(StackActions.replace("Thread", params));
+    else presentRoute(() => openLinkedThread(params));
+  };
+
   // Background refreshes also report pending; using that query flag would stick the RefreshControl spinner.
   const [isRefreshing, setIsRefreshing] = useState(false);
   const handleRefresh = async () => {
@@ -469,6 +483,13 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
             />
           ) : null}
         </ListSection>
+      ) : null}
+
+      {repository === undefined ? (
+        <ThreadWorktreeConflicts
+          threadRef={selectedThreadDetailRef}
+          onOpenThread={openConflictingThread}
+        />
       ) : null}
 
       {listsRepositories ? (

@@ -1,14 +1,17 @@
 import { CommandId, MessageId, type ProjectId, type RunId } from "@t3tools/contracts/baseSchemas";
-import type { GitCommandError, VcsListRefsInput, VcsListRefsResult } from "@t3tools/contracts/git";
+import type { GitCommandError, VcsListRefsInput } from "@t3tools/contracts/git";
 import type { TaskFolderError } from "@t3tools/contracts/workspaceFolders";
 import {
   WorktreeMcpFailure,
+  type WorktreeMcpConflicts,
   type WorktreeMcpContinuationStatus,
   type WorktreeMcpHandoffInput,
   type WorktreeMcpHandoffResult,
+  type WorktreeMcpListResult,
   type WorktreeMcpSetupScriptStatus,
   type WorktreeMcpStatusResult,
 } from "@t3tools/contracts/worktreeMcp";
+import type { WorktreeConflictsState } from "@t3tools/contracts/worktreeConflicts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -21,12 +24,14 @@ import type * as PlatformError from "effect/PlatformError";
 
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as WorktreeConflictReactor from "../orchestration-v2/WorktreeConflictReactor.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
+import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import type { McpInvocationScope, McpThreadInvocationScope } from "./McpInvocationContext.ts";
 import { dispatchFailure, unavailable } from "./threadAccess.ts";
 
@@ -43,12 +48,16 @@ export class WorktreeMcpService extends Context.Service<
     ) => Effect.Effect<WorktreeMcpStatusResult, WorktreeMcpFailure>;
     readonly listRefs: (
       input: Omit<VcsListRefsInput, "cwd"> & {
+        readonly projectId: ProjectId;
         readonly worktreePath: string | null;
         readonly workspaceRoot: string;
       },
-    ) => Effect.Effect<VcsListRefsResult, GitCommandError | PlatformError.PlatformError>;
+    ) => Effect.Effect<WorktreeMcpListResult, GitCommandError | PlatformError.PlatformError>;
   }
 >()("t3/mcp/WorktreeMcpService") {}
+
+/** Newest first; the counts say what is left out. */
+const MAX_LISTED_CONFLICTS = 20;
 
 function failure(code: WorktreeMcpFailure["code"], message: string): WorktreeMcpFailure {
   return new WorktreeMcpFailure({ code, message });
@@ -77,6 +86,8 @@ const make = Effect.gen(function* () {
   const setupScriptRunner = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
   const vcsStatusBroadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
   const taskFolders = yield* TaskFolders.TaskFolders;
+  const conflictReactor = yield* WorktreeConflictReactor.WorktreeConflictReactor;
+  const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
   // The administrator's limit, fixed for the server's life as it is where turns start.
   const maxRuntimeMode = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
 
@@ -534,6 +545,16 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const summarize = (state: WorktreeConflictsState): WorktreeMcpConflicts => ({
+    ...state,
+    conflicts: state.conflicts
+      .toSorted((a, b) => b.checkedAt.localeCompare(a.checkedAt))
+      .slice(0, MAX_LISTED_CONFLICTS),
+    conflictCount: state.conflicts.length,
+    unchecked: state.unchecked.slice(0, MAX_LISTED_CONFLICTS),
+    uncheckedCount: state.unchecked.length,
+  });
+
   const status: WorktreeMcpService["Service"]["status"] = Effect.fn("WorktreeMcpService.status")(
     function* (callerScope) {
       yield* requireCapability(callerScope);
@@ -563,6 +584,9 @@ const make = Effect.gen(function* () {
         branch: checkedOutBranch ?? recordedBranch,
         projectWorkspaceRoot: project.workspaceRoot,
         defaultStartFromOrigin,
+        worktreeConflicts: summarize(
+          yield* conflictReactor.readWorktree(worktreePath ?? project.workspaceRoot),
+        ),
       };
       return result;
     },
@@ -570,19 +594,31 @@ const make = Effect.gen(function* () {
 
   const listRefs: WorktreeMcpService["Service"]["listRefs"] = Effect.fn(
     "WorktreeMcpService.listRefs",
-  )(function* ({ worktreePath, workspaceRoot, ...refs }) {
+  )(function* ({ projectId, worktreePath, workspaceRoot, ...refs }) {
     // Storage cleanup removes a worktree but keeps its path on the thread; leftovers can keep the folder.
-    if (
+    const worktree =
       worktreePath !== null &&
       worktreePath !== workspaceRoot &&
       (yield* fileSystem.exists(worktreePath))
-    ) {
-      const worktreeRefs = yield* gitWorkflow.listRefs({ ...refs, cwd: worktreePath });
-      if (worktreeRefs.isRepo) {
-        return worktreeRefs;
-      }
-    }
-    return yield* gitWorkflow.listRefs({ ...refs, cwd: workspaceRoot });
+        ? worktreePath
+        : null;
+    const worktreeRefs =
+      worktree === null ? null : yield* gitWorkflow.listRefs({ ...refs, cwd: worktree });
+    const [cwd, listed] =
+      worktree !== null && worktreeRefs?.isRepo
+        ? [worktree, worktreeRefs]
+        : [workspaceRoot, yield* gitWorkflow.listRefs({ ...refs, cwd: workspaceRoot })];
+    const repositories = yield* workspaceFolders
+      .forThread({ projectId, worktreePath: worktree })
+      .pipe(
+        Effect.map(({ folders }) => [cwd, ...folders.map((folder) => folder.path)]),
+        // Without its folders nothing can be said, which reads as not looked at yet.
+        Effect.orElseSucceed(() => []),
+      );
+    return {
+      ...listed,
+      worktreeConflicts: summarize(yield* conflictReactor.readRepositories(repositories)),
+    };
   });
 
   return WorktreeMcpService.of({ handoff, status, listRefs });
@@ -600,4 +636,6 @@ export const layer: Layer.Layer<
   | ProjectSetupScriptRunner.ProjectSetupScriptRunner
   | VcsStatusBroadcaster.VcsStatusBroadcaster
   | TaskFolders.TaskFolders
+  | WorkspaceFolders.WorkspaceFolders
+  | WorktreeConflictReactor.WorktreeConflictReactor
 > = Layer.effect(WorktreeMcpService, make);

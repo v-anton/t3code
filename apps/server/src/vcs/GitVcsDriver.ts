@@ -846,6 +846,20 @@ const gitCommand = Effect.fn("GitVcsDriver.gitCommand")(
 const HEAD_MOVES_SCAN_LIMIT = 512;
 const HEAD_MARK_TRAILER = "T3-Head-Moved-At";
 const HEAD_MARK_TRAILER_PATTERN = new RegExp(`^${HEAD_MARK_TRAILER}: (\\d+) (\\d+)$`, "m");
+const FOLDER_TRAILER = "T3-Folder";
+const decodeFolder = Schema.decodeOption(Schema.fromJsonString(Schema.String));
+
+const checkpointMessage = (
+  input: { readonly cwd: string; readonly checkpointRef: string },
+  headMark: string | undefined,
+) =>
+  [
+    `t3 checkpoint ref=${input.checkpointRef}`,
+    "",
+    // As JSON, because a folder's name can hold a line break.
+    `${FOLDER_TRAILER}: ${JSON.stringify(input.cwd)}`,
+    ...(headMark === undefined ? [] : [`${HEAD_MARK_TRAILER}: ${headMark}`]),
+  ].join("\n");
 
 export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -910,11 +924,15 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
 
   let gitVersionOutput: string | undefined;
   const gitVersion = Effect.fn("GitVcsDriver.gitVersion")(function* (cwd: string) {
-    return (gitVersionOutput ??= (yield* execute({
+    if (gitVersionOutput !== undefined) return gitVersionOutput;
+    const { stdout } = yield* execute({
       operation: "GitVcsDriver.version",
       cwd,
       args: ["version"],
-    })).stdout);
+    });
+    // Users are asked to update an older one, which can happen while the server runs.
+    if (gitVersionAtLeast(stdout, CheckpointConflicts.MINIMUM_GIT_MINOR)) gitVersionOutput = stdout;
+    return stdout;
   });
   // --diff-merges=remerge needs Git 2.36.
   const supportsRemergeDiff = (cwd: string) =>
@@ -2776,9 +2794,6 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                 ),
               );
 
-        const message = `t3 checkpoint ref=${input.checkpointRef}${
-          headMark === undefined ? "" : `\n\n${HEAD_MARK_TRAILER}: ${headMark}`
-        }`;
         // Git before 2.31 leaves `head` unread; a range names the parent the commit got.
         const parentHead =
           !headExists || head !== undefined
@@ -2797,7 +2812,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             ...(headExists ? ["-p", parentHead || "HEAD"] : []),
             ...(turnStart === null ? [] : ["-p", turnStart.commit]),
             "-m",
-            message,
+            checkpointMessage(input, headMark),
           ],
           env: commitEnv,
         });
@@ -3185,9 +3200,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             "-p",
             input.head,
             "-m",
-            `t3 checkpoint ref=${input.checkpointRef}${
-              headMark === undefined ? "" : `\n\n${HEAD_MARK_TRAILER}: ${headMark}`
-            }`,
+            checkpointMessage(input, headMark),
           ],
           env:
             input.seenAt === undefined
@@ -3247,6 +3260,27 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         },
       });
       return { head: yield* resolveCheckpointCommit(input.cwd, `${commit}^1`), hasSubmodules };
+    }),
+
+    readCaptureFolders: Effect.fn("GitVcsDriver.checkpoints.readCaptureFolders")(function* ({
+      cwd,
+      checkpointRefs,
+    }) {
+      const listed = yield* execute({
+        operation: "GitVcsDriver.checkpoints.readCaptureFolders",
+        cwd,
+        args: [
+          "for-each-ref",
+          `--format=%(refname) %(contents:trailers:key=${FOLDER_TRAILER},valueonly)`,
+          "--stdin",
+        ],
+        stdin: checkpointRefs.map((ref) => `${ref}\n`).join(""),
+      });
+      return new Map(
+        [...listed.stdout.matchAll(/^(\S+) (".*")$/gm)].flatMap(([, ref, folder]) =>
+          Option.toArray(decodeFolder(folder!)).map((decoded) => [ref!, decoded] as const),
+        ),
+      );
     }),
 
     keepIgnoredFiles: Effect.fn("GitVcsDriver.checkpoints.keepIgnoredFiles")(function* (input) {
@@ -4331,13 +4365,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       });
     }),
 
-    checkConflicts: CheckpointConflicts.make(
-      execute,
-      gitVersion,
-      fileSystem,
-      path,
-      checkpointIdentity,
-    ),
+    ...CheckpointConflicts.make(execute, gitVersion, fileSystem, path, checkpointIdentity),
 
     deleteCheckpointRefs: Effect.fn("GitVcsDriver.checkpoints.deleteCheckpointRefs")(
       function* (input) {

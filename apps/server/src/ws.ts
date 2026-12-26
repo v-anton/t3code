@@ -350,6 +350,7 @@ import { listLinkedPullRequestThreads } from "./pullRequest/linkedThreads.ts";
 import { pullRequestSyncKey } from "./pullRequest/pullRequestSyncKey.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReactor.ts";
+import * as WorktreeConflictReactor from "./orchestration-v2/WorktreeConflictReactor.ts";
 import * as SourceControlDiscovery from "./sourceControl/SourceControlDiscovery.ts";
 import * as OtlpEndpointCheck from "./observability/OtlpEndpointCheck.ts";
 import * as TextGenerators from "./textGeneration/TextGenerators.ts";
@@ -3492,6 +3493,7 @@ const layerWsRpc = (
         const usage = yield* UsageService.UsageService;
         const wrapped = yield* WrappedService.WrappedService;
         const worktreeSetupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+        const worktreeConflicts = yield* WorktreeConflictReactor.WorktreeConflictReactor;
         const projectCloneTracker = yield* ProjectCloneTracker.ProjectCloneTracker;
         const repositoryIdentityResolver =
           yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
@@ -4892,6 +4894,7 @@ const layerWsRpc = (
           [WS_METHODS.vcsRefreshBranch]: (input) =>
             vcsStatusBroadcaster.refreshBranchStatus(input).pipe(Effect.asVoid),
           [WS_METHODS.subscribeWorktreeSetup]: (input) => worktreeSetupTracker.stream(input),
+          [WS_METHODS.subscribeWorktreeConflicts]: () => worktreeConflicts.events,
           [WS_METHODS.worktreeSetupCancel]: (input) =>
             worktreeSetupTracker
               .cancel(input.threadId)

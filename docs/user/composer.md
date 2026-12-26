@@ -118,6 +118,12 @@ To bring a fork's work into the thread it came from, select the merge button bes
 - **With code changes**: The agent also gets a patch of what the fork changed, up to its last completed turn. T3 Code checks it for conflicts with the original thread's files as they were after its last turn, so edits you made since are not covered. Nothing is applied until you ask the agent to.
 - **Conversation only**: The files stay out of it.
 
+### Conflicts between worktrees
+
+Threads in separate worktrees can still change the same code. When the work in two of them would not merge, both threads show a warning icon in the header (on mobile, on the Git button). Select it to see the conflicting files and open the other thread.
+
+T3 Code compares the files as they were when each thread's last turn ended, so later edits count after the next turn. If some worktrees could not be compared, the thread's details (web and desktop) or Git overview (mobile) say so.
+
 ## Prompt stash
 
 On web and desktop, press `Cmd+S` (macOS) or `Ctrl+S` (Windows/Linux) to stash the current draft and its attachments (wait for uploads to finish first). Press the same shortcut in an empty composer to restore the stash (or open the stash menu if you have multiple).

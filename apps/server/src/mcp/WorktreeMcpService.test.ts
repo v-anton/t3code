@@ -41,6 +41,7 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as WorktreeConflictReactor from "../orchestration-v2/WorktreeConflictReactor.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
@@ -50,6 +51,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import type * as McpInvocationContext from "./McpInvocationContext.ts";
+import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as WorktreeMcpService from "./WorktreeMcpService.ts";
 
 const environmentId = EnvironmentId.make("environment-worktree-test");
@@ -353,6 +355,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
     Layer.provide(layerWrappedGit),
     Layer.provide(layerWrappedSetupRunner),
     Layer.provide(layerVcsBroadcaster),
+    Layer.provide(Layer.merge(WorktreeConflictReactor.layer, WorkspaceFolders.layer)),
     Layer.provideMerge(layerSupport),
   );
 
@@ -631,7 +634,11 @@ it.live("lists project branches when a removed worktree folder keeps leftovers",
       yield* git.execute({ operation: "list-test", cwd: repo, args });
     yield* fs.makeDirectory(`${worktreePath}/node_modules`, { recursive: true });
 
-    const result = yield* service.listRefs({ workspaceRoot: repo, worktreePath });
+    const result = yield* service.listRefs({
+      projectId: ProjectId.make("project-worktree-test"),
+      workspaceRoot: repo,
+      worktreePath,
+    });
     expect(result.refs.map((ref) => ref.name).sort()).toEqual(["feature", "main"]);
   }).pipe(Effect.provide(makeHarness({ realRefs: true }).layer), Effect.scoped),
 );

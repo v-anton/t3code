@@ -821,6 +821,10 @@ export const OrchestrationV2AppThread = Schema.Struct({
       }),
     ),
   ),
+  /** On a deleted one: where its turns worked, and until when. The files outlive its history. */
+  workedFolders: Schema.optional(
+    Schema.Array(Schema.Struct({ cwd: Schema.String, until: IsoDateTime })),
+  ),
   deletedAt: Schema.NullOr(Schema.DateTimeUtc),
 });
 export type OrchestrationV2AppThread = typeof OrchestrationV2AppThread.Type;
@@ -2030,6 +2034,8 @@ export const OrchestrationV2Checkpoint = Schema.Struct({
   ref: CheckpointRef,
   conversationOnly: Schema.optional(Schema.Literal(true)),
   status: Schema.Literals(["ready", "missing", "error", "stale"]),
+  /** On a stale one: the snapshot that the rewind which discarded it put back into the folder. */
+  filesRestored: Schema.optionalKey(Schema.Struct({ checkpointId: CheckpointId, at: IsoDateTime })),
   files: Schema.Array(OrchestrationV2CheckpointFileSummary),
   filesTotal: Schema.optionalKey(OrchestrationV2CheckpointFileTotals),
   capturedAt: Schema.DateTimeUtc,

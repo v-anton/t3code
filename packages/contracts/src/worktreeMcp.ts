@@ -1,6 +1,8 @@
 import * as Schema from "effect/Schema";
 
-import { GitRefName, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { GitRefName, NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { VcsListRefsResult } from "./git.ts";
+import { WorktreeConflictsState } from "./worktreeConflicts.ts";
 
 /** Uses the managed worktree folder; handoff detaches the provider, ending this turn and resuming there next run. */
 export const WorktreeMcpHandoffInput = Schema.Struct({
@@ -69,6 +71,21 @@ export const WorktreeMcpHandoffResult = Schema.Struct({
 });
 export type WorktreeMcpHandoffResult = typeof WorktreeMcpHandoffResult.Type;
 
+/** What the server knows about conflicts between worktrees, cut short for an agent. */
+export const WorktreeMcpConflicts = Schema.Struct({
+  ...WorktreeConflictsState.fields,
+  conflictCount: NonNegativeInt,
+  uncheckedCount: NonNegativeInt,
+});
+export type WorktreeMcpConflicts = typeof WorktreeMcpConflicts.Type;
+
+export const WorktreeMcpListResult = Schema.Struct({
+  ...VcsListRefsResult.fields,
+  /** Of every worktree of this repository, whatever the query or page. An older linked server leaves it out. */
+  worktreeConflicts: Schema.optionalKey(WorktreeMcpConflicts),
+});
+export type WorktreeMcpListResult = typeof WorktreeMcpListResult.Type;
+
 export const WorktreeMcpStatusResult = Schema.Struct({
   attached: Schema.Boolean,
   worktreePath: Schema.NullOr(TrimmedNonEmptyString),
@@ -77,6 +94,8 @@ export const WorktreeMcpStatusResult = Schema.Struct({
   defaultStartFromOrigin: Schema.Boolean.annotate({
     description: "`startFromOrigin` default for `t3_worktree_handoff`.",
   }),
+  /** Of this thread's worktree with the others of its repository. */
+  worktreeConflicts: WorktreeMcpConflicts,
 });
 export type WorktreeMcpStatusResult = typeof WorktreeMcpStatusResult.Type;
 

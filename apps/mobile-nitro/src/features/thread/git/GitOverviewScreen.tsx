@@ -1,5 +1,6 @@
 import { resolveCheckoutBranch } from "@t3tools/client-runtime/checkout-branch";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   buildMenuItems,
   type GitActionMenuItem,
@@ -26,6 +27,7 @@ import {
   termKind,
   useThreadGit,
 } from "./threadGit.ts";
+import { ThreadWorktreeConflicts } from "./ThreadWorktreeConflicts.tsx";
 import { statusSummary } from "./useThreadGitMenu.ts";
 
 const ITEM_ICONS: Record<GitActionMenuItem["icon"], string> = {
@@ -132,6 +134,12 @@ export function GitOverviewScreen(props?: { readonly inspector?: GitOverviewInsp
     setRefreshing(false);
   };
 
+  const openConflictingThread = (ref: ScopedThreadRef, title: string) => {
+    const params = { ...ref, title, subtitle: "" };
+    if (inspector === undefined) navigation.replace("Thread", params);
+    else openFromInspector(() => navigation.push("Thread", params));
+  };
+
   const behind = status?.behindCount ?? 0;
   const worktreePath = target?.worktreePath ?? null;
   return (
@@ -197,6 +205,11 @@ export function GitOverviewScreen(props?: { readonly inspector?: GitOverviewInsp
             ]}
           </GroupedSection>
         ) : null}
+        <ThreadWorktreeConflicts
+          key="conflicts"
+          threadRef={threadRef}
+          onOpenThread={openConflictingThread}
+        />
         <GroupedSection key="navigate">
           <GroupedRow
             icon="text.bubble"
