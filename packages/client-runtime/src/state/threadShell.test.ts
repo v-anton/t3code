@@ -15,8 +15,9 @@ import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 
+import { recordServerClock } from "../clock.ts";
 import { PrimaryConnectionTarget } from "../connection/model.ts";
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
 import type { EnvironmentShellState } from "./shell.ts";
@@ -330,6 +331,8 @@ describe("v2 thread shell lists", () => {
   });
 
   it("flags a live subagent question once its coordinator stops without answering", () => {
+    vi.useFakeTimers({ now: DateTime.toEpochMillis(v2Now) });
+    onTestFinished(() => void vi.useRealTimers());
     const { registry, threads, snapshotAtom } = makeHarness();
     const root = {
       ...v2ThreadShell,
@@ -378,6 +381,13 @@ describe("v2 thread shell lists", () => {
         latestRunCompletedAt: v2Now,
       }),
     ).toBe("user_input");
+    // It never woke. One that is queued is still about to.
+    const disposeParent = registry.mount(parent);
+    expect(requestWith({ status: "completed", latestRunRequestedAt: before })).toBeNull();
+    vi.advanceTimersByTime(2 * 60_000);
+    expect(registry.get(parent)?.pendingSubagentRequest).toBe("user_input");
+    expect(requestWith({ status: "queued", latestRunRequestedAt: v2Now })).toBeNull();
+    disposeParent();
     registry.set(snapshotAtom(environmentId), {
       ...v2ShellSnapshot,
       threads: [root, { ...child, status: "queued" as const }],
@@ -533,6 +543,62 @@ describe("v2 thread shell lists", () => {
       registry.dispose();
       vi.useRealTimers();
     }
+  });
+
+  it("compares a task's question with its linked coordinator's runs on one clock", () => {
+    vi.useFakeTimers({ now: DateTime.toEpochMillis(v2Now) });
+    const { registry, threads, snapshotAtom } = makeHarness([environmentId, remoteEnvironmentId]);
+    const coordinatorAhead = (byMs: number | undefined) => {
+      const now = DateTime.toEpochMillis(v2Now);
+      recordServerClock(environmentId, {
+        serverTimeMs: byMs === undefined ? undefined : now + byMs,
+        requestedAtMs: now,
+        receivedAtMs: now,
+      });
+    };
+    onTestFinished(() => {
+      coordinatorAhead(undefined);
+      registry.dispose();
+      vi.useRealTimers();
+    });
+    registry.set(snapshotAtom(remoteEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [
+        {
+          ...v2ThreadShell,
+          id: ThreadId.make("remote-task"),
+          status: "running" as const,
+          activityRunStatus: "running" as const,
+          delegatedFrom: { environmentId, threadId: v2ThreadShell.id, title: "Coordinator" },
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make("question"),
+            kind: "user_input" as const,
+            createdAt: v2Now,
+          },
+        },
+      ],
+    });
+    const seconds = (count: number) => DateTime.add(v2Now, { seconds: count });
+    const requestWith = (coordinator: Partial<OrchestrationV2ThreadShell>) => {
+      registry.set(snapshotAtom(environmentId), {
+        ...v2ShellSnapshot,
+        threads: [{ ...v2ThreadShell, ...coordinator }],
+      });
+      return registry.get(threads.threadShellAtom({ environmentId, threadId: v2ThreadShell.id }))
+        ?.pendingSubagentRequest;
+    };
+    // Its last run began 30 seconds before the question, and its clock is a minute ahead.
+    coordinatorAhead(60_000);
+    expect(requestWith({ status: "completed", latestRunRequestedAt: seconds(30) })).toBeNull();
+    // It was stopped 10 seconds after the question, and its clock is a minute behind.
+    coordinatorAhead(-60_000);
+    expect(
+      requestWith({
+        status: "interrupted",
+        latestRunRequestedAt: seconds(-120),
+        latestRunCompletedAt: seconds(-50),
+      }),
+    ).toBe("user_input");
   });
 
   it("rolls a side chat's questions and approvals up to its parent row", () => {
