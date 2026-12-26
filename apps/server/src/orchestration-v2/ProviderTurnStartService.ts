@@ -100,7 +100,8 @@ import {
   scheduledResponseContext,
   withInlineContext,
 } from "./ContextHandoffDelivery.ts";
-import { isProviderCommand, outputInstructions } from "./runOutput.ts";
+import { capabilityCeilingOf } from "./CapabilityLimit.ts";
+import { isProviderCommand, outputInstructions, outputLimitProblem } from "./runOutput.ts";
 import { canSuggestPrompt } from "@t3tools/provider-core/server/promptSuggestion";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -1577,6 +1578,31 @@ export const layer: Layer.Layer<
         return;
       }
       const resolvedRuntimePolicy = resolvedPolicy.success;
+      if (run.outputSchema !== undefined) {
+        // T3 tools can go off while the message waits, or before an interrupted run continues.
+        const settings = yield* serverSettings.getSettings.pipe(
+          Effect.mapError((cause) => new ProviderTurnStartError({ runId, cause })),
+        );
+        const problem = outputLimitProblem(
+          capabilityCeilingOf(
+            {
+              capabilityProfiles: projection.thread.capabilityProfiles,
+              providerInstanceId: run.providerInstanceId,
+            },
+            settings,
+            serverSettings.managedPolicy,
+          ),
+        );
+        if (problem !== null) {
+          yield* settleStartFailure({
+            signal: "output-without-t3-tools",
+            title: "T3 tools are off",
+            error: new ProviderTurnStartError({ runId, cause: problem }),
+            message: problem,
+          });
+          return;
+        }
+      }
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
       const existingSessionProjection = projection.providerSessions.find(
         (candidate) => candidate.id === providerSessionId,

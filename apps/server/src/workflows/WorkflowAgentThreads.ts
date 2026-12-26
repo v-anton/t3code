@@ -24,7 +24,10 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
-import { OrchestratorCommandRejectedError } from "../orchestration-v2/Orchestrator.ts";
+import {
+  OrchestratorCapabilityRefusedError,
+  OrchestratorCommandRejectedError,
+} from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -51,6 +54,7 @@ const ISSUE_LINK_TIMEOUT = Duration.seconds(30);
 // A message refused before it was stored says why (such as its length), so the script can fix it.
 const isRejected = Schema.is(OrchestratorCommandRejectedError);
 const isLaunchError = Schema.is(ThreadLaunch.ThreadLaunchError);
+const isBeyondProfile = Schema.is(OrchestratorCapabilityRefusedError);
 const refusalOf = (cause: unknown): string | undefined =>
   isRejected(cause)
     ? typeof cause.cause === "string"
@@ -58,7 +62,9 @@ const refusalOf = (cause: unknown): string | undefined =>
       : undefined
     : isLaunchError(cause)
       ? refusalOf(cause.cause)
-      : undefined;
+      : isBeyondProfile(cause)
+        ? cause.message
+        : undefined;
 
 const failed = (reason: string) => (cause: unknown) =>
   new WorkflowAgentError({

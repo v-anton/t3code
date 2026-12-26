@@ -5146,6 +5146,59 @@ it.layer(layerSharedApplicationDataPlaneTest)("workflow agent steps", (it) => {
       ),
   );
 
+  it.effect("refuses a step that returns a value where T3 tools are off, and says why", () =>
+    Effect.gen(function* () {
+      const projects = yield* ProjectService.ProjectService;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const agents = yield* WorkflowAgents;
+      const projectId = ProjectId.make("workflow-t3-off");
+      const threadId = ThreadId.make("workflow-t3-off");
+      const off = { preset: "off" } as const;
+      yield* projects.create({
+        commandId: CommandId.make(`${projectId}:project`),
+        projectId,
+        title: "Workflow T3 off",
+        workspaceRoot: `/tmp/${projectId}`,
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${threadId}:thread`),
+        threadId,
+        projectId,
+        title: "Workflow T3 off",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        capabilityProfiles: [off],
+      });
+      const step = (name: string) => ({
+        key: `${threadId}/${name}/0`,
+        origin: { runId: threadId, workflow: "off", step: name },
+        title: name,
+        prompt: "Review it.",
+        outputSchema: { type: "object" },
+        model: modelSelection,
+        environment: undefined,
+      });
+      const launched = { ...step("new"), project: projectId, thread: undefined };
+      const starts = yield* agents
+        .start({ ...launched, launch: { capabilityProfile: off } })
+        .pipe(Effect.flip);
+      const continues = yield* agents
+        .start({ ...step("again"), project: undefined, thread: threadId })
+        .pipe(Effect.flip);
+      assert.include(starts.message, "T3 tools are off");
+      assert.include(continues.message, "T3 tools are off");
+      assert.isNull(
+        yield* orchestrator.getThreadShell(ThreadId.make(agentMessageId(launched.key))),
+      );
+    }).pipe(Effect.provide(layerWorkflowAgentThreads)),
+  );
+
   it.effect("collects a step's reply without reading the rest of its thread", () =>
     Effect.gen(function* () {
       const projects = yield* ProjectService.ProjectService;

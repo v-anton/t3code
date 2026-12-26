@@ -1,5 +1,10 @@
 import { parseGoalCommand } from "@t3tools/contracts/orchestrationV2";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
+import {
+  type CapabilityCeiling,
+  t3ToolsOffBy,
+  t3ToolsOffReason,
+} from "@t3tools/shared/capabilityProfile";
 import * as Effect from "effect/Effect";
 import * as JsonSchema from "effect/JsonSchema";
 import * as Result from "effect/Result";
@@ -109,6 +114,14 @@ export const outputRequestProblem = (
   isProviderCommand(message)
     ? "A command cannot be asked for a result. Ask for it in a message."
     : outputSchemaProblem(schema);
+
+/** Why a run under these limits could never hand in a result, or null when it can. */
+export const outputLimitProblem = (ceiling: CapabilityCeiling): string | null => {
+  const source = t3ToolsOffBy(ceiling);
+  return source === undefined
+    ? null
+    : `This run hands in its result with a T3 tool. ${t3ToolsOffReason(source)}`;
+};
 
 /** Appended to the turn's prompt: the agent learns the shape and how to hand the result back. */
 export const outputInstructions = (schema: OutputSchema): string =>
