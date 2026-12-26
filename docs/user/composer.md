@@ -100,6 +100,17 @@ On web and desktop, select **Edit from here** under a sent message to rewind the
 
 Rewinding removes later messages from the active thread and provider history (requires provider rewind support), but cannot undo external actions or separate provider memory.
 
+When the files or the provider's conversation cannot go back, choose **Fork into a new worktree** instead. A new thread starts before that message, in its own worktree with the files as they were then, and your prompt is ready to edit in its composer. The original thread and its files stay as they are.
+
+## Fork a thread
+
+Select **Fork from this response** under a reply, or send `/fork` to continue from the last completed reply. In a Git project, T3 Code asks where the new thread should work:
+
+- **New worktree**: The fork gets its own copy of the files as they were at that reply, so neither thread can overwrite the other's work.
+- **Same checkout**: Both threads change the same files.
+
+You can write to the fork while its worktree is being prepared; your message starts when it is ready. If that fails, the thread shows why, and sending a message tries again. Scratch, side chats and projects with several repositories always share the checkout.
+
 ## Prompt stash
 
 On web and desktop, press `Cmd+S` (macOS) or `Ctrl+S` (Windows/Linux) to stash the current draft and its attachments (wait for uploads to finish first). Press the same shortcut in an empty composer to restore the stash (or open the stash menu if you have multiple).
@@ -172,7 +183,7 @@ Type `:skill-name` to use the same skill picker as a text expander on web, deskt
 
 - Skills also appear in the `/` menu unless you disable **Settings → Chat → Show skills in slash menu** (under Advanced).
 - Provider commands must start the message. `/model` and `$` skills work on any line.
-- `/fork` opens a new thread with the conversation through the last completed agent reply.
+- `/fork` opens a new thread with the conversation through the last completed agent reply. See [Fork a thread](#fork-a-thread).
 - `/compact` reduces context usage when supported by the provider.
 - `/clear` starts a fresh provider session in the same thread (earlier messages and diffs stay visible above a **New session** divider).
 - After adding or changing skills, plugins, or MCP servers, run **Restart agent session** from the command palette so your next message picks up the new config.
