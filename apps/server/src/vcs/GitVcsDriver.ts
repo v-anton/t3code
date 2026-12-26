@@ -845,6 +845,20 @@ const gitCommand = Effect.fn("GitVcsDriver.gitCommand")(
 const HEAD_MOVES_SCAN_LIMIT = 512;
 const HEAD_MARK_TRAILER = "T3-Head-Moved-At";
 const HEAD_MARK_TRAILER_PATTERN = new RegExp(`^${HEAD_MARK_TRAILER}: (\\d+) (\\d+)$`, "m");
+const FOLDER_TRAILER = "T3-Folder";
+const decodeFolder = Schema.decodeOption(Schema.fromJsonString(Schema.String));
+
+const checkpointMessage = (
+  input: { readonly cwd: string; readonly checkpointRef: string },
+  headMark: string | undefined,
+) =>
+  [
+    `t3 checkpoint ref=${input.checkpointRef}`,
+    "",
+    // As JSON, because a folder's name can hold a line break.
+    `${FOLDER_TRAILER}: ${JSON.stringify(input.cwd)}`,
+    ...(headMark === undefined ? [] : [`${HEAD_MARK_TRAILER}: ${headMark}`]),
+  ].join("\n");
 
 export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -2773,9 +2787,6 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                 ),
               );
 
-        const message = `t3 checkpoint ref=${input.checkpointRef}${
-          headMark === undefined ? "" : `\n\n${HEAD_MARK_TRAILER}: ${headMark}`
-        }`;
         // Git before 2.31 leaves `head` unread; a range names the parent the commit got.
         const parentHead =
           !headExists || head !== undefined
@@ -2794,7 +2805,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             ...(headExists ? ["-p", parentHead || "HEAD"] : []),
             ...(turnStart === null ? [] : ["-p", turnStart.commit]),
             "-m",
-            message,
+            checkpointMessage(input, headMark),
           ],
           env: commitEnv,
         });
@@ -3093,9 +3104,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             "-p",
             input.head,
             "-m",
-            `t3 checkpoint ref=${input.checkpointRef}${
-              headMark === undefined ? "" : `\n\n${HEAD_MARK_TRAILER}: ${headMark}`
-            }`,
+            checkpointMessage(input, headMark),
           ],
           env:
             input.seenAt === undefined
@@ -3155,6 +3164,27 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         },
       });
       return { head: yield* resolveCheckpointCommit(input.cwd, `${commit}^1`), hasSubmodules };
+    }),
+
+    readCaptureFolders: Effect.fn("GitVcsDriver.checkpoints.readCaptureFolders")(function* ({
+      cwd,
+      checkpointRefs,
+    }) {
+      const listed = yield* execute({
+        operation: "GitVcsDriver.checkpoints.readCaptureFolders",
+        cwd,
+        args: [
+          "for-each-ref",
+          `--format=%(refname) %(contents:trailers:key=${FOLDER_TRAILER},valueonly)`,
+          "--stdin",
+        ],
+        stdin: checkpointRefs.map((ref) => `${ref}\n`).join(""),
+      });
+      return new Map(
+        [...listed.stdout.matchAll(/^(\S+) (".*")$/gm)].flatMap(([, ref, folder]) =>
+          Option.toArray(decodeFolder(folder!)).map((decoded) => [ref!, decoded] as const),
+        ),
+      );
     }),
 
     keepIgnoredFiles: Effect.fn("GitVcsDriver.checkpoints.keepIgnoredFiles")(function* (input) {

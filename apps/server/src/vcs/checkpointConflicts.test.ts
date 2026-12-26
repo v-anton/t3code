@@ -112,6 +112,16 @@ it.layer(layerTest)("checkConflicts", (it) => {
         yield* repository.write({ "shared.txt": "theirs\n", "theirs.txt": "new\n" }, linked);
         yield* repository.capture("ours");
         yield* repository.capture("theirs", linked);
+        assert.deepEqual(
+          yield* checkpoints.readCaptureFolders({
+            cwd,
+            checkpointRefs: ["ours", "theirs", "unknown"].map(checkpoint),
+          }),
+          new Map([
+            [checkpoint("ours"), cwd],
+            [checkpoint("theirs"), linked],
+          ]),
+        );
 
         const ran = path.join(root, "ran");
         const program = path.join(root, "program");
@@ -227,32 +237,74 @@ it.layer(layerTest)("checkConflicts", (it) => {
     }),
   );
 
-  it.effect.each<{ readonly name: string; readonly a: Files; readonly b: Files }>([
-    { name: "a file where the other has a folder", a: { notes: "a\n" }, b: { "notes/one": "b\n" } },
+  it.effect.each<{
+    readonly name: string;
+    /** What the default branch did after `a` left it. */
+    readonly main?: Files;
+    readonly a: Files;
+    readonly b: Files;
+    readonly expected: ReadonlyArray<string>;
+  }>([
+    {
+      name: "a file where the other has a folder",
+      a: { notes: "a\n" },
+      b: { "notes/one": "b\n" },
+      expected: ["notes"],
+    },
     {
       name: "a file added to a folder the other moved",
-      a: { "d/1": null, "d/2": null, "e/1": folder("1"), "e/2": folder("2") },
+      a: { "d/s/1": null, "d/s/2": null, "e/s/1": folder("1"), "e/s/2": folder("2") },
       b: { "d/new": "new\n" },
+      expected: ["e/new"],
     },
-  ])("a pair in conflict without a common path is still compared: $name", ({ a, b }) =>
-    Effect.gen(function* () {
-      const { cwd, checkpoints, git, commit, commitBranch } = yield* makeRepository();
-      yield* commit({ "d/1": folder("1"), "d/2": folder("2") });
-      yield* commitBranch("a", a);
-      yield* git(["checkout", "main"]);
-      yield* commit({ "unrelated.txt": "the default branch moved on\n" });
-      yield* git(["update-ref", "refs/remotes/origin/HEAD", "main"]);
-      yield* commitBranch("b", b);
-      const [changesA, changesB] = yield* Effect.all([
-        checkpoints.readBranchChanges({ cwd, ...branch("a") }),
-        checkpoints.readBranchChanges({ cwd, ...branch("b") }),
-      ]);
-      assert(changesA._tag === "BranchChanges" && changesB._tag === "BranchChanges");
-      const check = yield* checkpoints.checkBranchConflicts({ cwd, a: changesA, b: changesB });
-      assert.strictEqual(check._tag, "Conflicts");
-      assert.isTrue(branchChangesMeet(changesA, changesB));
-      assert.isTrue(branchChangesMeet(changesB, changesA));
-    }),
+    {
+      name: "a file the default branch renamed",
+      main: { "d/s/1": null, renamed: folder("1") },
+      a: { "d/s/1": folder("a") + folder("1") },
+      b: { renamed: folder("b") + folder("1") },
+      expected: ["renamed"],
+    },
+    {
+      name: "files added to a folder the default branch moved",
+      main: { "d/s/1": null, "d/s/2": null, "e/s/1": folder("1"), "e/s/2": folder("2") },
+      a: { "d/new": "a\n" },
+      b: { "e/new": "b\n" },
+      expected: ["e/new"],
+    },
+  ])(
+    "a pair in conflict without a common path is still compared: $name",
+    ({ main, a, b, expected }) =>
+      Effect.gen(function* () {
+        const { cwd, checkpoints, git, commit, commitBranch } = yield* makeRepository();
+        yield* commit({ "d/s/1": folder("1"), "d/s/2": folder("2") });
+        yield* commitBranch("a", a);
+        yield* git(["checkout", "main"]);
+        yield* commit({ "unrelated.txt": "the default branch moved on\n", ...main });
+        yield* git(["update-ref", "refs/remotes/origin/HEAD", "main"]);
+        yield* commitBranch("b", b);
+        const read = Effect.fnUntraced(function* (name: string) {
+          const changes = yield* checkpoints.readBranchChanges({ cwd, ...branch(name) });
+          assert(changes._tag === "BranchChanges");
+          return changes;
+        });
+        for (const [first, second] of [
+          ["a", "b"],
+          ["b", "a"],
+        ] as const) {
+          const [one, other] = [yield* read(first), yield* read(second)];
+          assert.deepEqual(yield* checkpoints.checkBranchConflicts({ cwd, a: one, b: other }), {
+            _tag: "Conflicts",
+            paths: expected,
+          });
+          const renames = yield* checkpoints.readRenames({
+            cwd,
+            from: one.own?.base ?? "",
+            to: other.own?.base ?? "",
+          });
+          assert(!("_tag" in renames));
+          assert.isTrue(branchChangesMeet(one, other, renames));
+        }
+      }),
   );
 
   it.effect("compares a worktree with the branch it left by the branch it is on now", () =>

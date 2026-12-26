@@ -37,14 +37,14 @@ const OBJECTS_MISSING =
  */
 const REPOSITORY = /^((?:\^?[0-9a-f]{40,64}\n)+)([^]+)\n(sha1|sha256)\n([^]+)\n$/;
 const MERGED_TREE = /^[0-9a-f]{40,64}\0/;
-const LIST_PATHS = [
+const LIST_CHANGES = [
   "-c",
   "diff.relative=false",
   "diff-tree",
   "-r",
   "-z",
-  "--no-renames",
   "--ignore-submodules=none",
+  "--name-status",
 ];
 
 /** `GIT_NO_LAZY_FETCH` is missing from the first releases of Git 2.43. */
@@ -81,27 +81,79 @@ interface CheckpointCommit {
   readonly head: string | undefined;
 }
 
-const share = (a: ReadonlySet<string>, b: ReadonlySet<string>) => {
+type BranchPaths = NonNullable<VcsDriver.VcsBranchChanges["own"]>;
+
+const describeBranch = (
+  base: string,
+  changes: ReadonlyArray<readonly [path: string, status: string]>,
+): BranchPaths => {
+  const folders = new Set<string>();
+  const drained = new Set<string>();
+  const filled = new Set<string>();
+  for (const [path, status] of changes) {
+    for (let end = path.lastIndexOf("/"); end > 0; end = path.lastIndexOf("/", end - 1)) {
+      const folder = path.slice(0, end);
+      folders.add(folder);
+      if (status === "D") drained.add(folder);
+      if (status === "A") filled.add(folder);
+    }
+  }
+  return { base, paths: new Map(changes), folders, drained, filled };
+};
+
+/** The folder that holds a file or folder, with its slash. Empty for the root. */
+const parentOf = (name: string) => name.slice(0, name.lastIndexOf("/", name.length - 2) + 1);
+
+/** The same changes under every name their paths have on either side of the renames. */
+const withOtherNames = (own: BranchPaths, renames: VcsDriver.VcsRenames): BranchPaths =>
+  renames.size === 0
+    ? own
+    : describeBranch(
+        own.base,
+        [...own.paths].flatMap(([path, status]) => {
+          const names = [path, ...(renames.get(path) ?? [])];
+          let folder = path;
+          do {
+            folder = parentOf(folder);
+            for (const other of renames.get(folder) ?? []) {
+              names.push(other + path.slice(folder.length));
+            }
+          } while (folder !== "");
+          return names.map((name) => [name, status] as const);
+        }),
+      );
+
+const share = (
+  a: ReadonlySet<string> | ReadonlyMap<string, string>,
+  b: ReadonlySet<string> | ReadonlyMap<string, string>,
+) => {
   const [fewer, more] = a.size < b.size ? [a, b] : [b, a];
-  for (const entry of fewer) if (more.has(entry)) return true;
+  for (const entry of fewer.keys()) if (more.has(entry)) return true;
   return false;
 };
 
-/**
- * Whether what two branches changed themselves can conflict: in the same path, with a file where
- * the other needs a folder, or with a file added to a folder the other moved. False needs no merge.
- */
-export const branchChangesMeet = (
-  { own: a }: VcsDriver.VcsBranchChanges,
-  { own: b }: VcsDriver.VcsBranchChanges,
-) =>
-  a === null ||
-  b === null ||
+const pathsMeet = (a: BranchPaths, b: BranchPaths) =>
   share(a.paths, b.paths) ||
   share(a.paths, b.folders) ||
   share(a.folders, b.paths) ||
   share(a.drained, b.filled) ||
   share(a.filled, b.drained);
+
+/**
+ * Whether what two branches changed themselves can conflict: in the same path, with a file where
+ * the other needs a folder, or with a file added to a folder the other moved. False needs no merge,
+ * once `renames` holds what the default branch renamed between their bases.
+ */
+export const branchChangesMeet = (
+  { own: a }: VcsDriver.VcsBranchChanges,
+  { own: b }: VcsDriver.VcsBranchChanges,
+  renames: VcsDriver.VcsRenames = new Map(),
+) =>
+  a === null ||
+  b === null ||
+  pathsMeet(a, b) ||
+  (renames.size > 0 &&
+    (pathsMeet(withOtherNames(a, renames), b) || pathsMeet(a, withOtherNames(b, renames))));
 
 /**
  * Merges two checkpoints in a throwaway repository that borrows the real one's objects. The user's
@@ -116,7 +168,7 @@ export const make = (
   identity: NodeJS.ProcessEnv,
 ): Pick<
   VcsDriver.VcsCheckpointOps,
-  "checkConflicts" | "readBranchChanges" | "checkBranchConflicts"
+  "checkConflicts" | "readBranchChanges" | "readRenames" | "checkBranchConflicts"
 > => {
   // Untraced: every call runs inside its operation's span.
   const gitFor = (operation: string) =>
@@ -344,28 +396,56 @@ export const make = (
     const mergeBase = yield* git(cwd, ["merge-base", head, ...defaultBranches], READ_ENV, /^/, 1);
     const base = mergeBase.stdout.trim();
     if (base === "") return changes(null);
-    const listed = yield* git(cwd, [...LIST_PATHS, "--name-status", base, commit], READ_ENV).pipe(
+    const listed = yield* git(cwd, [...LIST_CHANGES, "--no-renames", base, commit], READ_ENV).pipe(
       Effect.map((result) => result.stdout.split("\0")),
       Effect.catchTags({ VcsProcessOutputLimitError: () => Effect.succeed(null) }),
     );
     if (listed === null || listed.length > 2 * MAX_BRANCH_PATHS) return changes(null);
-
-    const paths = new Set<string>();
-    const folders = new Set<string>();
-    const drained = new Set<string>();
-    const filled = new Set<string>();
+    const paths: Array<readonly [string, string]> = [];
     for (let index = 0; index + 1 < listed.length; index += 2) {
-      const status = listed[index];
-      const changed = listed[index + 1] ?? "";
-      paths.add(changed);
-      let end = changed.lastIndexOf("/");
-      if (status === "D" && end > 0) drained.add(changed.slice(0, end));
-      for (; end > 0; end = changed.lastIndexOf("/", end - 1)) {
-        folders.add(changed.slice(0, end));
-        if (status === "A") filled.add(changed.slice(0, end));
+      paths.push([listed[index + 1]!, listed[index]!]);
+    }
+    return changes(describeBranch(base, paths));
+  }, orUnavailable);
+
+  const readChangesBetween = Effect.fnUntraced(function* (
+    git: ReturnType<typeof gitFor>,
+    { cwd, from, to }: { readonly cwd: string; readonly from: string; readonly to: string },
+  ) {
+    // Without a limit: Git does not say when it gave up, and a missed rename reads as no conflict.
+    const listed = yield* git(cwd, [...LIST_CHANGES, "-M", "-l0", from, to], READ_ENV);
+    const fields = listed.stdout.split("\0");
+    const paths = new Set<string>();
+    const renames = new Map<string, Set<string>>();
+    const link = (a: string, b: string) => {
+      renames.set(a, (renames.get(a) ?? new Set()).add(b));
+      renames.set(b, (renames.get(b) ?? new Set()).add(a));
+    };
+    for (let index = 0; index + 1 < fields.length; index += 2) {
+      const path = fields[index + 1]!;
+      paths.add(path);
+      if (!fields[index]!.startsWith("R")) continue;
+      index += 1;
+      const renamed = fields[index + 1]!;
+      paths.add(renamed);
+      link(path, renamed);
+      // The folders moved with it, up to where their own names differ, as Git's merge sees it.
+      let [a, b] = [parentOf(path), parentOf(renamed)];
+      while (a !== b) {
+        link(a, b);
+        const [aboveA, aboveB] = [parentOf(a), parentOf(b)];
+        if (a.slice(aboveA.length) !== b.slice(aboveB.length)) break;
+        [a, b] = [aboveA, aboveB];
       }
     }
-    return changes({ base, paths, folders, drained, filled });
+    return { paths, renames };
+  });
+
+  const readRenames: VcsDriver.VcsCheckpointOps["readRenames"] = Effect.fn(
+    "GitVcsDriver.checkpoints.readRenames",
+  )(function* (input) {
+    const git = gitFor("GitVcsDriver.checkpoints.readRenames");
+    return (yield* readChangesBetween(git, input)).renames;
   }, orUnavailable);
 
   const checkBranchConflicts: VcsDriver.VcsCheckpointOps["checkBranchConflicts"] = Effect.fn(
@@ -380,20 +460,23 @@ export const make = (
     if (check._tag !== "Conflicts" || ownA === null || ownB === null || ownA.base === ownB.base) {
       return check;
     }
-    const byBoth = (path: string) => ownA.paths.has(path) && ownB.paths.has(path);
-    if (check.paths.every(byBoth)) return check;
-    const between = yield* gitFor("GitVcsDriver.checkpoints.checkBranchConflicts")(
-      cwd,
-      [...LIST_PATHS, "--name-only", ownA.base, ownB.base],
-      READ_ENV,
+    if (check.paths.every((path) => ownA.paths.has(path) && ownB.paths.has(path))) return check;
+    const defaultBranch = yield* readChangesBetween(
+      gitFor("GitVcsDriver.checkpoints.checkBranchConflicts"),
+      { cwd, from: ownA.base, to: ownB.base },
     );
-    const changedByDefaultBranch = new Set(between.stdout.split("\0"));
+    const [namesA, namesB] = [
+      withOtherNames(ownA, defaultBranch.renames).paths,
+      withOtherNames(ownB, defaultBranch.renames).paths,
+    ];
     // Left out only with proof: a conflict nobody is told about is worse than one too many.
-    const paths = check.paths.filter((path) => byBoth(path) || !changedByDefaultBranch.has(path));
+    const paths = check.paths.filter(
+      (path) => (namesA.has(path) && namesB.has(path)) || !defaultBranch.paths.has(path),
+    );
     return paths.length === 0
       ? ({ _tag: "Clean" } as const)
       : ({ _tag: "Conflicts", paths } as const);
   }, orUnavailable);
 
-  return { checkConflicts, readBranchChanges, checkBranchConflicts };
+  return { checkConflicts, readBranchChanges, readRenames, checkBranchConflicts };
 };

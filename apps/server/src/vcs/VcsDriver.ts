@@ -128,8 +128,9 @@ export interface VcsConflictSide {
   readonly checkpointRef: CheckpointRef;
   /**
    * The checkpoint where this side's thread was forked from the other's, or where both left the
-   * same thread. Counts only when both sides have one: edits made before it are then shared, not
-   * conflicting. Leave it out once the side was rewound to before it.
+   * same thread. Counts only when both sides have one and still contain the commit it was taken on:
+   * edits made before it are then shared, not conflicting. Leave it out once the side was rewound to
+   * before it, or works in another folder.
    */
   readonly forkPointRef?: CheckpointRef;
 }
@@ -183,16 +184,25 @@ export interface VcsBranchChanges {
   readonly own: {
     /** The newest commit of the remote's default branch that this branch contains. */
     readonly base: string;
-    /** Changed since `base`, committed or not. A renamed file has both its names here. */
-    readonly paths: ReadonlySet<string>;
+    /**
+     * Changed since `base`, committed or not, with Git's letter for what happened. A renamed file
+     * has both its names here, one deleted and one added.
+     */
+    readonly paths: ReadonlyMap<string, string>;
     /** Every folder above `paths`. */
     readonly folders: ReadonlySet<string>;
-    /** Folders that lost a file of their own, as a moved folder does. */
+    /** Every folder above a deleted file. One that moved is among them. */
     readonly drained: ReadonlySet<string>;
     /** Every folder above an added file. */
     readonly filled: ReadonlySet<string>;
   } | null;
 }
+
+/**
+ * The other names files and folders have in one of two commits, by the name in the other. A folder
+ * ends with a slash; the root is empty.
+ */
+export type VcsRenames = ReadonlyMap<string, ReadonlySet<string>>;
 
 export interface VcsCheckBranchConflictsInput {
   /** Any work tree of the repository. */
@@ -269,12 +279,26 @@ export interface VcsCheckpointOps {
   readonly listAuthoredPaths: (
     input: VcsListAuthoredPathsInput,
   ) => Effect.Effect<ReadonlySet<string> | null, VcsError>;
+  /**
+   * The folder each checkpoint was taken in, by ref; its thread can work elsewhere by now. Without
+   * the refs that are not in this repository, or older than this record.
+   */
+  readonly readCaptureFolders: (input: {
+    readonly cwd: string;
+    readonly checkpointRefs: ReadonlyArray<CheckpointRef>;
+  }) => Effect.Effect<ReadonlyMap<string, string>, VcsError>;
   /** Merges two checkpoints of one repository without writing to it or running its programs. */
   readonly checkConflicts: (input: VcsCheckConflictsInput) => Effect.Effect<VcsConflictCheck>;
   /** Reads refs and trees only, and never fetches. */
   readonly readBranchChanges: (
     input: Pick<VcsRestoreCheckpointInput, "cwd" | "checkpointRef">,
   ) => Effect.Effect<VcsBranchChanges | VcsConflictsUnavailable>;
+  /** Between two commits, as far as Git can tell from the files. */
+  readonly readRenames: (input: {
+    readonly cwd: string;
+    readonly from: string;
+    readonly to: string;
+  }) => Effect.Effect<VcsRenames | VcsConflictsUnavailable>;
   /**
    * `checkConflicts` without the paths where one branch only meets what the default branch changed
    * after the other left it. Merging either branch with the default branch shows those too.
