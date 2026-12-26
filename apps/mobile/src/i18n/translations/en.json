@@ -6611,6 +6611,7 @@
   "4f612bf1873cfdc6": "Retrying…",
   "4e7c2a355bae7758": ["Subagent of ", ["title"]],
   "ce5255daa2d6b367": ["Needs you, ", ["count"], " waiting"],
+  "70540584f05e1cb3": "No longer waits",
   "96917dec4e7fc758": "Your answer was not sent. Try again.",
   "6dc6e15aee107fc5": ["From ", ["origin"]],
   "41205c2f80ac7c09": "Could not resume thread",

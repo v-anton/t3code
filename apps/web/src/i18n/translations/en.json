@@ -9457,6 +9457,7 @@
   "7e9e2da1d280b2e8": ["Side chat of ", ["title"]],
   "4e7c2a355bae7758": ["Subagent of ", ["title"]],
   "ce5255daa2d6b367": ["Needs you, ", ["count"], " waiting"],
+  "70540584f05e1cb3": "No longer waits",
   "96917dec4e7fc758": "Your answer was not sent. Try again.",
   "1c4e8f979f5fe1f0": "Listening",
   "9eef6c4b1c023fee": ["Enable ", ["title"]],

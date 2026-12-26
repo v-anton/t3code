@@ -65,6 +65,10 @@ export const needsYouLabel = (count: number, resolve: M = mSource): string =>
 export const needsYouBadge = (count: number): string | null =>
   count === 0 ? null : count > 99 ? "99+" : String(count);
 
+/** What a row says in place of what its entry asked, once that takes no answer any more. */
+export const noLongerWaitsMessage = (resolve: M = mSource): string =>
+  resolve(msg({ context: "a request that is over" })`No longer waits`);
+
 /** For an answer that stopped on its way without saying why. */
 export const answerNotSentMessage = (resolve: M = mSource): string =>
   resolve(msg("Your answer was not sent. Try again."));
