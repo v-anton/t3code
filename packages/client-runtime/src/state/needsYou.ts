@@ -18,6 +18,7 @@ import type {
   WorkflowRunsSnapshot,
   WorkflowRunsSubscribeInput,
 } from "@t3tools/contracts/workflow";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -92,8 +93,7 @@ export type NeedsYouEntry =
       readonly run: WorkflowRun;
     });
 
-/** What the user reads before they answer, for the kinds the list has no room for. */
-export type NeedsYouBody =
+type BodyContent =
   | { readonly kind: "approval"; readonly approval: ThreadPendingApproval }
   | { readonly kind: "question"; readonly question: ThreadPendingUserInput }
   | {
@@ -102,6 +102,12 @@ export type NeedsYouBody =
     }
   | { readonly kind: "link"; readonly item: LinkRequestItem }
   | { readonly kind: "guest"; readonly threadId: ThreadId; readonly share: ThreadGuestShare };
+
+/** What the user reads before they answer, for the kinds the list has no room for. */
+export type NeedsYouBody = BodyContent & {
+  /** When this client had it to show, in epoch ms. */
+  readonly readAt: number;
+};
 
 const entryId = (...parts: ReadonlyArray<string>) => JSON.stringify(parts);
 
@@ -246,7 +252,7 @@ interface BodyInput {
 function requestBody(
   projection: OrchestrationV2ThreadProjection,
   requestId: RuntimeRequestId,
-): NeedsYouBody | null {
+): BodyContent | null {
   const { approvals, userInputs } = derivePendingThreadRequests(projection);
   const approval = approvals.find((candidate) => candidate.requestId === requestId);
   if (approval !== undefined) return { kind: "approval", approval };
@@ -269,14 +275,18 @@ const readBody = Effect.fn("needsYou.readBody")(function* (
       : { threadId, fields: ["runtimeRequests", "turnItems"], pendingRequestsOnly: true };
   const projection = yield* request(ORCHESTRATION_V2_WS_METHODS.getThreadProjection, input);
   const share = projection.thread.guestShare;
-  const body =
+  const before = Option.getOrNull(previous);
+  const content =
     requestId !== undefined
       ? requestBody(projection, requestId)
       : share != null && pendingGuestMessageCount(share) > 0
         ? { kind: "guest" as const, threadId, share }
         : null;
   // Read again after a reconnect, an entry that is over keeps showing what it asked.
-  return body ?? Option.getOrNull(previous);
+  if (content === null) return before;
+  const body = { ...content, readAt: yield* Clock.currentTimeMillis };
+  // One that asks the same has been on screen since it was first read.
+  return before !== null && sameData(before, { ...body, readAt: before.readAt }) ? before : body;
 });
 
 const NO_BODY = Atom.make(AsyncResult.success<NeedsYouBody | null>(null)).pipe(

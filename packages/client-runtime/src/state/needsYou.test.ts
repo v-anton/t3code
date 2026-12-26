@@ -496,7 +496,20 @@ describe("what waits on the user", () => {
         pendingRequestsOnly: true,
       });
       const body = Option.getOrThrow(yield* Stream.runHead(bodyOf(two!)));
-      expect(body).toMatchObject({ kind: "approval", approval: { requestId: "two" } });
+      const readAt = yield* Clock.currentTimeMillis;
+      expect(body).toMatchObject({ kind: "approval", approval: { requestId: "two" }, readAt });
+      // Read again, as after a reconnect, it says the same and has been on screen all along.
+      yield* TestClock.adjust("1 second");
+      queue.registry.refresh(queue.atoms.bodyAtom(two!));
+      yield* Queue.take(queue.requests);
+      const readAgain = yield* AtomRegistry.toStream(
+        queue.registry,
+        queue.atoms.bodyAtom(two!),
+      ).pipe(
+        Stream.filter((result) => result._tag === "Success" && !result.waiting),
+        Stream.runHead,
+      );
+      expect(Option.getOrNull(AsyncResult.value(Option.getOrThrow(readAgain)))).toBe(body);
 
       const share = (texts: ReadonlyArray<string>) =>
         SubscriptionRef.set(queue.projection, {
@@ -613,8 +626,10 @@ const unreachable = (reached: NeedsYouEntry): NeedsYouEntry => ({
 const approvalBody = (
   id = "a",
   responseCapability: "live" | "not_resumable" = "live",
+  readAt = 0,
 ): NeedsYouBody => ({
   kind: "approval",
+  readAt,
   approval: {
     requestId: RuntimeRequestId.make(id),
     requestKind: "command",
@@ -802,6 +817,7 @@ describe("the queue's focus and answers", () => {
     const undated = apply(open(guest(2, null), b), sending("guest"), answered("guest", 1_000));
     const holding = (...minutes: ReadonlyArray<number>): NeedsYouBody => ({
       kind: "guest",
+      readAt: 0,
       threadId: ThreadId.make("guest"),
       share: {
         messages: minutes.map((minute) => ({ status: "pending", submittedAt: iso(minute) })),
@@ -877,6 +893,10 @@ describe("the queue's focus and answers", () => {
     expect(needsYouKeyAction(next, press, approvalBody("b"), later + 500)).toEqual({
       type: "allow",
     });
+    // It took longer to load than the focus had to rest, so nobody has read it yet either.
+    const slow = approvalBody("b", "live", later + 800);
+    expect(needsYouKeyAction(next, press, slow, later + 1_299)).toBeNull();
+    expect(needsYouKeyAction(next, press, slow, later + 1_300)).toEqual({ type: "allow" });
 
     const offline = apply(start, list(1, unreachable(a), b));
     expect(offline.focused?.id).toBe("a");

@@ -6,8 +6,8 @@ import { nextFocusKey, stepFocusKey } from "../listFocus.ts";
 import { compareNeedsYouEntries, type NeedsYouBody, type NeedsYouEntry } from "./needsYou.ts";
 
 /**
- * How long answers are ignored once focus moves by itself. A second press lands within this time
- * on a request nobody has read yet.
+ * How long answers are ignored once focus moves by itself or a request comes on screen. A second
+ * press lands within this time on a request nobody has read yet.
  */
 const SETTLE_MS = 500;
 
@@ -31,7 +31,7 @@ export interface NeedsYouSession {
   readonly errors: ReadonlyMap<string, string>;
   /** What the user typed, by entry. The apps drop a request's draft once the request is over. */
   readonly typed: ReadonlyMap<string, string>;
-  /** Answers count from this moment, in epoch ms. */
+  /** The focus counts as rested from this moment, in epoch ms. See `needsYouAnswersFrom`. */
   readonly answersFrom: number;
 }
 
@@ -354,6 +354,15 @@ function isBodyOf(entry: NeedsYouEntry, body: NeedsYouBody): boolean {
   }
 }
 
+/**
+ * From when answers count, in epoch ms: the focus has rested and what it asks has been on screen.
+ * Buttons look inactive until then.
+ */
+export const needsYouAnswersFrom = (
+  session: NeedsYouSession,
+  body: NeedsYouBody | null | undefined,
+): number => Math.max(session.answersFrom, body == null ? 0 : body.readAt + SETTLE_MS);
+
 /** Whether the focused entry can be answered now: it waits, it has been read, and focus rested. */
 export function needsYouTakesAnswer(
   session: NeedsYouSession,
@@ -361,9 +370,8 @@ export function needsYouTakesAnswer(
   now: number,
 ): boolean {
   const { focused } = session;
-  if (focused === null || needsYouFocusStatus(session) !== "open" || now < session.answersFrom) {
-    return false;
-  }
+  if (focused === null || needsYouFocusStatus(session) !== "open") return false;
+  if (now < needsYouAnswersFrom(session, body)) return false;
   switch (focused.kind) {
     case "approval":
     case "question":
@@ -426,7 +434,7 @@ export function needsYouKeyAction(
           : null;
   if (repeat || (answer === null && key !== "Enter")) return null;
   if (needsYouFocusStatus(session) === "gone") {
-    return target === "text" || now < session.answersFrom ? null : { type: "next" };
+    return target === "text" || now < needsYouAnswersFrom(session, body) ? null : { type: "next" };
   }
   if (answer === null) return session.focused === null ? null : { type: "open" };
   return needsYouTakesAnswer(session, body, now) ? answer : null;
