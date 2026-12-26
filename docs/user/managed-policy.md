@@ -134,7 +134,7 @@ When `maxRuntimeMode` is set, users cannot modify provider launch settings (`bin
 
 `{ "preset": "off" }` [turns T3 tools off](./permission-modes.md#turn-t3-tools-off): agents get no T3 MCP server and no instructions about it, and messages and workflow steps that need a typed result are refused.
 
-It does not limit an agent's shell, its provider's tools or other MCP servers. No preset includes tools that schedule tasks or change projects, MCP servers and environment settings. To keep those, name them in `allow`.
+It does not limit an agent's shell, its provider's tools or other MCP servers. No preset includes tools that schedule tasks or change projects, MCP servers and environment settings. To keep those, name them in `allow`. With `"paths": "workspace"` they are refused even then, because they can start work in another folder.
 
 ### Clients and T3 Connect
 

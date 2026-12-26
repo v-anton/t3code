@@ -84,7 +84,8 @@ model.
     own.
   - Work that T3 starts later with modes of its own (schedules, project scripts, MCP servers,
     environment settings) has no caller to inherit from. Only the managed policy's profile, which
-    holds that work too, can allow it.
+    holds that work too, can allow it. With `paths` it cannot, because that rule would keep such
+    work to its own folder and not to the caller's.
   - The profile is read on every request and never stored in the credential, so a change holds from
     the next call without a new session.
   - A profile that cannot be read refuses every tool. That includes a `settings.json` that fails to
@@ -98,8 +99,8 @@ model.
   - `paths: "workspace"` compares real paths, and T3 opens the file without following links and
     checks what it opened. It refuses a file with a second hard link, and a browser upload, because
     another process opens that file after the check. A caller under it starts and drives work only in
-    its own workspace, in a new worktree of the project, or in threads it started, since an agent
-    working elsewhere would open the files for it.
+    its own workspace, in a new worktree of the project, or in threads that it or one of its threads
+    started, since an agent working elsewhere would open the files for it.
   - T3's own follower of a task on a linked environment has no caller, so it has no profile. A cancel
     under a profile therefore fails unless that environment confirms it, and is never left to the
     follower. Stopping a thread still stops the tasks it delegated there, because that only ends work.

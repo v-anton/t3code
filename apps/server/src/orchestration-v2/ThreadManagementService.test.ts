@@ -1589,20 +1589,19 @@ it.effect("stops nothing in a thread its caller's T3 tool profile does not cover
       createdBy: "user",
       creationSource: "web",
     });
-    for (const stop of [
-      Effect.ignore(threads.forceStopThread({ threadId })),
-      Effect.ignore(threads.stopWorkflow({ threadId, subagentId: NodeId.make("node:workflow") })),
-    ]) {
-      const refused = yield* Ref.make<string | undefined>(undefined);
-      yield* stop.pipe(
-        Effect.provideService(CapabilityLimit, {
-          ceiling: [{ source: "thread", profile: { preset: "implementer" } }],
-          refused,
-        }),
-      );
-      expect(yield* Ref.get(refused)).toContain("T3 tool profile does not allow");
-    }
+    const refused = yield* Ref.make<string | undefined>(undefined);
+    const limited = Effect.provideService(CapabilityLimit, {
+      ceiling: [{ source: "thread" as const, profile: { preset: "implementer" as const } }],
+      refused,
+    });
+    yield* threads.forceStopThread({ threadId }).pipe(limited, Effect.ignore);
+    expect(yield* Ref.getAndSet(refused, undefined)).toContain("T3 tool profile does not allow");
     expect(killed).toBe(false);
+    const stopped = yield* threads
+      .stopWorkflow({ threadId, subagentId: NodeId.make("node:workflow") })
+      .pipe(limited, Effect.flip);
+    expect(stopped).toMatchObject({ reason: "unavailable" });
+    expect(yield* Ref.get(refused)).toContain("T3 tool profile does not allow");
   }).pipe(Effect.provide(layer));
 });
 
