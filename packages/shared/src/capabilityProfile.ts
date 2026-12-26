@@ -123,8 +123,8 @@ const OWNER: Readonly<Record<CapabilitySource, string>> = {
 };
 
 const WAY_OUT: Readonly<Record<CapabilitySource, string>> = {
-  thread: "the user can change it in the thread's menu",
-  provider: "the user can change it in Settings → Providers",
+  thread: "the user can change it under T3 tools in the thread's menu or settings",
+  provider: "the user can change it under T3 tools in Settings → Providers",
   organization: "an administrator can change it",
   link: "the user can change it on that thread",
   unreadable: "they can check that T3 Code's settings.json is valid, then try again",
