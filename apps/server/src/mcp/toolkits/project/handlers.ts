@@ -355,6 +355,29 @@ const notifyWhenLaunchEnds = Effect.fn("mcp.notifyWhenLaunchEnds")(
   (effect) => effect.pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid),
 );
 
+/** What refuses a new launch, asked before the launch makes a project, a folder or a worktree. */
+const assertLaunchable = Effect.fnUntraced(function* (
+  input: Tool.Parameters<typeof ProjectToolkit.tools.t3_thread_launch>,
+) {
+  const context = yield* readCaller();
+  const { capabilityProfiles } = yield* requestedProfiles(input.capabilityProfile);
+  yield* assertStartedProfiles(context.scope, capabilityProfiles);
+  if (input.modelSelection !== undefined)
+    yield* refuseModePickOf(context, input.modelSelection, context.caller?.modelSelection);
+  const { profiled } = context.scope;
+  if (
+    profiled?.workspace === undefined ||
+    pathLimit(profiled.ceiling) === undefined ||
+    input.workspaceStrategy?.type === "existing_worktree"
+  ) {
+    return;
+  }
+  // No project has no Git, so every thread there gets a folder of its own.
+  const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
+  if (yield* folders.isScratchProject(profiled.workspace.projectId))
+    return yield* ToolFailures.profileRefusal(ELSEWHERE, "workspace_paths");
+});
+
 const launchesThread = McpToolAccess.startsThreads(
   (input: Tool.Parameters<typeof ProjectToolkit.tools.t3_thread_launch>) => input,
   (input, { runtimeMode, interactionMode, linkOrigin }) =>
@@ -424,6 +447,14 @@ const launchesThread = McpToolAccess.startsThreads(
           message:
             "scratch:true picks its own project and folder; omit projectId and workspaceStrategy.",
         });
+      // A retry of an accepted launch replays it: it keeps the model it started
+      // with and skips the checks only a new launch needs, which the project
+      // may no longer pass, such as a base branch deleted since.
+      const launched =
+        input.clientRequestId === undefined
+          ? null
+          : yield* context.threads.getThreadShell(threadId).pipe(Effect.mapError(unavailable));
+      if (launched === null) yield* assertLaunchable(input);
       const projectId =
         input.scratch === true
           ? (yield* ManagedProjectFolders.ManagedProjectFolders.pipe(
@@ -437,13 +468,6 @@ const launchesThread = McpToolAccess.startsThreads(
               ),
             )).projectId
           : yield* resolveProjectId(context, input.projectId);
-      // A retry of an accepted launch replays it: it keeps the model it started
-      // with and skips the checks only a new launch needs, which the project
-      // may no longer pass, such as a base branch deleted since.
-      const launched =
-        input.clientRequestId === undefined
-          ? null
-          : yield* context.threads.getThreadShell(threadId).pipe(Effect.mapError(unavailable));
       const launchedModel =
         launched === null || launched.deletedAt !== null ? undefined : launched.modelSelection;
       const replaying = launchedModel !== undefined;
@@ -810,22 +834,7 @@ export const layer = McpToolAccess.toLayer("orchestration", ProjectToolkit, {
             .pipe(Effect.mapError(unavailable));
           yield* assertFirstRequest(made !== null);
         }
-        const requested = yield* requestedProfiles(input.capabilityProfile);
-        yield* assertStartedProfiles(context.scope, requested.capabilityProfiles);
-        if (input.modelSelection !== undefined)
-          yield* refuseModePickOf(context, input.modelSelection, context.caller?.modelSelection);
-        const { profiled } = context.scope;
-        if (
-          profiled?.workspace === undefined ||
-          pathLimit(profiled.ceiling) === undefined ||
-          input.workspaceStrategy?.type !== "worktree"
-        ) {
-          return {};
-        }
-        // No project has no Git, so the launch would make a folder of its own instead.
-        const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
-        if (yield* folders.isScratchProject(profiled.workspace.projectId))
-          return yield* ToolFailures.profileRefusal(ELSEWHERE, "workspace_paths");
+        yield* assertLaunchable(input);
         return {};
       }),
     ),

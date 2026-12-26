@@ -933,21 +933,8 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
   }
 }
 
-const changesQueue = (command: OrchestrationV2ServerCommand): boolean => {
-  switch (command.type) {
-    case "queue.resume":
-    case "queued-message.promote-to-steer":
-    case "queued-run.start":
-    case "queued-run.reorder":
-    case "queued-run.cancel":
-    case "queued-run.edit":
-    // Archiving cancels every message still waiting.
-    case "thread.archive":
-      return true;
-    default:
-      return false;
-  }
-};
+/** "queue.resume" and each "queued-…" command: what one does to a message can move the ones behind it. */
+const isQueueCommand = (command: OrchestrationV2ServerCommand) => command.type.startsWith("queue");
 
 // Validate before resolving the request: adapters may otherwise coerce unusable answers.
 const decodeUserInputAnswers = Schema.decodeUnknownEffect(
@@ -7464,11 +7451,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   const refuseQueueOutsideCapabilityLimit = Effect.fn(
     "orchestrationV2.dispatch.refuseQueueOutsideCapabilityLimit",
-  )(function* (command: OrchestrationV2ServerCommand, threadId: ThreadId) {
+  )(function* (command: OrchestrationV2ServerCommand, threadId: ThreadId, runId?: RunId) {
     const caller = yield* CapabilityLimit;
     if (caller === undefined) return;
     const { thread, runs } = yield* projectionStore
-      .getThreadRecords(threadId, ["runs"], { runStatuses: ["queued"] })
+      .getThreadRecords(threadId, ["runs"], {
+        runStatuses: ["queued"],
+        ...(runId === undefined ? {} : { runIds: [runId] }),
+      })
       .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
     const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
     const reason = queueCapabilityRefusal(caller, thread, runs, (target) =>
@@ -7522,6 +7512,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         if (event.payload.status === "queued") {
           yield* refuseQueueOutsideCapabilityLimit(command, event.threadId);
         }
+      }
+      // No command may change a message that waits for a broader provider: archiving and settling
+      // cancel them. Stopping holds the queue, and stays open to anyone who may act on the thread.
+      if (event.type === "run.updated" && command.type !== "thread.stop") {
+        yield* refuseQueueOutsideCapabilityLimit(command, event.threadId, event.payload.id);
       }
     }
     return planned.events;
@@ -20113,8 +20108,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           const changed = yield* findThread(changedId);
           if (changed === null) continue;
           yield* refuseOutsideCapabilityLimit(command, changed);
-          if (changesQueue(command)) yield* refuseQueueOutsideCapabilityLimit(command, changedId);
         }
+        if (isQueueCommand(command)) yield* refuseQueueOutsideCapabilityLimit(command, threadId);
       }
     }
 

@@ -93,8 +93,9 @@ model.
     environment that does not advertise `mcpCapabilityProfileHeader` is refused before the call.
   - A queued message that names no model runs on the provider that the messages before it leave the
     thread on. One waiting message for a provider outside the caller's profile therefore closes the
-    whole queue to that caller, archiving included, since it cancels them. Stopping a thread only
-    holds its queue, so the profile allows it.
+    whole queue to that caller. The thread lock also refuses any other planned change to such a
+    message, since archiving and settling cancel them. Stopping a thread only holds its queue, so
+    the profile allows it.
   - `t3_submit_output` is never refused, because a run that owes a result could not end without it.
   - `paths: "workspace"` compares real paths, and T3 opens the file without following links and
     checks what it opened. It refuses a file with a second hard link, and a browser upload, because

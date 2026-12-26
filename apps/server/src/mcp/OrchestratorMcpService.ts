@@ -3043,6 +3043,30 @@ const make = Effect.gen(function* () {
     return task;
   });
 
+  const assertStartable: OrchestratorMcpServiceShape["assertStartable"] = Effect.fn(
+    "OrchestratorMcpService.assertStartable",
+  )(function* (scope, input) {
+    const { parent } = yield* loadThreadCaller(scope, "This tool");
+    if (PeerForwarding.remoteTarget(scope, input.target?.environmentId) === undefined) {
+      const cwd = yield* parentWorkspaceCwd(parent);
+      yield* resolveTarget({
+        parent,
+        target: input.target,
+        providers: withWorkspaceModels(yield* loadProviders, cwd),
+      }).pipe(
+        // The call checks a provider again before it gives up on one, so only a mode is final.
+        Effect.catchIf(
+          ({ code }) => code !== "runtime_mode_escalation_denied",
+          () => Effect.void,
+        ),
+      );
+    }
+    yield* resolveRuntimeMode(parent.thread.runtimeMode, input.runtimeMode);
+    yield* resolveInteractionMode(parent.thread.interactionMode, input.interactionMode);
+    const { capabilityProfiles } = yield* requestedProfiles(input.capabilityProfile);
+    yield* assertStartedProfiles(scope, capabilityProfiles);
+  });
+
   return OrchestratorMcpService.of({
     scheduleTask: Effect.fn("OrchestratorMcpService.scheduleTask")(function* (scope, input) {
       const { parent, limits } = yield* loadCaller(scope, ["runs"]);
@@ -3615,27 +3639,7 @@ const make = Effect.gen(function* () {
         return (yield* scheduledTaskMadeBy(scope, requestKey)) !== undefined;
       },
     ),
-    assertStartable: Effect.fn("OrchestratorMcpService.assertStartable")(function* (scope, input) {
-      const { parent } = yield* loadThreadCaller(scope, "This tool");
-      if (PeerForwarding.remoteTarget(scope, input.target?.environmentId) === undefined) {
-        const cwd = yield* parentWorkspaceCwd(parent);
-        yield* resolveTarget({
-          parent,
-          target: input.target,
-          providers: withWorkspaceModels(yield* loadProviders, cwd),
-        }).pipe(
-          // The call checks a provider again before it gives up on one, so only a mode is final.
-          Effect.catchIf(
-            ({ code }) => code !== "runtime_mode_escalation_denied",
-            () => Effect.void,
-          ),
-        );
-      }
-      yield* resolveRuntimeMode(parent.thread.runtimeMode, input.runtimeMode);
-      yield* resolveInteractionMode(parent.thread.interactionMode, input.interactionMode);
-      const { capabilityProfiles } = yield* requestedProfiles(input.capabilityProfile);
-      yield* assertStartedProfiles(scope, capabilityProfiles);
-    }),
+    assertStartable,
     delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, input) {
       const title = firstLineTitle(input.title);
       const environmentId =
@@ -4101,6 +4105,14 @@ const make = Effect.gen(function* () {
         const providers = yield* loadProviders;
         const cwd = yield* parentWorkspaceCwd(parent);
         const key = yield* requestKey(input.clientRequestId);
+        // A thread refused later in the list must not leave the ones before it running.
+        for (const [index, request] of input.threads.entries()) {
+          const operation = "create-thread";
+          const commandId = stableCommandId({ scope, requestKey: key, operation, index });
+          if (!(yield* threadManagement.hasReceipt(commandId))) {
+            yield* assertStartable(callerScope, request);
+          }
+        }
         const created = yield* Effect.forEach(
           input.threads,
           (request, index) =>

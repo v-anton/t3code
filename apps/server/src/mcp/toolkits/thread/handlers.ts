@@ -195,14 +195,15 @@ const threadGroupsOn = McpInvocationContext.McpInvocationContext.pipe(
  * Archiving a thread, or bringing it back, takes its side chats along, and archiving cancels what
  * waits in their queues. The agent's own thread is archived after its turn, too late to say no.
  */
-const archivesUnderProfile = Effect.fnUntraced(function* (
+const closesUnderProfile = Effect.fnUntraced(function* (
   threadId: ThreadId | undefined,
-  action: "archive" | "unarchive",
+  action: "archive" | "unarchive" | "settle",
 ) {
   const { profiled } = yield* McpInvocationContext.McpInvocationContext;
   if (profiled === undefined) return {};
   const { projection, ...context } = yield* readThread(threadId, ["contextTransfers"]);
-  if (action === "archive") yield* assertQueueUnderProfile(context, projection.thread.id);
+  if (action !== "unarchive") yield* assertQueueUnderProfile(context, projection.thread.id);
+  if (action === "settle") return {};
   for (const { type, sourceThreadId, targetThreadId } of projection.contextTransfers) {
     if (type !== "fork" || sourceThreadId !== projection.thread.id) continue;
     const shell = yield* context.threads
@@ -576,7 +577,9 @@ export const layer = McpToolAccess.toLayer("orchestration", ThreadToolkit, {
         const { threads, projection, caller } = yield* readThread(input.threadId);
         const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
         const byOwnAgent = caller?.id === projection.thread.id;
-        if (input.action === "archive") yield* archivesUnderProfile(input.threadId, input.action);
+        if (input.action === "archive" || input.action === "settle") {
+          yield* closesUnderProfile(input.threadId, input.action);
+        }
         if (input.action === "settle" || (input.action === "archive" && byOwnAgent)) {
           return yield* threads
             .closeThread({ ...common, action: input.action, byOwnAgent })
@@ -614,8 +617,8 @@ export const layer = McpToolAccess.toLayer("orchestration", ThreadToolkit, {
       }),
     ),
     (input) =>
-      input.action === "archive" || input.action === "unarchive"
-        ? archivesUnderProfile(input.threadId, input.action)
+      input.action === "archive" || input.action === "unarchive" || input.action === "settle"
+        ? closesUnderProfile(input.threadId, input.action)
         : Effect.succeed({}),
   ),
   t3_thread_group: writesThread((input) =>
