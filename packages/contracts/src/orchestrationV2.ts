@@ -381,26 +381,25 @@ export const OrchestrationV2ProviderTurnTokenUsage = Schema.Struct({
 export type OrchestrationV2ProviderTurnTokenUsage =
   typeof OrchestrationV2ProviderTurnTokenUsage.Type;
 
+const MergeBackForkTurns = {
+  /** The fork's turn the merge-back goes up to. */
+  forkTurn: PositiveInt,
+  /** The fork's turns after that one, which are left out: running, failed, or not asked for. */
+  laterTurns: NonNegativeInt,
+};
+
 /**
  * What a merge-back found when it was asked for the fork's file changes. The patch itself is not
- * stored: `fromRef` and `toRef` are the target's own refs for the fork point and the merged-back
- * run, and the patch is read between them.
+ * stored: `fromRef` and `toRef` are the target's own refs, and a diff between them is exactly what
+ * the fork changed since its fork point.
  */
 export const OrchestrationV2MergeBackChanges = Schema.Union([
   Schema.Struct({
     status: Schema.Literal("carried"),
+    ...MergeBackForkTurns,
     fromRef: CheckpointRef,
     toRef: CheckpointRef,
-    /** The first files, up to a size every client can load; `fileCount` counts them all. */
-    files: Schema.Array(
-      Schema.Struct({
-        path: Schema.NonEmptyString,
-        previousPath: Schema.optional(Schema.NonEmptyString),
-        additions: NonNegativeInt,
-        deletions: NonNegativeInt,
-        binary: Schema.optional(Schema.Literal(true)),
-      }),
-    ),
+    /** Files the fork changed, without those only commits of the target brought it. */
     fileCount: PositiveInt,
     /**
      * Whether the changes would merge into the target's files as saved after its turn `targetTurn`,
@@ -432,14 +431,16 @@ export const OrchestrationV2MergeBackChanges = Schema.Union([
       }),
     ]),
   }),
-  /** The fork's turns changed no files. */
-  Schema.Struct({ status: Schema.Literal("unchanged") }),
+  /** The fork's turns changed no files, or the target's commits have all of it. */
+  Schema.Struct({ status: Schema.Literal("unchanged"), ...MergeBackForkTurns }),
   /** Both threads work in one folder, so the target already has the fork's files. */
   Schema.Struct({ status: Schema.Literal("same_checkout") }),
   Schema.Struct({
     status: Schema.Literal("unavailable"),
     reason: Schema.Literals([
       "several_repositories",
+      /** It moved into the target's folder, which does not bring its files along. */
+      "no_longer_isolated",
       /** The target's repository has no saved files of the fork point or of the merged-back run. */
       "not_saved",
       "failed",

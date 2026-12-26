@@ -114,6 +114,17 @@ export interface VcsListAuthoredPathsInput {
   readonly range?: VcsCheckpointRange;
   /** Compares from `fromCheckpointRef` itself, not from where a turn began after a branch switch. */
   readonly startsAtFrom?: boolean;
+  /** Leaves out what commits that `cwd`'s HEAD holds changed. For checkpoints of another worktree. */
+  readonly exceptHead?: boolean;
+}
+
+export interface VcsWriteDiffBaseInput {
+  readonly cwd: string;
+  readonly fromCheckpointRef: CheckpointRef;
+  readonly toCheckpointRef: CheckpointRef;
+  /** From the repository root, as a diff of the two names them; a rename needs both its names. */
+  readonly paths: ReadonlySet<string>;
+  readonly baseRef: CheckpointRef;
 }
 
 export interface VcsDeleteCheckpointRefsInput {
@@ -240,6 +251,11 @@ export interface VcsCheckpointOps {
   readonly listAuthoredPaths: (
     input: VcsListAuthoredPathsInput,
   ) => Effect.Effect<ReadonlySet<string> | null, VcsError>;
+  /**
+   * Saves `toCheckpointRef`'s files as `baseRef`, with `paths` as `fromCheckpointRef` has them. A
+   * plain diff from it then shows those paths alone, also once no history tells who changed what.
+   */
+  readonly writeDiffBase: (input: VcsWriteDiffBaseInput) => Effect.Effect<void, VcsError>;
   /** Merges two checkpoints of one repository without writing to it or running its programs. */
   readonly checkConflicts: (input: VcsCheckConflictsInput) => Effect.Effect<VcsConflictCheck>;
   readonly deleteCheckpointRefs: (

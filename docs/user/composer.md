@@ -115,7 +115,7 @@ You can write to the fork while its worktree is being prepared; your message sta
 
 To bring a fork's work into the thread it came from, select the merge button beside that thread under **Lineage** in the thread details, or **Merge back to source** in the Git menu on mobile. The original thread opens, and your next message there takes the fork's conversation along. A fork with its own worktree can bring its code too:
 
-- **With code changes**: The agent also gets a patch of what the fork changed. T3 Code checks it for conflicts with the original thread's files as they were after its last turn, so edits you made since are not covered. Nothing is applied until you ask the agent to.
+- **With code changes**: The agent also gets a patch of what the fork changed, up to its last completed turn. T3 Code checks it for conflicts with the original thread's files as they were after its last turn, so edits you made since are not covered. Nothing is applied until you ask the agent to.
 - **Conversation only**: The files stay out of it.
 
 ## Prompt stash

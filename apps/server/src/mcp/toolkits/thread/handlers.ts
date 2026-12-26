@@ -34,6 +34,7 @@ import {
 import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedTaskModes.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
+import { describeLaterTurns } from "../../../orchestration-v2/MergeBackChanges.ts";
 import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
@@ -342,10 +343,13 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             const changes = result.storedEvents.flatMap(({ event }) =>
               event.type === "context-transfer.created" ? (event.payload.changes ?? []) : [],
             )[0];
+            const note =
+              changes !== undefined && "laterTurns" in changes ? describeLaterTurns(changes) : "";
             return {
               sequence: result.sequence,
               targetThreadId,
               ...(changes === undefined ? {} : { changes }),
+              ...(note === "" ? {} : { note }),
             };
           }
           const targetThreadId = ThreadId.make(`${commandId}:fork`);

@@ -1,4 +1,4 @@
-import type { CheckpointRef, CommandId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { CommandId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2MergeBackChanges } from "@t3tools/contracts/orchestrationV2";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Context from "effect/Context";
@@ -8,7 +8,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
-import { fitFileList, type TurnDiffFileSummary } from "../checkpointing/Diffs.ts";
+import { parseTurnDiffFilesFromNumstat, type TurnDiffFileSummary } from "../checkpointing/Diffs.ts";
 import type { VcsConflictCheck } from "../vcs/VcsDriver.ts";
 import {
   forkPointCheckpointRef,
@@ -22,8 +22,7 @@ export type CarriedChanges = Extract<Changes, { readonly status: "carried" }>;
 type Merge = CarriedChanges["merge"];
 type UnavailableReason = Extract<Changes, { readonly status: "unavailable" }>["reason"];
 
-// Every client of the target thread loads the stored lists.
-const MAX_STORED_FILES_BYTES = 4_000;
+// Every client of the target thread loads the stored list.
 const MAX_STORED_CONFLICTS_BYTES = 2_000;
 // Smallest first, so a large merge-back does not spawn a Git process per file of it.
 const MAX_PATCHED_FILES = 200;
@@ -46,6 +45,7 @@ const unavailable = (reason: UnavailableReason) =>
 
 const UNAVAILABLE_TEXT = {
   several_repositories: "it works in several repositories, which a merge-back cannot carry",
+  no_longer_isolated: "it started in a worktree of its own and now shares this thread's folder",
   not_saved:
     "the files it started from, or the ones it ended with, are not saved in this thread's repository",
   failed: "Git could not read them",
@@ -64,7 +64,7 @@ const UNKNOWN_MERGE_TEXT = {
 const jsonBytes = (text: string) => Buffer.byteLength(JSON.stringify(text));
 
 // A name is another agent's text. The escaped slash keeps it from reading as a command.
-const quoteName = (name: string) => JSON.stringify(name).replaceAll(" /", " \\/");
+const quoteName = (name: string) => JSON.stringify(name).replace(/(?<=\s)\//gu, "\\/");
 
 /** Leading names whose JSON fits. */
 function fitNames(names: ReadonlyArray<string>, maxBytes: number) {
@@ -94,26 +94,33 @@ function describeMerge(merge: Merge, maxNameBytes: number): string {
   return `Compared with this thread's files as saved ${saved}, the fork ${outcome}. Files edited here since then were not compared.`;
 }
 
+/** Which turns of the fork a merge-back leaves out; empty when it covers them all. */
+export function describeLaterTurns({ laterTurns }: Pick<CarriedChanges, "laterTurns">): string {
+  if (laterTurns === 0) return "";
+  return `${laterTurns} later ${laterTurns === 1 ? "turn is" : "turns are"} not included: by default a merge-back goes up to the last completed turn.`;
+}
+
 /** What the target's agent reads about the fork's file changes, whether or not a patch follows. */
 export function describeMergeBackChanges(changes: Changes, maxNameBytes: number): string {
   switch (changes.status) {
     case "same_checkout":
       return "The fork works in this thread's folder, so its file changes are already here and there is no patch.";
     case "unchanged":
-      return "The fork changed no files.";
+      return `Up to its turn ${changes.forkTurn}, the fork changed no files besides what this thread's commits already have. ${describeLaterTurns(changes)}`.trimEnd();
     case "unavailable":
       return `The fork's file changes are not included: ${UNAVAILABLE_TEXT[changes.reason]}.`;
     case "carried":
       return [
-        `The fork changed ${changes.fileCount} ${changes.fileCount === 1 ? "file" : "files"} since it was created. Nothing was applied here. To read any of it, run \`git diff ${changes.fromRef} ${changes.toRef}\` here, with \`-- ':/<path>'\` for one file. Files the fork only pulled in show there too.`,
+        `Up to its turn ${changes.forkTurn}, the fork changed ${changes.fileCount} ${changes.fileCount === 1 ? "file" : "files"}, not counting what this thread's commits already have. ${describeLaterTurns(changes)}`.trimEnd(),
+        `Nothing was applied here. To read any of it, run \`git diff ${changes.fromRef} ${changes.toRef}\` here, with \`-- ':/<path>'\` for one file.`,
         describeMerge(changes.merge, maxNameBytes),
       ].join("\n");
   }
 }
 
 function patchProblem(patch: string): string | null {
-  const header = patch.slice(0, patch.indexOf("\n@@"));
-  if (/^(?:index .* |(?:new|deleted) file mode |(?:old|new) mode )160000$/mu.test(header))
+  // Lines from the files themselves start with a space, a sign or a backslash.
+  if (/^(?:index .* |(?:new|deleted) file mode |(?:old|new) mode )160000$/mu.test(patch))
     return "nested repository";
   // Git's output is read as UTF-8, and a provider may run a command it finds inside a prompt.
   return patch === "" ||
@@ -134,6 +141,9 @@ export class MergeBackChanges extends Context.Service<
     readonly prepare: (input: {
       readonly commandId: CommandId;
       readonly runId: RunId;
+      readonly forkTurn: number;
+      /** The fork's turns after that one, finished or not. */
+      readonly laterTurns: number;
       /** The target's run the fork was made after, if any. */
       readonly forkedAfterRunId: RunId | undefined;
       readonly source: { readonly threadId: ThreadId; readonly cwd: string };
@@ -163,18 +173,6 @@ const make = Effect.gen(function* () {
   const digest = yield* Digest.Digest;
   const path = yield* Path.Path;
 
-  const comparisonOf = (
-    cwd: string,
-    fromCheckpointRef: CheckpointRef,
-    toCheckpointRef: CheckpointRef,
-  ) => ({
-    cwd,
-    fromCheckpointRef,
-    toCheckpointRef,
-    ignoreWhitespace: false,
-    startsAtFrom: true,
-  });
-
   const discard: MergeBackChanges["Service"]["discard"] = Effect.fn("MergeBackChanges.discard")(
     function* ({ cwd, changes }) {
       if (changes.status !== "carried") return;
@@ -185,10 +183,20 @@ const make = Effect.gen(function* () {
   );
 
   const prepare: MergeBackChanges["Service"]["prepare"] = Effect.fn("MergeBackChanges.prepare")(
-    function* ({ commandId, runId, forkedAfterRunId, source, target }) {
+    function* ({ commandId, runId, forkTurn, laterTurns, forkedAfterRunId, source, target }) {
       const { cwd } = target;
-      if (path.resolve(source.cwd) === path.resolve(cwd))
-        return { status: "same_checkout" } satisfies Changes;
+      const rootScopeId = (threadId: ThreadId) =>
+        ids.allocate.checkpointScope({ threadId, name: ROOT_CHECKPOINT_SCOPE_NAME });
+      const forkPoint = yield* forkPointCheckpointRef(yield* rootScopeId(source.threadId));
+      if (path.resolve(source.cwd) === path.resolve(cwd)) {
+        // A fork that had its own worktree left its files there: moving a thread brings none along.
+        const wasIsolated = yield* checkpointStore
+          .hasCheckpointRef({ cwd, checkpointRef: forkPoint })
+          .pipe(Effect.orElseSucceed(() => false));
+        return wasIsolated
+          ? unavailable("no_longer_isolated")
+          : ({ status: "same_checkout" } satisfies Changes);
+      }
       const [fork, into] = yield* Effect.all([
         projectionStore.getCheckpointContext(source.threadId),
         projectionStore.getCheckpointContext(target.threadId),
@@ -196,10 +204,7 @@ const make = Effect.gen(function* () {
       if (fork.checkpointScopes.some((scope) => typeof scope.repositoryPath === "string")) {
         return unavailable("several_repositories");
       }
-      const rootScopeId = (threadId: ThreadId) =>
-        ids.allocate.checkpointScope({ threadId, name: ROOT_CHECKPOINT_SCOPE_NAME });
       const targetScopeId = yield* rootScopeId(target.threadId);
-      const forkPoint = yield* forkPointCheckpointRef(yield* rootScopeId(source.threadId));
       const saved = fork.checkpoints.find((candidate) => candidate.runId === runId);
       if (saved?.status !== "ready") return unavailable("not_saved");
       for (const checkpointRef of [forkPoint, saved.ref]) {
@@ -208,11 +213,18 @@ const make = Effect.gen(function* () {
         }
       }
 
-      const files = yield* CheckpointStore.readAuthoredFiles(
-        checkpointStore,
-        comparisonOf(cwd, forkPoint, saved.ref),
-      );
-      if (files.length === 0) return { status: "unchanged" } satisfies Changes;
+      const files = yield* CheckpointStore.readAuthoredFiles(checkpointStore, {
+        cwd,
+        fromCheckpointRef: forkPoint,
+        toCheckpointRef: saved.ref,
+        ignoreWhitespace: false,
+        startsAtFrom: true,
+        // The fork may have taken in the target's commits since; those are no news to it.
+        exceptHead: true,
+      });
+      if (files.length === 0) {
+        return { status: "unchanged", forkTurn, laterTurns } satisfies Changes;
+      }
 
       const latest = into.checkpoints
         .filter((candidate) => candidate.scopeId === targetScopeId && candidate.status === "ready")
@@ -255,24 +267,35 @@ const make = Effect.gen(function* () {
       );
       const changes: Changes = {
         status: "carried",
+        forkTurn,
+        laterTurns,
         fromRef,
         toRef,
-        files: fitFileList(files, MAX_STORED_FILES_BYTES).files,
         fileCount: files.length,
         merge,
       };
-      const copy = (fromCheckpointRef: CheckpointRef, toCheckpointRef: CheckpointRef) =>
-        checkpointStore.copyCheckpointRef({
+      const kept = yield* checkpointStore
+        .copyCheckpointRef({
           cwd,
-          fromCheckpointRef,
-          toCheckpointRef,
-          // Both ends are compared as saved; what the folder has checked out does not matter.
+          fromCheckpointRef: saved.ref,
+          toCheckpointRef: toRef,
+          // It is compared as saved; what the folder has checked out does not matter.
           ignoreSubmodules: true,
-        });
-      const kept = yield* Effect.all([copy(forkPoint, fromRef), copy(saved.ref, toRef)]).pipe(
-        Effect.onError(() => discard({ cwd, changes })),
-      );
-      if (kept.every(Boolean)) return changes;
+        })
+        .pipe(
+          // Whose change is whose is only certain now: a deleted fork takes its history along.
+          Effect.tap(() =>
+            checkpointStore.writeDiffBase({
+              cwd,
+              fromCheckpointRef: forkPoint,
+              toCheckpointRef: saved.ref,
+              paths: new Set(files.flatMap((file) => [file.path, file.previousPath ?? file.path])),
+              baseRef: fromRef,
+            }),
+          ),
+          Effect.onError(() => discard({ cwd, changes })),
+        );
+      if (kept) return changes;
       yield* discard({ cwd, changes });
       return unavailable("not_saved");
     },
@@ -288,8 +311,16 @@ const make = Effect.gen(function* () {
     "MergeBackChanges.readPatch",
   )(
     function* ({ cwd, changes, maxBytes }) {
-      const comparison = comparisonOf(cwd, changes.fromRef, changes.toRef);
-      const files = yield* CheckpointStore.readAuthoredFiles(checkpointStore, comparison);
+      const comparison = {
+        cwd,
+        fromCheckpointRef: changes.fromRef,
+        toCheckpointRef: changes.toRef,
+        ignoreWhitespace: false,
+        startsAtFrom: true,
+      };
+      const files = parseTurnDiffFilesFromNumstat(
+        yield* checkpointStore.diffCheckpoints({ ...comparison, format: "numstat" }),
+      );
       const paths = new Set(files.map((file) => file.path));
       const lines = (file: TurnDiffFileSummary) => file.additions + file.deletions;
       const candidates = files
@@ -332,7 +363,11 @@ const make = Effect.gen(function* () {
         .filter((file) => !patches.has(file))
         .map((file) => {
           const reason = file.binary ? "binary" : (problems.get(file) ?? "did not fit");
-          return `${quoteName(file.path)} (${reason})`;
+          const name =
+            file.previousPath === undefined
+              ? quoteName(file.path)
+              : `${quoteName(file.previousPath)} -> ${quoteName(file.path)}`;
+          return `${name} (${reason})`;
         });
       return [
         ...(omitted.length === 0

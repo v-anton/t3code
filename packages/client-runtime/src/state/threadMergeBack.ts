@@ -58,6 +58,7 @@ function describeConflicts(
 
 const UNAVAILABLE = {
   several_repositories: msg("File changes not included: the fork works in several repositories"),
+  no_longer_isolated: msg("File changes not included: the fork left its own worktree"),
   not_saved: msg("File changes not included: the fork's files were not saved"),
   failed: msg("File changes not included: they could not be read"),
 } as const satisfies Record<
@@ -66,9 +67,13 @@ const UNAVAILABLE = {
 >;
 
 function describeChanges(changes: OrchestrationV2MergeBackChanges, resolve: M): string {
+  const list = (messages: ReadonlyArray<string | Msg>, laterTurns: number) =>
+    [...messages, ...(laterTurns > 0 ? [msg("The fork's later work is not included")] : [])]
+      .map((message) => resolve(message))
+      .join(" · ");
   switch (changes.status) {
     case "unchanged":
-      return resolve(msg("The fork changed no files"));
+      return list([msg("No new file changes in the fork")], changes.laterTurns);
     case "same_checkout":
       return resolve(
         msg("The fork works in this thread's checkout, so its files are already here"),
@@ -77,12 +82,13 @@ function describeChanges(changes: OrchestrationV2MergeBackChanges, resolve: M): 
       return resolve(UNAVAILABLE[changes.reason]);
     case "carried": {
       const count = changes.fileCount;
-      return [
-        msg`${plural({ count }, { one: part`${{ count }} file changed`, other: part`${{ count }} files changed` })}`,
-        describeConflicts(changes.merge),
-      ]
-        .map((message) => resolve(message))
-        .join(" · ");
+      return list(
+        [
+          msg`${plural({ count }, { one: part`Includes a patch of ${{ count }} file`, other: part`Includes a patch of ${{ count }} files` })}`,
+          describeConflicts(changes.merge),
+        ],
+        changes.laterTurns,
+      );
     }
   }
 }

@@ -221,6 +221,7 @@ const ThreadTransferTool = Tool.make("t3_thread_transfer", {
       workspace: Schema.optional(OrchestrationV2ThreadForkWorkspace),
       sharedBecause: Schema.optional(Schema.String),
       changes: OrchestrationV2ContextTransfer.fields.changes,
+      note: Schema.optional(Schema.String),
     }),
     Schema.Struct({
       transfers: Schema.Array(

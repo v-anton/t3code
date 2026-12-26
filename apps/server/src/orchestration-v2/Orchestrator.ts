@@ -7927,11 +7927,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const changes = yield* mergeBackChanges.prepare({
       commandId: command.commandId,
       runId: run.id,
+      forkTurn: run.ordinal,
+      laterTurns: projection.runs.filter(
+        (other) =>
+          other.ordinal > run.ordinal &&
+          other.status !== "queued" &&
+          other.status !== "rolled_back" &&
+          !cancelledBeforeStart(other),
+      ).length,
       forkedAfterRunId: forkTransferBetween(projection, target.id, source.id)?.sourcePoint.runId,
       source: { threadId: source.id, cwd: source.worktreePath ?? project.workspaceRoot },
       target: { threadId: target.id, cwd },
     });
-    return yield* dispatch({
+    const dispatched = yield* dispatch({
       ...command,
       sourcePoint: { type: "run", runId: run.id },
       changes,
@@ -7948,6 +7956,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
       ),
     );
+    // One this merge-back replaced is never delivered, so nothing names its refs.
+    yield* projectionStore.getThreadRecords(target.id, ["contextTransfers"]).pipe(
+      Effect.flatMap(({ contextTransfers }) =>
+        Effect.forEach(
+          contextTransfers,
+          (transfer) =>
+            transfer.status === "superseded" && transfer.changes !== undefined
+              ? mergeBackChanges.discard({ cwd, changes: transfer.changes })
+              : Effect.void,
+          { discard: true },
+        ),
+      ),
+      Effect.ignore({ log: "Warn" }),
+    );
+    return dispatched;
   });
 
   const dispatchThreadMergeBack = Effect.fn("orchestrationV2.dispatch.threadMergeBack")(function* (
