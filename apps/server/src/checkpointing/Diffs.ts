@@ -5,6 +5,8 @@ export interface TurnDiffFileSummary {
   readonly previousPath?: string;
   readonly additions: number;
   readonly deletions: number;
+  /** Its patch only says that it differs, and its line counts are 0. */
+  readonly binary?: true;
 }
 
 export function parseTurnDiffFilesFromNumstat(numstat: string): ReadonlyArray<TurnDiffFileSummary> {
@@ -31,6 +33,7 @@ export function parseTurnDiffFilesFromNumstat(numstat: string): ReadonlyArray<Tu
       ...(previousPath === undefined ? {} : { previousPath }),
       additions: binary ? 0 : Number(counts[1]),
       deletions: binary ? 0 : Number(counts[2]),
+      ...(binary ? { binary } : {}),
     });
   }
 
@@ -46,4 +49,15 @@ export function isGitImport(
     !authoredPaths.has(file.path) &&
     (file.previousPath === undefined || !authoredPaths.has(file.previousPath))
   );
+}
+
+/** The leading files whose JSON fits, and the bytes it takes. */
+export function fitFileList(files: ReadonlyArray<TurnDiffFileSummary>, maxBytes: number) {
+  let bytes = 0;
+  for (const [index, file] of files.entries()) {
+    const fileBytes = Buffer.byteLength(JSON.stringify(file)) + 1;
+    if (bytes + fileBytes > maxBytes) return { files: files.slice(0, index), bytes };
+    bytes += fileBytes;
+  }
+  return { files, bytes };
 }

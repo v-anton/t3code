@@ -46,7 +46,10 @@ import { type EnvironmentConnectionPhase } from "@t3tools/client-runtime/connect
 import type { ThreadStructureVisibleTurnItem } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { HandoffEndpoints } from "@t3tools/client-runtime/handoff";
-import { hasPendingMergeBack } from "@t3tools/client-runtime/state/thread-workflows";
+import {
+  describePendingMergeBack,
+  hasPendingMergeBack,
+} from "@t3tools/client-runtime/state/thread-merge-back";
 import { queuedRunEditBlockedReason } from "@t3tools/client-runtime/queued-run-edit";
 import {
   childThreadInputsTitle,
@@ -541,7 +544,19 @@ function ThreadTimelineFeed(
     feedProps.queuedMessages.length === 0 &&
     pendingAcknowledgments.length === 0 &&
     hasPendingMergeBack(feedProps.threadId, structure?.projection.contextTransfers);
-  return <ThreadFeed {...feedProps} feed={feed} mergeBackPending={mergeBackPending} />;
+  const mergeBackOutcome = describePendingMergeBack(
+    feedProps.threadId,
+    structure?.projection.contextTransfers,
+    resolve,
+  );
+  return (
+    <ThreadFeed
+      {...feedProps}
+      feed={feed}
+      mergeBackPending={mergeBackPending}
+      mergeBackOutcome={mergeBackOutcome}
+    />
+  );
 }
 
 // Anchors, the submitted message, follow state and pending scrolls belong to

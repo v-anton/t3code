@@ -133,8 +133,19 @@ import {
   type EnvironmentProject,
   SYNCING_SHOW_DELAY_MS,
 } from "@t3tools/client-runtime/state/shell";
+import {
+  MERGE_BACK_COPY,
+  type MergeBackChoice,
+  mergeBackChoices,
+} from "@t3tools/client-runtime/state/thread-merge-back";
 import { resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
-import { threadEnvironment, unconfirmedEnvironmentAtom } from "../../state/threads";
+import { appAtomRegistry } from "../../state/atom-registry";
+import { serverEnvironment } from "../../state/server";
+import {
+  environmentThreadShells,
+  threadEnvironment,
+  unconfirmedEnvironmentAtom,
+} from "../../state/threads";
 import { threadErrorText, type ThreadSyncError } from "@t3tools/client-runtime/state/threads";
 import { workspacePreparationRetryRunIds } from "@t3tools/client-runtime/state/turn-item-presentation";
 import { useProjects, useSideChats } from "../../state/entities";
@@ -875,7 +886,7 @@ function ThreadRouteContent(
   const mergeBackRun =
     selectedThreadDetail === null ? null : resolveLatestMergeBackRun(selectedThreadDetail);
   const mergeBackBusyRef = useRef(false);
-  const handleMergeBack = async () => {
+  const mergeThreadBack = async (choice: MergeBackChoice) => {
     if (
       mergeBackBusyRef.current ||
       !selectedThread ||
@@ -891,6 +902,7 @@ function ThreadRouteContent(
         sourceThreadId: selectedThread.id,
         targetThreadId: mergeBackTargetThreadId,
         runId: mergeBackRun.id,
+        includeChanges: choice === "changes",
         creationSource: "mobile",
       },
     });
@@ -900,6 +912,33 @@ function ThreadRouteContent(
       name: "Thread",
       params: { environmentId: selectedThread.environmentId, threadId: mergeBackTargetThreadId },
     });
+  };
+  const handleMergeBack = () => {
+    if (mergeBackBusyRef.current || !selectedThread || mergeBackTargetThreadId === null) return;
+    const { environmentId } = selectedThread;
+    const choices = mergeBackChoices({
+      mergeBackChanges: appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId))
+        ?.environment.capabilities.mergeBackChanges,
+      fork: selectedThread,
+      target: appAtomRegistry.get(
+        environmentThreadShells.threadShellAtom({
+          environmentId,
+          threadId: mergeBackTargetThreadId,
+        }),
+      ),
+    });
+    if (choices.length === 1) return void mergeThreadBack(choices[0]);
+    void Dialog.choose(
+      gt`What should merge back?`,
+      choices.map((choice) => ({
+        text: m(MERGE_BACK_COPY[choice].label),
+        onPress: () => void mergeThreadBack(choice),
+      })),
+      choices
+        .map((choice) => MERGE_BACK_COPY[choice])
+        .map(({ label, description }) => `${m(label)}\n${m(description)}`)
+        .join("\n\n"),
+    );
   };
   const params = props.route.params ?? {};
   const environmentIdRaw = firstRouteParam(params.environmentId);
@@ -1280,9 +1319,7 @@ function ThreadRouteContent(
     onOpenFilesInspector: selectedThreadCwd !== null ? handleOpenFilesInspector : undefined,
     onOpenGitInspector: handleOpenGitInspector,
     onMergeBack:
-      mergeBackTargetThreadId !== null && mergeBackRun !== null
-        ? () => void handleMergeBack()
-        : undefined,
+      mergeBackTargetThreadId !== null && mergeBackRun !== null ? handleMergeBack : undefined,
     currentBranch: selectedThread?.branch ?? null,
     tracksRepositories: (selectedThreadProject?.trackedFolders?.length ?? 0) > 0,
     gitStatus: gitStatus.data,

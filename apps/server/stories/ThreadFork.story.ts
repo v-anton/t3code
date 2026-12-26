@@ -298,13 +298,17 @@ describe("Spec: Thread Fork, Side Chats & Merge Back", () => {
         Story.emit(Provider.turnCompleted(sibling)),
 
         // Queue fork's merge-back; a second sibling cannot merge until the pending transfer is consumed.
-        Story.when(Thread.mergeBack(fork, parent)),
+        Story.when(Thread.mergeBack(fork, parent, { includeChanges: true })),
         Story.when(Thread.mergeBack(sibling, parent)),
         Story.rejected("OrchestratorDispatchError", /already has pending context/),
 
         // Parent's next turn consumes the merged delta once; subsequent turns do not re-inject it.
+        // A story has no project folder: the file changes cannot be read, the conversation still arrives.
         Story.when(Thread.send(parent, "apply merged findings")),
-        Story.turnStarts(parent, /FORK_BENCHMARK_2X_FASTER[\s\S]*apply merged findings/),
+        Story.turnStarts(
+          parent,
+          /file changes are not included[\s\S]*FORK_BENCHMARK_2X_FASTER[\s\S]*apply merged findings/,
+        ),
         Story.emit(Provider.turnCompleted(parent)),
 
         Story.when(Thread.send(parent, "follow up without re-merge")),

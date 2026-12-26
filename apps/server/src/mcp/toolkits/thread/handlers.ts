@@ -19,8 +19,11 @@ import * as Schema from "effect/Schema";
 import { modelSelectionCommandType } from "@t3tools/shared/model";
 import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
 
+import * as CheckpointDiffQuery from "../../../checkpointing/CheckpointDiffQuery.ts";
+import { describeTurnProblem } from "../../../checkpointing/Errors.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import { THREAD_RESULT_MAX_BYTES } from "../../OrchestratorMcpService.ts";
 import {
   dispatchFailure,
   newCommandId,
@@ -31,6 +34,7 @@ import {
 import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedTaskModes.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
+import { describeLeftOut } from "../../../orchestration-v2/MergeBackChanges.ts";
 import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
@@ -240,6 +244,63 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       };
     }),
   ),
+  t3_thread_diff: McpToolAccess.reads((input) =>
+    Effect.gen(function* () {
+      const { projection } = yield* readThread(input.threadId);
+      const diffs = yield* CheckpointDiffQuery.CheckpointDiffQuery;
+      const { turns, fromTurn, toTurn, truncated, repositories } = yield* diffs
+        .getAuthoredDiff({
+          threadId: projection.thread.id,
+          fromTurn: input.fromTurn,
+          toTurn: input.toTurn,
+          paths: input.paths,
+          maxBytes: THREAD_RESULT_MAX_BYTES,
+        })
+        .pipe(
+          Effect.mapError((error) =>
+            error._tag === "CheckpointTurnUnreadableError" ||
+            error._tag === "CheckpointPathsUnmatchedError"
+              ? new OrchestratorMcpFailure({ code: "invalid_request", message: error.message })
+              : new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message:
+                    "Git could not compare these turns. The thread's folder or its checkpoints may be gone, or Git took too long.",
+                }),
+          ),
+        );
+      const requestedStart = input.fromTurn ?? turns[0]?.turn ?? fromTurn;
+      const newest = turns.at(-1);
+      const notes = [
+        ...(fromTurn > requestedStart
+          ? [
+              `Starts at turn ${fromTurn}: the files before turn ${requestedStart} were not recorded.`,
+            ]
+          : []),
+        ...(input.toTurn === undefined && newest !== undefined && newest.status !== "ready"
+          ? [describeTurnProblem(newest.turn, newest.status)]
+          : []),
+        ...(repositories.length === 0
+          ? ["These turns changed no files, apart from any a pull brought in."]
+          : []),
+      ];
+      return {
+        turns: CheckpointDiffQuery.describeThreadTurns(turns),
+        fromTurn,
+        toTurn,
+        truncated,
+        ...(notes.length === 0 ? {} : { note: notes.join(" ") }),
+        repositories: repositories.map(
+          ({ relativePath, files, omittedFiles, patch, unreadTurns }) => ({
+            repository: relativePath || ".",
+            ...(unreadTurns.length === 0 ? {} : { unreadTurns }),
+            files,
+            ...(omittedFiles === 0 ? {} : { omittedFiles }),
+            patch,
+          }),
+        ),
+      };
+    }),
+  ),
   t3_thread_transfer: McpToolAccess.either(
     (input) => input.action === "status",
     McpToolAccess.reads((input) =>
@@ -274,11 +335,22 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
                 sourceThreadId: projection.thread.id,
                 targetThreadId,
                 sourcePoint,
+                ...(input.includeChanges === true ? { includeChanges: true } : {}),
                 createdBy: "agent",
                 creationSource: "mcp",
               })
               .pipe(Effect.mapError(dispatchFailure));
-            return { sequence: result.sequence, targetThreadId };
+            const changes = result.storedEvents.flatMap(({ event }) =>
+              event.type === "context-transfer.created" ? (event.payload.changes ?? []) : [],
+            )[0];
+            const note =
+              changes !== undefined && "laterTurns" in changes ? describeLeftOut(changes) : "";
+            return {
+              sequence: result.sequence,
+              targetThreadId,
+              ...(changes === undefined ? {} : { changes }),
+              ...(note === "" ? {} : { note }),
+            };
           }
           const targetThreadId = ThreadId.make(`${commandId}:fork`);
           const title = firstLineTitle(input.title);

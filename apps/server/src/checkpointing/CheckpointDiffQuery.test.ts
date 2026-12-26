@@ -49,7 +49,12 @@ import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as CheckpointDiffQuery from "./CheckpointDiffQuery.ts";
 import * as CheckpointStore from "./CheckpointStore.ts";
-import { CheckpointRefUnavailableError, CheckpointTurnRangeUnavailableError } from "./Errors.ts";
+import {
+  CheckpointPathsUnmatchedError,
+  CheckpointRefUnavailableError,
+  CheckpointTurnRangeUnavailableError,
+  CheckpointTurnUnreadableError,
+} from "./Errors.ts";
 
 const NOW = DateTime.makeUnsafe("2026-09-08T12:00:00.000Z");
 const threadId = ThreadId.make("thread:checkpoint-diff-v2");
@@ -279,34 +284,62 @@ it.effect.each([
   },
 );
 
-it.effect("shares the turn and full-thread diff budget across real Git batches", () => {
+function layerGitStore() {
   const layerVcsProcess = VcsProcess.layer.pipe(Layer.provide(NodeServices.layer));
   const layerStore = Layer.fresh(CheckpointStore.layer).pipe(
     Layer.provide(Layer.fresh(VcsDriverRegistry.layer).pipe(Layer.provide(layerVcsProcess))),
     Layer.provide(Layer.merge(NodeCrypto.layer, NodeServices.layer)),
   );
-  const layerTest = Layer.mergeAll(layerProjectionRuntime(), layerStore, layerVcsProcess);
+  return Layer.mergeAll(layerProjectionRuntime(), layerStore, layerVcsProcess);
+}
 
-  return Effect.gen(function* () {
+const makeRepository = Effect.fnUntraced(function* (
+  cwd: string,
+  files: Readonly<Record<string, string>>,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const process = yield* VcsProcess.VcsProcess;
+  const git = (args: ReadonlyArray<string>, env?: NodeJS.ProcessEnv) =>
+    process.run({
+      operation: "CheckpointDiffQuery.test.git",
+      command: "git",
+      cwd,
+      args,
+      ...(env === undefined ? {} : { env }),
+    });
+  const write = Effect.fnUntraced(function* (contents: Readonly<Record<string, string>>) {
+    for (const [file, text] of Object.entries(contents)) {
+      yield* fs.makeDirectory(path.dirname(path.join(cwd, file)), { recursive: true });
+      yield* fs.writeFileString(path.join(cwd, file), text);
+    }
+  });
+  yield* fs.makeDirectory(cwd, { recursive: true });
+  yield* git(["init"]);
+  yield* git(["config", "user.email", "test@test.com"]);
+  yield* git(["config", "user.name", "Test"]);
+  yield* write(files);
+  yield* git(["add", "."]);
+  yield* git(["commit", "-m", "initial"]);
+  // An old commit models files a pull brought in after the baseline was captured.
+  const pull = Effect.fnUntraced(function* (contents: Readonly<Record<string, string>>) {
+    yield* write(contents);
+    yield* git(["add", "--", ...Object.keys(contents)]);
+    yield* git(["commit", "-m", "imported"], {
+      ...globalThis.process.env,
+      GIT_COMMITTER_DATE: "2000-01-01T00:00:00Z",
+    });
+  });
+  return { write, pull };
+});
+
+it.effect("shares the turn and full-thread diff budget across real Git batches", () =>
+  Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const process = yield* VcsProcess.VcsProcess;
     const store = yield* CheckpointStore.CheckpointStore;
     const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-diff-aggregate-" });
-    const git = (args: ReadonlyArray<string>, env?: NodeJS.ProcessEnv) =>
-      process.run({
-        operation: "CheckpointDiffQuery.test.git",
-        command: "git",
-        cwd,
-        args,
-        ...(env === undefined ? {} : { env }),
-      });
-    yield* git(["init"]);
-    yield* git(["config", "user.email", "test@test.com"]);
-    yield* git(["config", "user.name", "Test"]);
-    yield* fs.writeFileString(path.join(cwd, "README.md"), "initial\n");
-    yield* git(["add", "."]);
-    yield* git(["commit", "-m", "initial"]);
+    const repository = yield* makeRepository(cwd, { "README.md": "initial\n" });
 
     const aggThreadId = ThreadId.make("thread:aggregate-runtime");
     const runId = RunId.make("run:aggregate-runtime");
@@ -317,20 +350,14 @@ it.effect("shares the turn and full-thread diff budget across real Git batches",
     });
     const toCheckpointRef = CheckpointRef.make("refs/t3/test/aggregate-after");
     yield* store.captureCheckpoint({ cwd, checkpointRef: fromCheckpointRef });
-    // The old commit models files imported by a pull after the baseline was captured.
-    yield* fs.writeFileString(path.join(cwd, "upstream.ts"), "imported\n");
-    yield* git(["add", "."]);
-    yield* git(["commit", "-m", "imported"], {
-      ...globalThis.process.env,
-      GIT_COMMITTER_DATE: "2000-01-01T00:00:00Z",
-    });
+    yield* repository.pull({ "upstream.ts": "imported\n" });
     const ownPaths = Array.from({ length: 1_600 }, (_, index) => `src/module-${index}/file.ts`);
     yield* Effect.forEach(
       ownPaths,
       (file) =>
         Effect.gen(function* () {
           yield* fs.makeDirectory(path.dirname(path.join(cwd, file)), { recursive: true });
-          yield* fs.writeFileString(path.join(cwd, file), `${"x".repeat(12_000)}\n`);
+          yield* fs.writeFileString(path.join(cwd, file), `${"字".repeat(3_500)}\n`);
         }),
       { concurrency: 16, discard: true },
     );
@@ -380,12 +407,172 @@ it.effect("shares the turn and full-thread diff budget across real Git batches",
     assert.lengthOf(turnPatchSizes, 2);
     assert.deepEqual(patchSizes, turnPatchSizes);
     assert.isBelow(turnPatchSizes[0]!, 10_000_000);
-    assert.strictEqual(
-      turnPatchSizes.reduce((sum, size) => sum + size, 0),
-      10_000_001,
+    const readBytes = turnPatchSizes.reduce((sum, size) => sum + size, 0);
+    assert.isAbove(readBytes, 10_000_000);
+    assert.isAtMost(readBytes, 10_000_004);
+  }).pipe(Effect.provide(layerGitStore())),
+);
+
+it.effect("reads what a thread changed itself, within a budget, from real repositories", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const store = yield* CheckpointStore.CheckpointStore;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-diff-authored-" });
+    const appCwd = path.join(root, "app");
+    const sharedCwd = path.join(root, "shared");
+    const page = "src/[id]/page*.ts";
+    // Both match `page` read as a glob.
+    const globbed = ["src/d/page-1.ts", "src/i/page-2.ts"] as const;
+    const app = yield* makeRepository(appCwd, {
+      "indent.py": "if ready:\n  start()\n",
+      "logo.png": "\0before",
+      "old name.ts": "one\ntwo\nthree\nfour\n",
+    });
+    const shared = yield* makeRepository(sharedCwd, { "util.ts": "before\n" });
+    const capture = (cwd: string, checkpointRef: CheckpointRef) =>
+      store.captureCheckpoint({ cwd, checkpointRef });
+
+    const sharedScopeId = CheckpointScopeId.make("scope:checkpoint-diff-v2:shared");
+    const baselineRef = yield* checkpointRefForScopeOrdinal({
+      scopeId: firstScopeId,
+      ordinalWithinScope: 0,
+    });
+    const firstRef = CheckpointRef.make("refs/t3/test/authored/1");
+    const secondRef = CheckpointRef.make("refs/t3/test/authored/2");
+    yield* capture(appCwd, baselineRef);
+    yield* app.write({ [page]: "own\n", [globbed[0]]: "own\n", [globbed[1]]: "own\n" });
+    yield* capture(appCwd, firstRef);
+    yield* capture(sharedCwd, firstRef);
+    yield* app.pull({ "upstream.ts": "imported\n" });
+    yield* app.write({ "indent.py": "if ready:\n    start()\n", "logo.png": "\0after" });
+    yield* fs.rename(path.join(appCwd, "old name.ts"), path.join(appCwd, "new name.ts"));
+    yield* shared.write({ "util.ts": "after\n" });
+    yield* capture(appCwd, secondRef);
+    yield* capture(sharedCwd, secondRef);
+
+    yield* seedCheckpointThread({
+      runs: defaultSeed().runs,
+      scopes: [
+        makeCheckpointScope(threadId, firstScopeId, NOW, { runId: secondRunId, cwd: appCwd }),
+        makeCheckpointScope(threadId, sharedScopeId, NOW, {
+          runId: firstRunId,
+          kind: "manual",
+          advancesAppRunCount: false,
+          cwd: sharedCwd,
+          label: "shared",
+          repositoryPath: sharedCwd,
+        }),
+      ],
+      checkpoints: [
+        makeCheckpoint(threadId, firstScopeId, 0, NOW, { ref: baselineRef }),
+        makeCheckpoint(threadId, firstScopeId, 1, NOW, {
+          runId: firstRunId,
+          appRunOrdinal: 1,
+          ref: firstRef,
+        }),
+        makeCheckpoint(threadId, firstScopeId, 2, NOW, {
+          runId: secondRunId,
+          appRunOrdinal: 2,
+          ref: secondRef,
+        }),
+        makeCheckpoint(threadId, sharedScopeId, 1, NOW, { ref: firstRef }),
+        makeCheckpoint(threadId, sharedScopeId, 2, NOW, { runId: secondRunId, ref: secondRef }),
+      ],
+    });
+
+    const patchSizes: number[] = [];
+    const query = yield* CheckpointDiffQuery.make.pipe(
+      Effect.provideService(CheckpointStore.CheckpointStore, {
+        ...store,
+        diffCheckpoints: (input) =>
+          store.diffCheckpoints(input).pipe(
+            Effect.tap((patch) =>
+              Effect.sync(() => {
+                if (input.format !== "numstat") patchSizes.push(Buffer.byteLength(patch));
+              }),
+            ),
+          ),
+      }),
     );
-  }).pipe(Effect.provide(layerTest));
-});
+
+    const all = yield* query.getAuthoredDiff({ threadId, maxBytes: 30_000 });
+    assert.deepEqual(
+      { ...all, repositories: all.repositories.map(({ patch: _patch, ...rest }) => rest) },
+      {
+        turns: [
+          { turn: 1, status: "ready" },
+          { turn: 2, status: "ready" },
+        ],
+        fromTurn: 1,
+        toTurn: 2,
+        truncated: false,
+        repositories: [
+          {
+            relativePath: "",
+            files: [
+              { path: "indent.py", additions: 1, deletions: 1 },
+              { path: "logo.png", additions: 0, deletions: 0, binary: true },
+              { path: "new name.ts", previousPath: "old name.ts", additions: 0, deletions: 0 },
+              { path: page, additions: 1, deletions: 0 },
+              { path: globbed[0], additions: 1, deletions: 0 },
+              { path: globbed[1], additions: 1, deletions: 0 },
+            ],
+            omittedFiles: 0,
+            unreadTurns: [],
+          },
+          {
+            relativePath: "../shared",
+            files: [{ path: "util.ts", additions: 1, deletions: 1 }],
+            omittedFiles: 0,
+            unreadTurns: [],
+          },
+        ],
+      },
+    );
+    const [own, tracked] = all.repositories.map(({ patch }) => patch);
+    assert.include(own, "-  start()\n+    start()\n");
+    assert.include(own, "rename from old name.ts\nrename to new name.ts\n");
+    assert.include(own, "Binary files a/logo.png and b/logo.png differ");
+    assert.notInclude(own, "upstream.ts");
+    assert.include(tracked, "-before\n+after\n");
+
+    const secondTurn = yield* query.getAuthoredDiff({ threadId, fromTurn: 2, maxBytes: 30_000 });
+    assert.deepEqual(
+      secondTurn.repositories.map(({ files }) => files.map((file) => file.path)),
+      [["indent.py", "logo.png", "new name.ts"], ["util.ts"]],
+    );
+
+    for (const paths of [[page], ["./src/[id]/"]]) {
+      const filtered = yield* query.getAuthoredDiff({ threadId, paths, maxBytes: 30_000 });
+      assert.deepEqual(
+        filtered.repositories.map(({ files }) => files.map((file) => file.path)),
+        [[page]],
+      );
+      assert.lengthOf(filtered.repositories[0]!.patch.match(/^diff --git /gm) ?? [], 1);
+    }
+    const unmatched = yield* query
+      .getAuthoredDiff({ threadId, paths: [":(top)*.ts", "../shared"], maxBytes: 30_000 })
+      .pipe(Effect.flip);
+    assert.instanceOf(unmatched, CheckpointPathsUnmatchedError);
+    assert.include(unmatched.changedPaths, "indent.py");
+
+    patchSizes.length = 0;
+    const cut = yield* query.getAuthoredDiff({ threadId, maxBytes: 1_000 });
+    assert.isTrue(cut.truncated);
+    assert.lengthOf(cut.repositories[0]!.files, 6);
+    assert.match(cut.repositories[0]!.patch, /^diff --git [^]*\n$/);
+    // Git itself stopped at what the file lists left of the budget.
+    assert.isBelow(Math.max(...patchSizes), Buffer.byteLength(own!));
+    const cutList = yield* query.getAuthoredDiff({ threadId, maxBytes: 200 });
+    assert.isTrue(cutList.truncated);
+    assert.deepEqual(
+      cutList.repositories.map(({ files, omittedFiles }) => files.length + omittedFiles),
+      [6, 1],
+    );
+    assert.isAbove(cutList.repositories[0]!.omittedFiles, 0);
+  }).pipe(Effect.provide(layerGitStore())),
+);
 
 it.effect("adds a patch for each tracked repository that changed in the range", () => {
   const seed = defaultSeed();
@@ -649,6 +836,10 @@ it.effect("answers a turn in a folder that is not a repository with an empty pat
     const result = yield* query.getFullThreadDiff({ threadId, toTurnCount: 2 });
     assert.strictEqual(result.diff, "");
     assert.isUndefined(result.repositories);
+    // An agent would read that patch as no changes.
+    const error = yield* query.getAuthoredDiff({ threadId, maxBytes: 30_000 }).pipe(Effect.flip);
+    assert.instanceOf(error, CheckpointTurnUnreadableError);
+    assert.deepEqual({ turn: error.turn, problem: error.problem }, { turn: 2, problem: "missing" });
   }).pipe(Effect.provide(queryLayer({})));
 });
 
@@ -900,6 +1091,100 @@ it.effect("resolves full-thread and multi-turn diffs after initializing Git mid-
           Effect.sync(() => {
             calls.push({ from: input.fromCheckpointRef, to: input.toCheckpointRef });
             return "recovered diff";
+          }),
+      }),
+    ),
+  );
+});
+
+it.effect("tells an agent which turns a range can use and why another cannot", () => {
+  const thirdRunId = RunId.make("run:checkpoint-diff-v2:3");
+  const calls: Array<{ readonly from: CheckpointRef; readonly to: CheckpointRef }> = [];
+  const run = (ordinal: number, status: OrchestrationV2Run["status"]) =>
+    makeRun(threadId, RunId.make(`run:checkpoint-diff-v2:${ordinal}`), NOW, { ordinal, status });
+  const ref = (ordinal: number) => CheckpointRef.make(`refs/t3/test/ordinal/${ordinal}`);
+  const checkpoint = (
+    ordinal: number,
+    overrides: Partial<OrchestrationV2Checkpoint> & { readonly turn?: false } = {},
+  ) => {
+    const { turn, ...rest } = overrides;
+    return makeCheckpoint(threadId, firstScopeId, ordinal, NOW, {
+      ref: ref(ordinal),
+      ...(turn === false || ordinal === 0
+        ? {}
+        : { runId: RunId.make(`run:checkpoint-diff-v2:${ordinal}`), appRunOrdinal: ordinal }),
+      ...rest,
+    });
+  };
+
+  return Effect.gen(function* () {
+    const emptyThreadId = ThreadId.make("thread:checkpoint-diff-v2:empty");
+    yield* seedCheckpointThread({
+      threadId: emptyThreadId,
+      runs: [],
+      scopes: [],
+      checkpoints: [],
+    });
+    yield* seedCheckpointThread({
+      runs: [
+        run(1, "completed"),
+        run(2, "rolled_back"),
+        run(3, "completed"),
+        run(4, "completed"),
+        run(5, "completed"),
+        run(6, "cancelled"),
+        run(7, "running"),
+        run(8, "queued"),
+      ],
+      scopes: [makeCheckpointScope(threadId, firstScopeId, NOW, { runId: thirdRunId })],
+      checkpoints: [
+        checkpoint(0),
+        checkpoint(1),
+        // A rewind to turn 1 left turn 2 stale; turn 3 started from a baseline of its own.
+        checkpoint(2, { turn: false }),
+        checkpoint(3),
+        checkpoint(4),
+        checkpoint(5, { status: "error" }),
+      ],
+    });
+    const query = yield* CheckpointDiffQuery.CheckpointDiffQuery;
+    const read = (range: { readonly fromTurn?: number; readonly toTurn?: number }) =>
+      query.getAuthoredDiff({ threadId, ...range, maxBytes: 30_000 });
+
+    const { turns, fromTurn, toTurn } = yield* read({ fromTurn: 3 });
+    assert.strictEqual(
+      CheckpointDiffQuery.describeThreadTurns(turns),
+      "1 ready, 3-4 ready, 5 error, 6 uncaptured, 7 running",
+    );
+    assert.deepEqual({ fromTurn, toTurn }, { fromTurn: 3, toTurn: 4 });
+    assert.deepEqual(
+      new Set(calls.map(({ from, to }) => `${from}..${to}`)),
+      new Set([`${ref(2)}..${ref(4)}`]),
+    );
+
+    for (const [range, turn, problem] of [
+      [{ toTurn: 2 }, 2, "unknown"],
+      [{ toTurn: 5 }, 5, "error"],
+      [{ toTurn: 6 }, 6, "uncaptured"],
+      [{ fromTurn: 7 }, 7, "running"],
+      [{ fromTurn: 4, toTurn: 3 }, 4, "after_end"],
+      [{ fromTurn: 9, toTurn: 3 }, 9, "unknown"],
+    ] as const) {
+      const error = yield* read(range).pipe(Effect.flip);
+      assert.instanceOf(error, CheckpointTurnUnreadableError);
+      assert.deepEqual({ turn: error.turn, problem: error.problem }, { turn, problem });
+    }
+    const noTurns = yield* query
+      .getAuthoredDiff({ threadId: emptyThreadId, maxBytes: 30_000 })
+      .pipe(Effect.flip);
+    assert.strictEqual(noTurns.message, "This thread has no turns yet.");
+  }).pipe(
+    Effect.provide(
+      queryLayer({
+        diffCheckpoints: (input) =>
+          Effect.sync(() => {
+            calls.push({ from: input.fromCheckpointRef, to: input.toCheckpointRef });
+            return "";
           }),
       }),
     ),

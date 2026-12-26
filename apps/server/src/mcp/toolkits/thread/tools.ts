@@ -39,6 +39,7 @@ import * as McpSchema from "effect/ai/McpSchema";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 
+import * as CheckpointDiffQuery from "../../../checkpointing/CheckpointDiffQuery.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
@@ -202,7 +203,7 @@ const ThreadConfigureTool = Tool.make("t3_thread_configure", {
 const ThreadTransferTool = Tool.make("t3_thread_transfer", {
   ...commandTool,
   description:
-    "Move context between threads. Omit `threadId` for this thread. fork: copy it from `sourcePoint` (default latest stable run) into a new idle thread with the same setup. `workspace`: isolated (a worktree with that point's files) or shared (the source's folder); default isolated if the source has a worktree. merge_back: merge it from `sourcePoint` into a related same-project `targetThreadId`. status: its transfers.",
+    "Move context between threads. Omit `threadId` for this thread. `sourcePoint`: default latest stable run. fork: copy it into a new idle thread with the same setup. `workspace`: isolated (a worktree with that point's files) or shared (the source's folder); default isolated if the source has a worktree. merge_back: merge it into a related same-project `targetThreadId`; `includeChanges` adds a fork's file changes and whether they would conflict there, applying nothing. status: its transfers.",
   parameters: Schema.Struct({
     action: Schema.Literals(["fork", "merge_back", "status"]),
     environmentId: OrchestratorMcpEnvironmentTarget,
@@ -211,6 +212,7 @@ const ThreadTransferTool = Tool.make("t3_thread_transfer", {
     targetThreadId: Schema.optional(ThreadId),
     title: Schema.optional(TrimmedNonEmptyString),
     workspace: Schema.optional(OrchestrationV2ThreadForkWorkspace),
+    includeChanges: Schema.optional(Schema.Boolean),
   }),
   success: Schema.Union([
     Schema.Struct({
@@ -218,6 +220,8 @@ const ThreadTransferTool = Tool.make("t3_thread_transfer", {
       targetThreadId: ThreadId,
       workspace: Schema.optional(OrchestrationV2ThreadForkWorkspace),
       sharedBecause: Schema.optional(Schema.String),
+      changes: OrchestrationV2ContextTransfer.fields.changes,
+      note: Schema.optional(Schema.String),
     }),
     Schema.Struct({
       transfers: Schema.Array(
@@ -256,6 +260,47 @@ const ThreadSearchTool = Tool.make("t3_thread_search", {
     ),
   }),
   dependencies: [...commandTool.dependencies, ThreadSearch.ThreadSearch],
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false);
+
+const ThreadDiffTool = Tool.make("t3_thread_diff", {
+  ...commandTool,
+  description:
+    "Read what a thread changed: its turns, files and a patch per repository, without pulled changes. Omit `threadId` for this thread, `fromTurn` and `toTurn` (inclusive) for all turns. `paths`: only those files or folders. If `truncated`, narrow `paths`.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    threadId: Schema.optional(ThreadId),
+    fromTurn: Schema.optional(PositiveInt),
+    toTurn: Schema.optional(PositiveInt),
+    paths: Schema.optional(Schema.Array(Schema.String)),
+  }),
+  success: Schema.Struct({
+    turns: Schema.String,
+    fromTurn: PositiveInt,
+    toTurn: PositiveInt,
+    // Ahead of the patches: some harnesses show a model only the start and end of a long result.
+    truncated: Schema.Boolean,
+    note: Schema.optional(Schema.String),
+    repositories: Schema.Array(
+      Schema.Struct({
+        repository: Schema.String,
+        unreadTurns: Schema.optional(Schema.Array(PositiveInt)),
+        files: Schema.Array(
+          Schema.Struct({
+            path: Schema.String,
+            previousPath: Schema.optional(Schema.String),
+            additions: NonNegativeInt,
+            deletions: NonNegativeInt,
+            binary: Schema.optional(Schema.Literal(true)),
+          }),
+        ),
+        omittedFiles: Schema.optional(PositiveInt),
+        patch: Schema.String,
+      }),
+    ),
+  }),
+  dependencies: [...commandTool.dependencies, CheckpointDiffQuery.CheckpointDiffQuery],
 })
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false);
@@ -299,6 +344,7 @@ const SubmitOutputTool = Tool.make("t3_submit_output", {
 export const ThreadToolkit = Toolkit.make(
   ScheduledTaskRunTool,
   ThreadSearchTool,
+  ThreadDiffTool,
   ThreadConfigureTool,
   ThreadTransferTool,
   ThreadOrganizeTool,

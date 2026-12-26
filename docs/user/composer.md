@@ -111,6 +111,13 @@ Select **Fork from this response** under a reply, or send `/fork` to continue fr
 
 You can write to the fork while its worktree is being prepared; your message starts when it is ready. If that fails, the thread shows why, and sending a message tries again. Scratch, side chats, projects with several repositories and projects with a [custom worktree layout](./multi-repo-projects.md#custom-worktree-layout) always share the checkout.
 
+### Merge a fork back
+
+To bring a fork's work into the thread it came from, select the merge button beside that thread under **Lineage** in the thread details, or **Merge back to source** in the Git menu on mobile. The original thread opens, and your next message there takes the fork's conversation along. A fork with its own worktree can bring its code too:
+
+- **With code changes**: The agent also gets a patch of what the fork changed, up to its last completed turn. T3 Code checks it for conflicts with the original thread's files as they were after its last turn, so edits you made since are not covered. Nothing is applied until you ask the agent to.
+- **Conversation only**: The files stay out of it.
+
 ## Prompt stash
 
 On web and desktop, press `Cmd+S` (macOS) or `Ctrl+S` (Windows/Linux) to stash the current draft and its attachments (wait for uploads to finish first). Press the same shortcut in an empty composer to restore the stash (or open the stash menu if you have multiple).

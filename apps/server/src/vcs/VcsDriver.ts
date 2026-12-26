@@ -1,5 +1,6 @@
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
+import type * as PlatformError from "effect/PlatformError";
 import type * as Scope from "effect/Scope";
 
 import { CheckpointRef } from "@t3tools/contracts/baseSchemas";
@@ -101,6 +102,8 @@ export interface VcsDiffCheckpointsInput {
   readonly excludePaths?: ReadonlyArray<string>;
   /** The refs' range as their capture returned it; the refs are then not read. */
   readonly range?: VcsCheckpointRange;
+  /** Compares from `fromCheckpointRef` itself, not from where a turn began after a branch switch. */
+  readonly startsAtFrom?: boolean;
 }
 
 export interface VcsListAuthoredPathsInput {
@@ -109,6 +112,24 @@ export interface VcsListAuthoredPathsInput {
   readonly toCheckpointRef: CheckpointRef;
   /** The refs' range as their capture returned it; the refs are then not read. */
   readonly range?: VcsCheckpointRange;
+  /** Compares from `fromCheckpointRef` itself, not from where a turn began after a branch switch. */
+  readonly startsAtFrom?: boolean;
+}
+
+export interface VcsRebaseCheckpointInput {
+  readonly cwd: string;
+  readonly checkpointRef: CheckpointRef;
+  readonly sharedWithRef: CheckpointRef;
+  readonly rebasedRef: CheckpointRef;
+}
+
+export interface VcsWriteDiffBaseInput {
+  readonly cwd: string;
+  readonly fromCheckpointRef: CheckpointRef;
+  readonly toCheckpointRef: CheckpointRef;
+  /** From the repository root, as a diff of the two names them; a rename needs both its names. */
+  readonly paths: ReadonlySet<string>;
+  readonly baseRef: CheckpointRef;
 }
 
 export interface VcsDeleteCheckpointRefsInput {
@@ -122,6 +143,52 @@ export interface VcsForkPoint {
   /** The checkpoint records nested repositories, whose own files it does not hold. */
   readonly hasSubmodules: boolean;
 }
+
+export interface VcsConflictSide {
+  readonly checkpointRef: CheckpointRef;
+  /**
+   * The checkpoint where this side's thread was forked from the other's, or where both left the
+   * same thread. Counts only when both sides have one: edits made before it are then shared, not
+   * conflicting. Leave it out once the side was rewound to before it.
+   */
+  readonly forkPointRef?: CheckpointRef;
+}
+
+export interface VcsCheckConflictsInput {
+  /** Any work tree of the repository. Submodules are compared as this one has them checked out. */
+  readonly cwd: string;
+  /** The side merged into: its `.gitattributes` decide how files merge. */
+  readonly a: VcsConflictSide;
+  readonly b: VcsConflictSide;
+}
+
+/** Whether two checkpoints would merge. `Unavailable` says nothing either way; never show it as clean. */
+export type VcsConflictCheck =
+  | { readonly _tag: "Clean" }
+  | {
+      readonly _tag: "Conflicts";
+      /**
+       * Sorted, from the repository root. Still a conflict when empty: Git names no path when one
+       * side added to a folder whose files the other side moved to several places.
+       */
+      readonly paths: ReadonlyArray<string>;
+    }
+  | {
+      readonly _tag: "Unavailable";
+      readonly reason:
+        | "git-too-old"
+        /** A checkpoint, or something it needs, is not in this repository. */
+        | "objects-missing"
+        | "no-common-ancestor"
+        /** A checkpoint was captured before the repository's first commit. */
+        | "no-commits"
+        | "timeout";
+    }
+  | {
+      readonly _tag: "Unavailable";
+      readonly reason: "other";
+      readonly cause: VcsError | PlatformError.PlatformError;
+    };
 
 export interface VcsCheckpointOps {
   readonly prepareCheckpoint?: (cwd: string) => Effect.Effect<void>;
@@ -146,7 +213,7 @@ export interface VcsCheckpointOps {
    * nothing, when the source is absent or the folder holds populated submodules (their own refs).
    */
   readonly copyCheckpointRef: (
-    input: Omit<VcsListAuthoredPathsInput, "range"> & {
+    input: Omit<VcsListAuthoredPathsInput, "range" | "startsAtFrom"> & {
       /** The caller knows the commit holds no submodules, so the folder's own do not matter. */
       readonly ignoreSubmodules?: boolean;
     },
@@ -169,7 +236,7 @@ export interface VcsCheckpointOps {
    * without a capture.
    */
   readonly copyCheckpointRefIfUnchanged: (
-    input: Omit<VcsListAuthoredPathsInput, "range"> & {
+    input: Omit<VcsListAuthoredPathsInput, "range" | "startsAtFrom"> & {
       /** Folders below `cwd` left out, as in a capture. */
       readonly excludePaths?: ReadonlyArray<string>;
     },
@@ -189,6 +256,19 @@ export interface VcsCheckpointOps {
   readonly listAuthoredPaths: (
     input: VcsListAuthoredPathsInput,
   ) => Effect.Effect<ReadonlySet<string> | null, VcsError>;
+  /**
+   * Saves `checkpointRef` as `rebasedRef`, moved onto the newest commit in the history of both
+   * `cwd`'s HEAD and `sharedWithRef`. Files those commits changed are as they left them; the
+   * checkpoint's other uncommitted edits stay. Nothing newer in common saves it unchanged.
+   */
+  readonly rebaseCheckpoint: (input: VcsRebaseCheckpointInput) => Effect.Effect<void, VcsError>;
+  /**
+   * Saves `toCheckpointRef`'s files as `baseRef`, with `paths` as `fromCheckpointRef` has them. A
+   * plain diff from it then shows those paths alone, also once no history tells who changed what.
+   */
+  readonly writeDiffBase: (input: VcsWriteDiffBaseInput) => Effect.Effect<void, VcsError>;
+  /** Merges two checkpoints of one repository without writing to it or running its programs. */
+  readonly checkConflicts: (input: VcsCheckConflictsInput) => Effect.Effect<VcsConflictCheck>;
   readonly deleteCheckpointRefs: (
     input: VcsDeleteCheckpointRefsInput,
   ) => Effect.Effect<void, VcsError>;

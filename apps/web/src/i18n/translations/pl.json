@@ -13839,6 +13839,34 @@
   "0423fedc1a75d222": [["workflow"], " · uruchomiono ", ["unit", "select", { "hours": [["count"], "h temu"], "minutes": [["count"], "m temu"], "now": "właśnie teraz", "other": [["count"], "d temu"] }]],
   "945d51eefb352167": "Gość wysłał wiadomość do tego wątku. Przejrzyj ją, zanim uśpisz wątek.",
   "1e7db752035af50b": "Ten wątek wciąż rozpoczyna turę. Spróbuj ponownie, gdy będzie działał.",
+  "0ed5068cd1dda148": "Ze zmianami w kodzie",
+  "ff996f988cfb9eda": "Jako łatka, bez stosowania",
+  "ce06666d9510bde4": "Tylko rozmowa",
+  "63f3955fa6dc4dbd": "Bez zmian w plikach",
+  "f84a80784476ea8c": "Brak konfliktów z ostatnio zapisanymi plikami tego wątku",
+  "52e8089b4a91e5c3": "Nie udało się sprawdzić konfliktów",
+  "88c652a7a7981d6b": "Konflikty z ostatnio zapisanymi plikami tego wątku",
+  "a18254cf4eff5f22": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " plik w konflikcie z ostatnio zapisanymi plikami tego wątku"],
+        "few": [["count"], " pliki w konflikcie z ostatnio zapisanymi plikami tego wątku"],
+        "many": [["count"], " plików w konflikcie z ostatnio zapisanymi plikami tego wątku"],
+        "other": [["count"], " pliku w konflikcie z ostatnio zapisanymi plikami tego wątku"]
+      }
+    ]
+  ],
+  "71533f0561ba20d8": "Zmiany plików nieuwzględnione: fork pracuje w kilku repozytoriach",
+  "7cc51bad74173ba2": "Zmiany plików nieuwzględnione: fork opuścił własny worktree",
+  "32af6ee45bd6f701": "Zmiany plików nieuwzględnione: pliki forka nie zostały zapisane",
+  "3664b4766a6ead83": "Zmiany plików nieuwzględnione: nie udało się ich odczytać",
+  "ac24353bb4aa957b": "Pliki, które fork tylko pobrał, nie są uwzględnione",
+  "fc19ff3f9ab17c4b": "Późniejsza praca forka nie jest uwzględniona",
+  "984f8c3d3aeb5aa7": "Brak nowych zmian plików w forku",
+  "61e45ba19c5e5ae7": "Fork pracuje w checkoucie tego wątku, więc jego pliki już tu są",
+  "b323f0faaed07069": [["count", "plural", { "one": ["Zawiera łatkę dla ", ["count"], " pliku"], "few": ["Zawiera łatkę dla ", ["count"], " plików"], "many": ["Zawiera łatkę dla ", ["count"], " plików"], "other": ["Zawiera łatkę dla ", ["count"], " pliku"] }]],
   "0a3aced20df43c2c": "Dodać maszynę do T3 Connect?",
   "a45e9ac0fee48bf8": "Sprawdź",
   "c92bbabf1eecd3d7": "Prośby o dołączenie do T3 Connect",

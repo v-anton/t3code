@@ -78,6 +78,14 @@ function parentDirectories(paths: Iterable<string>): Set<string> {
   return directories;
 }
 
+/** Tells whether a path is a folder that holds one of `paths`, or lies below one of them. */
+export function overlapsAsFolder(paths: Iterable<string>): (path: string) => boolean {
+  const all = new Set(paths);
+  const directories = parentDirectories(all);
+  return (path) =>
+    directories.has(path) || [...parentDirectories([path])].some((directory) => all.has(directory));
+}
+
 class WorktreeCheckoutCacheError extends Schema.TaggedError<WorktreeCheckoutCacheError>()(
   "WorktreeCheckoutCacheError",
   { detail: Schema.String },

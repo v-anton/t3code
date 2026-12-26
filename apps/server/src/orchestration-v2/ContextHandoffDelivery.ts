@@ -1,7 +1,9 @@
-import type { RunId } from "@t3tools/contracts/baseSchemas";
+import { TurnItemId, type RunId } from "@t3tools/contracts/baseSchemas";
 import {
   isCompactionCommandMessage,
   type OrchestrationV2ContextHandoff,
+  type OrchestrationV2ContextTransfer,
+  type OrchestrationV2HistoricalMessage,
   type OrchestrationV2ProviderThread,
 } from "@t3tools/contracts/orchestrationV2";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -13,6 +15,8 @@ import {
   renderHistory,
   selectHistory,
 } from "@t3tools/provider-core/server/handoffBudget";
+
+import { describeMergeBackChanges, type CarriedChanges } from "./MergeBackChanges.ts";
 
 // A first word with a second slash is a path, not a command.
 const SLASH_COMMAND = /^\s*\/[^\s/]+(?:\s|$)/u;
@@ -61,6 +65,10 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
     readonly budget: number | Effect.Effect<number, BudgetError>;
     readonly deferInline?: boolean;
     readonly alreadyDeliveredItemIds: ReadonlySet<string>;
+    /** The transfers behind the handoffs: a merge-back's says what the fork changed in its files. */
+    readonly transfers?: ReadonlyArray<OrchestrationV2ContextTransfer>;
+    /** Reads a fork's patch into the bytes given. Left out, only the facts about it are delivered. */
+    readonly readPatch?: (changes: CarriedChanges, maxBytes: number) => Effect.Effect<string>;
     readonly inject?: (
       history: ProviderAdapter.ProviderAdapterHistoricalContext,
     ) => Effect.Effect<boolean, InjectError>;
@@ -89,6 +97,13 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
       const strategies = Array.from(new Set(pending.map((handoff) => handoff.strategy)));
       coverage = `Context handoff (${strategies.join(", ")}). ${pending.length} handoff records; detailed coverage references omitted. Recover an omitted item only when the request needs it, with t3_thread_read({threadId:"${input.providerThread.appThreadId ?? pending[0]!.threadId}",view:"activity",itemId:"<omitted item ID>",maxCharsPerItem:4000}); continue long text with textOffset=nextTextOffset until null. Follow fork/handoff source references in activity. Items included below need no read.`;
     }
+    const fileChanges = pending.flatMap((handoff) => {
+      const transfer = input.transfers?.find((candidate) => candidate.id === handoff.transferId);
+      return transfer?.changes === undefined ? [] : [{ transfer, changes: transfer.changes }];
+    });
+    for (const { changes } of fileChanges) {
+      coverage += `\n${describeMergeBackChanges(changes, Math.min(2_000, Math.floor(budget / 8)))}`;
+    }
     const seen = new Set(input.alreadyDeliveredItemIds);
     const messages = pending
       .flatMap((handoff) => handoff.history?.messages ?? [])
@@ -116,14 +131,38 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
       oldContext && historyCost([], `${coverage}\n${oldContext}`) + 512 <= budget
         ? `${coverage}\n${oldContext}`
         : coverage;
+    const patches: Array<OrchestrationV2HistoricalMessage> = [];
+    let historyBudget = budget;
+    for (const { transfer, changes } of fileChanges) {
+      if (changes.status !== "carried" || input.readPatch === undefined) continue;
+      // What the coverage and its list of omitted items can take stays free, then the conversation
+      // and the patch each get half of the rest, or what the other does not use.
+      const room = historyBudget - historyCost([], fullCoverage) - Math.ceil(budget / 8) - 1_024;
+      const maxBytes = Math.floor(room - Math.min(historyCost(messages, ""), room / 2));
+      if (maxBytes <= 0) continue;
+      const patch: OrchestrationV2HistoricalMessage = {
+        role: "assistant",
+        kind: "file_changes",
+        // Not quoted like the messages: a changed patch no longer applies.
+        text: yield* input.readPatch(changes, maxBytes),
+        threadId: transfer.sourceThreadId,
+        runId: transfer.sourcePoint.runId ?? null,
+        itemId: TurnItemId.make(`${transfer.id}:changes`),
+        providerThreadId: null,
+        status: "completed",
+      };
+      patches.push(patch);
+      historyBudget -= historyCost([patch], "");
+    }
     const selected = selectHistory({
       messages,
       coverage: fullCoverage,
       omittedItems: pending.reduce((sum, handoff) => sum + (handoff.history?.omittedItems ?? 0), 0),
       omittedItemIds: pending.flatMap((handoff) => handoff.history?.omittedItemIds ?? []),
-      budget,
+      budget: historyBudget,
     });
-    if (historyCost(selected.messages, selected.context) > budget) {
+    const history = [...selected.messages, ...patches];
+    if (historyCost(history, selected.context) > budget) {
       if (input.deferInline) return NOTHING_INLINE;
       return yield* new ContextHandoffBudgetError();
     }
@@ -170,7 +209,7 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
       }
       yield* persist("pending");
       const injected = yield* input.inject({
-        messages: selected.messages,
+        messages: history,
         context: selected.context,
       });
       if (injected) {
@@ -186,7 +225,7 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
       return NOTHING_INLINE;
     }
     return {
-      context: renderHistory(selected.messages, selected.context),
+      context: renderHistory(history, selected.context),
       offered,
       delivered: persist("inline"),
       unsent,

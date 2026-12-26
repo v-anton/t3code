@@ -5,6 +5,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Semaphore from "effect/Semaphore";
 
+import { isGitImport, parseTurnDiffFilesFromNumstat } from "./Diffs.ts";
 import type { CheckpointStoreError } from "./Errors.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import type {
@@ -62,6 +63,8 @@ export interface DiffCheckpointsInput {
   readonly excludePaths?: ReadonlyArray<string>;
   /** The refs' range as their capture returned it; the refs are then not read. */
   readonly range?: VcsCheckpointRange;
+  /** Compares from `fromCheckpointRef` itself, not from where a turn began after a branch switch. */
+  readonly startsAtFrom?: boolean;
 }
 
 export interface ListAuthoredPathsInput {
@@ -70,6 +73,8 @@ export interface ListAuthoredPathsInput {
   readonly toCheckpointRef: CheckpointRef;
   /** The refs' range as their capture returned it; the refs are then not read. */
   readonly range?: VcsCheckpointRange;
+  /** Compares from `fromCheckpointRef` itself, not from where a turn began after a branch switch. */
+  readonly startsAtFrom?: boolean;
 }
 
 export interface DeleteCheckpointRefsInput {
@@ -133,11 +138,27 @@ export class CheckpointStore extends Context.Service<
       input: ListAuthoredPathsInput,
     ) => Effect.Effect<ReadonlySet<string> | null, CheckpointStoreError>;
 
+    readonly rebaseCheckpoint: VcsCheckpointOps["rebaseCheckpoint"];
+
+    readonly writeDiffBase: VcsCheckpointOps["writeDiffBase"];
+
+    readonly checkConflicts: VcsCheckpointOps["checkConflicts"];
+
     readonly deleteCheckpointRefs: (
       input: DeleteCheckpointRefsInput,
     ) => Effect.Effect<void, CheckpointStoreError>;
   }
 >()("t3/checkpointing/CheckpointStore") {}
+
+/** The changed files without what a pull or rebase brought in. Fails when Git cannot tell them apart. */
+export const readAuthoredFiles = Effect.fn("CheckpointStore.readAuthoredFiles")(function* (
+  store: Pick<CheckpointStore["Service"], "diffCheckpoints" | "listAuthoredPaths">,
+  comparison: Omit<DiffCheckpointsInput, "format" | "filePaths">,
+) {
+  const authoredPaths = yield* store.listAuthoredPaths(comparison);
+  const numstat = yield* store.diffCheckpoints({ ...comparison, format: "numstat" });
+  return parseTurnDiffFilesFromNumstat(numstat).filter((file) => !isGitImport(file, authoredPaths));
+});
 
 /** @public */
 export const make = Effect.gen(function* () {
@@ -275,6 +296,32 @@ export const make = Effect.gen(function* () {
     return yield* checkpoints.listAuthoredPaths(input);
   });
 
+  const rebaseCheckpoint: CheckpointStore["Service"]["rebaseCheckpoint"] = Effect.fn(
+    "rebaseCheckpoint",
+  )(function* (input) {
+    const checkpoints = yield* resolveCheckpoints(input.cwd);
+    return yield* checkpoints.rebaseCheckpoint(input);
+  });
+
+  const writeDiffBase: CheckpointStore["Service"]["writeDiffBase"] = Effect.fn("writeDiffBase")(
+    function* (input) {
+      const checkpoints = yield* resolveCheckpoints(input.cwd);
+      return yield* checkpoints.writeDiffBase(input);
+    },
+  );
+
+  const checkConflicts: CheckpointStore["Service"]["checkConflicts"] = Effect.fn(
+    "CheckpointStore.checkConflicts",
+  )(
+    function* (input) {
+      const checkpoints = yield* resolveCheckpoints(input.cwd);
+      return yield* checkpoints.checkConflicts(input);
+    },
+    Effect.catch((cause) =>
+      Effect.succeed({ _tag: "Unavailable", reason: "other", cause } as const),
+    ),
+  );
+
   const deleteCheckpointRefs: CheckpointStore["Service"]["deleteCheckpointRefs"] = Effect.fn(
     "deleteCheckpointRefs",
   )(function* (input) {
@@ -298,6 +345,9 @@ export const make = Effect.gen(function* () {
     saveIndex,
     diffCheckpoints,
     listAuthoredPaths,
+    rebaseCheckpoint,
+    writeDiffBase,
+    checkConflicts,
     deleteCheckpointRefs,
   });
 });
