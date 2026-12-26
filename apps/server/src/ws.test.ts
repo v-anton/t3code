@@ -14,6 +14,7 @@ import { assert, it } from "@effect/vitest";
 import {
   AuthAccessReadScope,
   AuthEnvironmentScope,
+  AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthSettingsWriteScope,
   type AuthAccessStreamEvent,
@@ -23,6 +24,7 @@ import {
   CheckpointId,
   CheckpointRef,
   CheckpointScopeId,
+  CommandId,
   NodeId,
   EnvironmentId,
   EventId,
@@ -121,6 +123,8 @@ import {
   applyThreadStreamItem,
   initialThreadStreamState,
 } from "../../../packages/client-runtime/src/state/threadStream.ts";
+import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
+import * as HostPowerMonitor from "./background/HostPowerMonitor.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
@@ -128,6 +132,7 @@ import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as PairingGrantStore from "./auth/PairingGrantStore.ts";
 import * as RpcAuthorization from "./auth/RpcAuthorization.ts";
+import * as DocumentText from "./provider/DocumentText.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as RemoteOpenTargets from "./environment/RemoteOpenTargets.ts";
@@ -140,6 +145,7 @@ import * as RpcInstrumentation from "./observability/RpcInstrumentation.ts";
 import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as SecretResolver from "./secrets/SecretResolver.ts";
 import { USAGE_LIMITS_COMMAND } from "@t3tools/shared/usageLimits";
+import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as ServerSettings from "./serverSettings.ts";
 
 import { CodexProviderCapabilities } from "./orchestration-v2/Adapters/CodexAdapterSupport.ts";
@@ -4965,4 +4971,91 @@ it.effect(
         assert.strictEqual(omittedVisibleCheckpointItem.filesOmitted, true);
       }
     }).pipe(Effect.provide(Layer.fresh(ReplayTestLayer)), Effect.scoped),
+);
+
+it.effect("a thread counts as seen by its owner before the owner's command reaches it", () =>
+  Effect.gen(function* () {
+    const policy = yield* BackgroundPolicy.BackgroundPolicy;
+    const completedAt = yield* DateTime.now;
+    const seenAtDispatch: Record<string, boolean> = {};
+    const dispatchAs = (
+      subject: string,
+      threadId: ThreadId,
+      command: { type: "thread.settle" } | { type: "thread.visit"; opened?: boolean },
+    ) =>
+      Effect.gen(function* () {
+        const client = yield* RpcTest.makeClient(
+          pickWsRpcs([ORCHESTRATION_V2_WS_METHODS.dispatchCommand]),
+        );
+        const commandId = CommandId.make(threadId);
+        yield* client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand](
+          command.type === "thread.settle"
+            ? { ...command, commandId, threadId }
+            : { ...command, commandId, threadId, visitedAt: DateTime.formatIso(completedAt) },
+        );
+      }).pipe(
+        Effect.provide(
+          Ws.layerOrchestrationDispatchWsRpc({
+            currentSession: {
+              sessionId: AuthSessionId.make(subject),
+              subject,
+              method: "browser-session-cookie",
+              scopes: [AuthOrchestrationOperateScope],
+            },
+            clientAnalyticsProps: {},
+          }).pipe(Layer.merge(RpcAuthorization.layer([AuthOrchestrationOperateScope]))),
+        ),
+        Effect.scoped,
+      );
+    yield* Effect.gen(function* () {
+      yield* dispatchAs("cloud-connect", ThreadId.make("opened"), {
+        type: "thread.visit",
+        opened: true,
+      });
+      yield* dispatchAs("cloud-connect", ThreadId.make("settled"), { type: "thread.settle" });
+      yield* dispatchAs("cloud-connect", ThreadId.make("left open"), { type: "thread.visit" });
+      yield* dispatchAs("one-time-token", ThreadId.make("opened by someone else"), {
+        type: "thread.visit",
+        opened: true,
+      });
+    }).pipe(
+      provideServiceOverride(ThreadManagement.ThreadManagementService, {
+        dispatch: (command) =>
+          Effect.gen(function* () {
+            if (command.type !== "thread.settle" && command.type !== "thread.visit") {
+              return yield* Effect.die(`Unexpected ${command.type}`);
+            }
+            seenAtDispatch[command.threadId] = yield* policy.ownerSawResult(
+              command.threadId,
+              completedAt,
+            );
+            return { sequence: 1, storedEvents: [] };
+          }),
+      }),
+    );
+    assert.deepStrictEqual(seenAtDispatch, {
+      opened: true,
+      settled: true,
+      "left open": false,
+      "opened by someone else": false,
+    });
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        BackgroundPolicy.layer.pipe(
+          Layer.provide(Layer.effect(HostPowerMonitor.HostPowerMonitor, HostPowerMonitor.make())),
+        ),
+        Layer.succeed(
+          ServerRuntimeStartup.ServerRuntimeStartup,
+          ServerRuntimeStartup.ServerRuntimeStartup.of({
+            awaitCommandReady: Effect.void,
+            markHttpListening: Effect.void,
+            enqueueCommand: (effect) => effect,
+          }),
+        ),
+        DocumentText.layer,
+        layerTestAnalytics,
+      ).pipe(Layer.provideMerge(makeMcpTestBaseLayer({ prefix: "t3-ws-dispatch-" }))),
+    ),
+  ),
 );

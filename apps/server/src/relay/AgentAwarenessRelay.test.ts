@@ -1333,7 +1333,11 @@ it.effect("catches up after startup without polling after success", () =>
   }),
 );
 
-// A server that can restart, its owner's computer, and a relay that applies each proof id once.
+const LAPTOP = { sessionId: AuthSessionId.make("laptop"), owner: true };
+const OFFICE_COMPUTER = { sessionId: AuthSessionId.make("office-computer"), owner: true };
+const SOMEONE_ELSE = { sessionId: AuthSessionId.make("someone-else"), owner: false };
+
+// A server that can restart, its owner's laptop, and a relay that applies each proof id once.
 const makeHost = Effect.fnUntraced(function* ({
   hold = true,
   sideChat = false,
@@ -1425,11 +1429,10 @@ const makeHost = Effect.fnUntraced(function* ({
   );
   let server = yield* start;
 
-  const session = { sessionId: AuthSessionId.make("owner"), owner: true };
   const report = Effect.gen(function* () {
     const observedAt = yield* DateTime.now;
     if (givingInput) lastInputAt = DateTime.toEpochMillis(observedAt);
-    yield* server.policy.reportClientActivity(session, RpcClientId.make(1), {
+    yield* server.policy.reportClientActivity(LAPTOP, RpcClientId.make(1), {
       clientId: "client",
       clientKind: "web",
       visible: true,
@@ -1479,18 +1482,16 @@ const makeHost = Effect.fnUntraced(function* ({
       ...event,
     } as OrchestrationV2DomainEvent);
   });
-  const visit = (opened: boolean) =>
-    Effect.flatMap(DateTime.now, (now) =>
-      emit({
-        type: "thread.visit-recorded",
-        payload: {
-          lastVisitedAt: now,
-          ...(opened
-            ? { opens: { openedAt: DateTime.toEpochMillis(now), score: 1, picks: [] } }
-            : {}),
-        },
-      }),
-    );
+  // The socket records the view before it dispatches the command that raises the event.
+  const visit = Effect.fnUntraced(function* (session: typeof LAPTOP, opened: boolean) {
+    yield* server.policy.recordThreadView(session, THREAD_ID, opened ? "deliberate" : "automatic");
+    const now = yield* DateTime.now;
+    const opens = { openedAt: DateTime.toEpochMillis(now), score: 1, picks: [] };
+    yield* emit({
+      type: "thread.visit-recorded",
+      payload: { lastVisitedAt: now, ...(opened ? { opens } : {}) },
+    });
+  });
 
   yield* wait(2);
   return {
@@ -1511,7 +1512,7 @@ const makeHost = Effect.fnUntraced(function* ({
     disconnect: Effect.suspend(() => {
       focused = false;
       givingInput = false;
-      return server.policy.removeRpcClient(session.sessionId, RpcClientId.make(1));
+      return server.policy.removeRpcClient(LAPTOP.sessionId, RpcClientId.make(1));
     }),
     ask: Effect.flatMap(DateTime.now, (createdAt) =>
       change({
@@ -1525,14 +1526,17 @@ const makeHost = Effect.fnUntraced(function* ({
     finish: finish("completed"),
     fail: finish("failed"),
     /** The visit an open thread records by itself while its window is focused. */
-    show: visit(false),
+    show: visit(LAPTOP, false),
+    showOnOfficeComputer: visit(OFFICE_COMPUTER, false),
     /** The visit of someone who opens the thread. */
-    open: visit(true),
-    settle: Effect.fnUntraced(function* (by: "owner" | "server") {
+    open: visit(LAPTOP, true),
+    openBySomeoneElse: visit(SOMEONE_ELSE, true),
+    settle: Effect.fnUntraced(function* (by: "owner" | "agent") {
+      if (by === "owner") {
+        yield* server.policy.recordThreadView(LAPTOP, THREAD_ID, "deliberate");
+      }
       const now = yield* DateTime.now;
-      // Automatic settlement dates the settle at the thread's last activity.
-      const settledAt = by === "owner" ? now : (current.latestRunCompletedAt ?? null);
-      current = { ...current, settledOverride: "settled", settledAt, updatedAt: now };
+      current = { ...current, settledOverride: "settled", settledAt: now, updatedAt: now };
       yield* emit({ type: "thread.settled" });
     }),
     turnSettingOff: Effect.suspend(() =>
@@ -1656,6 +1660,35 @@ describe("phone alerts while the owner is present", () => {
       sent: [null],
     },
     {
+      name: "input from before a completion still alerts when it arrives after it",
+      run: ({ walkAway, wait, finish, show, giveInput }) =>
+        Effect.all([
+          walkAway,
+          wait(60),
+          finish,
+          show,
+          TestClock.adjust("400 millis"),
+          giveInput,
+          wait(170),
+        ]),
+      alerts: ["completed"],
+      sent: ["completed"],
+    },
+    {
+      name: "a result only an unattended computer showed alerts once",
+      run: ({ finish, showOnOfficeComputer, wait, leave }) =>
+        Effect.all([finish, showOnOfficeComputer, wait(40), leave, wait(30)]),
+      alerts: ["completed"],
+      sent: ["completed"],
+    },
+    {
+      name: "a result someone else opens still alerts",
+      run: ({ leave, wait, finish, openBySomeoneElse }) =>
+        Effect.all([leave, wait(20), finish, wait(2), openBySomeoneElse, wait(10)]),
+      alerts: ["completed"],
+      sent: ["completed"],
+    },
+    {
       name: "a shown result still alerts when the client can't tell its last input",
       reportsInput: false,
       run: ({ finish, show, wait, leave }) => Effect.all([finish, show, wait(10), leave, wait(30)]),
@@ -1670,9 +1703,9 @@ describe("phone alerts while the owner is present", () => {
       sent: [null],
     },
     {
-      name: "a held result that settles by itself still alerts, then clears the card",
+      name: "a held result an agent settles still alerts, then clears the card",
       run: ({ finish, wait, settle, leave }) =>
-        Effect.all([finish, wait(40), settle("server"), wait(10), leave, wait(30)]),
+        Effect.all([finish, wait(40), settle("agent"), wait(10), leave, wait(30)]),
       alerts: ["completed"],
       sent: ["completed", null],
     },

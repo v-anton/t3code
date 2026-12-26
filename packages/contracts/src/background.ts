@@ -96,8 +96,6 @@ export const ClientActivityLease = Schema.Struct({
   recentlyInteracted: Schema.Boolean,
   anyWindowFocused: Schema.optionalKey(Schema.Boolean),
   lockedOrSuspended: Schema.optionalKey(Schema.Boolean),
-  /** The reported age on the server's clock. */
-  lastInputAt: Schema.optionalKey(Schema.DateTimeUtc),
   /** Set by the server from the authenticated session. */
   ownerSession: Schema.Boolean,
   appState: Schema.optionalKey(Schema.Literals(["active", "inactive", "background", "unknown"])),

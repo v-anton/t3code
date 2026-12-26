@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { HostPowerSnapshot, ClientActivityReportInput } from "@t3tools/contracts/background";
-import { AuthSessionId, RpcClientId } from "@t3tools/contracts/baseSchemas";
+import { AuthSessionId, RpcClientId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -253,14 +253,18 @@ describe("BackgroundPolicy", () => {
     ({ report, owner: isOwner = true, present, notOwnersInput }) =>
       Effect.gen(function* () {
         const policy = yield* BackgroundPolicy.BackgroundPolicy;
+        const session = { ...owner, owner: isOwner };
+        const threadId = ThreadId.make("thread");
+        const completedAt = yield* DateTime.now;
         yield* TestClock.adjust("30 seconds");
+        yield* policy.recordThreadView(session, threadId, "automatic");
         yield* policy.reportClientActivity(
-          { ...owner, owner: isOwner },
+          session,
           rpcClientId,
           makeReport({ lastInputAgeMs: 5_000, ...report }),
         );
         assert.equal(yield* policy.ownerPresent, present);
-        assert.equal(yield* policy.ownerLastInputAt, notOwnersInput ? 0 : 25_000);
+        assert.equal(yield* policy.ownerSawResult(threadId, completedAt), !notOwnersInput);
       }).pipe(Effect.provide(layerFor(nominalHostPower))),
   );
 

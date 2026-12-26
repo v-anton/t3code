@@ -2,7 +2,6 @@ import { makeForegroundWorkTracker } from "../orchestration-v2/foregroundWork.ts
 import type { AgentAwarenessThread } from "../orchestration-v2/ProjectionStore.ts";
 import { ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  isDelegatedAppThread,
   isListedThreadLineage,
   type OrchestrationV2DomainEvent,
 } from "@t3tools/contracts/orchestrationV2";
@@ -153,17 +152,6 @@ function shouldPublishAgentAwarenessEvent(
     case "context-transfer.updated":
       return false;
   }
-}
-
-// Automatic settlement dates the settle at the thread's last activity instead of now, except for
-// delegated tasks, which settle as soon as they are done.
-function isSettledByHand(event: OrchestrationV2DomainEvent): boolean {
-  return (
-    event.type === "thread.settled" &&
-    !isDelegatedAppThread(event.payload) &&
-    event.payload.settledAt !== null &&
-    DateTime.Equivalence(event.payload.settledAt, event.occurredAt)
-  );
 }
 
 export const makeAgentAwarenessPublishWorker = Effect.fnUntraced(function* <R>(
@@ -579,11 +567,6 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     });
   const phoneAlerts = yield* makePhoneAlerts(pendingRemovals);
   const { requests, results, threadsWith } = phoneAlerts;
-  // When someone last opened each thread, or settled it by hand while the owner was present.
-  const resultReadAt = new Map<ThreadId, number>();
-  // When a thread that was already open last recorded a visit. It does so by itself while its
-  // window keeps the focus, so only later input tells that someone was there to read it.
-  const resultShownAt = new Map<ThreadId, number>();
   const holdEnabled = serverSettings.getSettings.pipe(
     Effect.map((settings) => settings.holdPhoneAlertsWhileActive),
     Effect.orElseSucceed(() => false),
@@ -1073,15 +1056,14 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       alerts.set(threadId, alert);
     }
     const completedAt = Option.getOrNull(thread)?.latestRunCompletedAt;
-    if (!isRequest && isUntold(alert) && completedAt != null && (yield* holdEnabled)) {
-      const completedAtMs = DateTime.toEpochMillis(completedAt);
-      const isShown = (resultShownAt.get(threadId) ?? 0) >= completedAtMs;
-      if (
-        (resultReadAt.get(threadId) ?? 0) >= completedAtMs ||
-        (isShown && (yield* backgroundPolicy.ownerLastInputAt) > completedAtMs)
-      ) {
-        alert.status = "read";
-      }
+    if (
+      !isRequest &&
+      isUntold(alert) &&
+      completedAt != null &&
+      (yield* holdEnabled) &&
+      (yield* backgroundPolicy.ownerSawResult(threadId, completedAt))
+    ) {
+      alert.status = "read";
     }
     return alert;
   });
@@ -1382,7 +1364,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
                 const threadIds = [...heartbeatDueByWorkingThread.keys()];
                 for (const threadId of threadIds) heartbeatDueByWorkingThread.set(threadId, true);
                 // A project rename emits no thread event, so waiting threads are read again. Nor
-                // does input, so a held result that was shown is too, and clears once it was read.
+                // does input, so held ones are too, and a result clears once it was read.
                 const quietThreadIds = threadsWith(
                   (alert) =>
                     alert.status === "owed" ||
@@ -1423,10 +1405,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       yield* forkParked(
         Stream.runForEach(threads.streamReactorEvents("withTurnItems"), (event) => {
           const threadId = eventThreadId(event);
-          const occurredAtMs = DateTime.toEpochMillis(event.occurredAt);
           if (event.type === "thread.visit-recorded") {
-            const visits = event.payload.opens ? resultReadAt : resultShownAt;
-            visits.set(threadId, occurredAtMs);
             const result = results.get(threadId);
             return result !== undefined && isUntold(result)
               ? enqueueThreadPublish(threadId)
@@ -1438,17 +1417,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
           return Effect.logDebug("agent activity publishing queued thread publish", {
             eventType: event.type,
             threadId,
-          }).pipe(
-            Effect.andThen(
-              isSettledByHand(event)
-                ? Effect.map(
-                    ownerHoldsAlerts,
-                    (holds) => holds && resultReadAt.set(threadId, occurredAtMs),
-                  )
-                : Effect.void,
-            ),
-            Effect.andThen(enqueueThreadPublish(threadId)),
-          );
+          }).pipe(Effect.andThen(enqueueThreadPublish(threadId)));
         }),
       );
     },

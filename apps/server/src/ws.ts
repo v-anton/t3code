@@ -3246,6 +3246,19 @@ export const layerOrchestrationDispatchWsRpc = (options: {
       const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
       const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
       const analytics = yield* AnalyticsService.AnalyticsService;
+      const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
+      // Only the socket knows whose session this is: the stored events don't say.
+      const recordThreadView = (command: OrchestrationV2Command) =>
+        command.type === "thread.settle" || command.type === "thread.visit"
+          ? backgroundPolicy.recordThreadView(
+              {
+                sessionId: currentSession.sessionId,
+                owner: EnvironmentAuth.isOwnerSession(currentSession),
+              },
+              command.threadId,
+              command.type === "thread.settle" || command.opened ? "deliberate" : "automatic",
+            )
+          : Effect.void;
       const recordClientCommandAnalytics = (command: OrchestrationV2Command) => {
         const usage = commandFeatureUsage(command);
         return Effect.all(
@@ -3282,6 +3295,8 @@ export const layerOrchestrationDispatchWsRpc = (options: {
               ? { "orchestration_v2.source_thread_id": command.sourceThreadId }
               : {}),
           }).pipe(
+            // First, because the event the command commits makes the phone alerts ask for it.
+            Effect.andThen(recordThreadView(command)),
             Effect.andThen(
               startup
                 .enqueueCommand(

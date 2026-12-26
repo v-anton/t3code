@@ -358,7 +358,8 @@ function layerBackgroundPolicy(shouldRunScopeWork: (scope: BackgroundScope) => b
       shouldRunHostWork: Effect.succeed(true),
       ownerPresent: Effect.succeed(false),
       streamOwnerLeft: Stream.empty,
-      ownerLastInputAt: Effect.succeed(0),
+      recordThreadView: () => Effect.void,
+      ownerSawResult: () => Effect.succeed(false),
     }),
   );
 }

@@ -5,7 +5,7 @@ import type {
   ClientActivityReportInput,
   HostPowerSnapshot,
 } from "@t3tools/contracts/background";
-import type { AuthSessionId, RpcClientId } from "@t3tools/contracts/baseSchemas";
+import type { AuthSessionId, RpcClientId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   getBackgroundActivityPresetSettings,
   resolveServerBackgroundActivitySettings,
@@ -23,11 +23,17 @@ import { forkParked, ServerActivation } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as HostPowerMonitor from "./HostPowerMonitor.ts";
 
+interface ClientSession {
+  readonly sessionId: AuthSessionId;
+  /** The server knows this session is its owner's. */
+  readonly owner: boolean;
+}
+
 export class BackgroundPolicy extends Context.Service<
   BackgroundPolicy,
   {
     readonly reportClientActivity: (
-      session: { readonly sessionId: AuthSessionId; readonly owner: boolean },
+      session: ClientSession,
       rpcClientId: RpcClientId,
       input: ClientActivityReportInput,
     ) => Effect.Effect<void>;
@@ -44,8 +50,23 @@ export class BackgroundPolicy extends Context.Service<
     readonly ownerPresent: Effect.Effect<boolean>;
     /** Ticks each time `ownerPresent` may have turned false. Ask it again: a tick can be moot. */
     readonly streamOwnerLeft: Stream.Stream<void>;
-    /** Epoch milliseconds of the owner's last known input on web or desktop, 0 when unknown. */
-    readonly ownerLastInputAt: Effect.Effect<number>;
+    /**
+     * A session has a thread in view now. `deliberate` when its user opened or settled the thread,
+     * `automatic` when a window left on the thread reports it by itself.
+     */
+    readonly recordThreadView: (
+      session: ClientSession,
+      threadId: ThreadId,
+      view: "deliberate" | "automatic",
+    ) => Effect.Effect<void>;
+    /**
+     * The owner saw the result a thread completed with. An automatic view counts only with later
+     * input in the same session, since nobody may be at that window. False when in doubt.
+     */
+    readonly ownerSawResult: (
+      threadId: ThreadId,
+      completedAt: DateTime.Utc,
+    ) => Effect.Effect<boolean>;
   }
 >()("t3/background/BackgroundPolicy") {}
 
@@ -57,6 +78,11 @@ const OWNER_ABSENCE_GRACE_MS = 10_000;
 // Clients reconnect with backoff after a server start, so the first absence takes longer to tell.
 const OWNER_RECONNECT_GRACE_MS = 30_000;
 const MAX_OWNER_PRESENT_MS = MAX_LEASE_TTL_MS + OWNER_ABSENCE_GRACE_MS;
+// Input reaches the server late, so input from just before a completion can look like a reaction.
+const INPUT_DELAY_MARGIN_MS = 2_000;
+// Deleted threads and ended sessions leave by age. A view forgotten too early costs one alert.
+const MAX_VIEWED_THREADS = 200;
+const MAX_OWNER_SESSIONS = 20;
 
 function scopeKey(scope: BackgroundScope): string {
   switch (scope.type) {
@@ -129,7 +155,7 @@ function isForegroundLease(lease: ClientActivityLease, now: DateTime.Utc): boole
 }
 
 // A session paired with a link or QR code names no person, so only the owner's own sessions count.
-function isOwnerComputer(lease: ClientActivityLease): boolean {
+function isOwnerComputer(lease: Pick<ClientActivityLease, "ownerSession" | "clientKind">): boolean {
   return (
     lease.ownerSession && (lease.clientKind === "web" || lease.clientKind === "desktop-renderer")
   );
@@ -161,8 +187,6 @@ interface LeaseState {
   readonly leases: ReadonlyMap<string, ClientActivityLease>;
   /** Epoch milliseconds the owner counts as present until, unless a report moves it. */
   readonly ownerPresentUntil: number;
-  /** Outlives the lease that told it. */
-  readonly ownerLastInputAt: number;
 }
 
 function withLeases(
@@ -170,33 +194,35 @@ function withLeases(
   leases: LeaseState["leases"],
   now: DateTime.Utc,
 ): LeaseState {
-  const ownerLastInputAt = Math.max(
-    state.ownerLastInputAt,
-    ...[...leases.values()].flatMap((lease) =>
-      isOwnerComputer(lease) && lease.lastInputAt !== undefined
-        ? [DateTime.toEpochMillis(lease.lastInputAt)]
-        : [],
-    ),
-  );
   const attending = [...leases.values()].filter((lease) => isOwnerAttending(lease, now));
   if (attending.length > 0) {
     const attendingUntil = Math.max(
       ...attending.map((lease) => DateTime.toEpochMillis(lease.expiresAt)),
     );
-    return {
-      leases,
-      ownerLastInputAt,
-      ownerPresentUntil: attendingUntil + OWNER_ABSENCE_GRACE_MS,
-    };
+    return { leases, ownerPresentUntil: attendingUntil + OWNER_ABSENCE_GRACE_MS };
   }
   const justLeft = [...state.leases.values()].some((lease) => isOwnerAttending(lease, now));
   return {
     leases,
-    ownerLastInputAt,
     ownerPresentUntil: justLeft
       ? DateTime.toEpochMillis(now) + OWNER_ABSENCE_GRACE_MS
       : state.ownerPresentUntil,
   };
+}
+
+/** What one of the owner's sessions told. In memory only: after a restart nothing counts as seen. */
+interface OwnerSession {
+  /** Epoch milliseconds of its last input on web or desktop, 0 when unknown. */
+  lastInputAt: number;
+  readonly viewedAt: Map<ThreadId, number>;
+}
+
+/** Drops the entry set longest ago once there are more than `limit`. */
+function setNewest<K, V>(map: Map<K, V>, key: K, value: V, limit: number) {
+  map.delete(key);
+  map.set(key, value);
+  const oldest = map.keys().next();
+  if (map.size > limit && !oldest.done) map.delete(oldest.value);
 }
 
 function leaseHasScope(lease: ClientActivityLease, scope: BackgroundScope): boolean {
@@ -285,8 +311,14 @@ export const make = Effect.fn("background.policy.make")(function* () {
   const stateRef = yield* SubscriptionRef.make<LeaseState>({
     leases: new Map(),
     ownerPresentUntil: startedAt + OWNER_RECONNECT_GRACE_MS,
-    ownerLastInputAt: 0,
   });
+  const ownerSessions = new Map<AuthSessionId, OwnerSession>();
+  const deliberatelyViewedAt = new Map<ThreadId, number>();
+  const touchOwnerSession = (sessionId: AuthSessionId): OwnerSession => {
+    const session = ownerSessions.get(sessionId) ?? { lastInputAt: 0, viewedAt: new Map() };
+    setNewest(ownerSessions, sessionId, session, MAX_OWNER_SESSIONS);
+    return session;
+  };
   // A standby can wait long before it takes over, and clients reconnect only then.
   if ((yield* ServerActivation) !== undefined) {
     yield* forkParked(
@@ -326,6 +358,18 @@ export const make = Effect.fn("background.policy.make")(function* () {
     "BackgroundPolicy.reportClientActivity",
   )(function* (session, rpcClientId, input) {
     const ttlMs = Math.min(Math.max(input.ttlMs ?? DEFAULT_LEASE_TTL_MS, 1_000), MAX_LEASE_TTL_MS);
+    if (
+      input.lastInputAgeMs !== undefined &&
+      isOwnerComputer({ ownerSession: session.owner, clientKind: input.clientKind })
+    ) {
+      const nowMs = yield* Clock.currentTimeMillis;
+      const known = touchOwnerSession(session.sessionId);
+      // Another tab of the session can report older input. A time ahead of the clock is no input.
+      known.lastInputAt = Math.max(
+        nowMs - input.lastInputAgeMs,
+        known.lastInputAt <= nowMs ? known.lastInputAt : 0,
+      );
+    }
     yield* updateLeases((leases, now) => {
       const lease: ClientActivityLease = {
         sessionId: session.sessionId,
@@ -340,9 +384,6 @@ export const make = Effect.fn("background.policy.make")(function* () {
           : {}),
         ...(input.lockedOrSuspended !== undefined
           ? { lockedOrSuspended: input.lockedOrSuspended }
-          : {}),
-        ...(input.lastInputAgeMs !== undefined
-          ? { lastInputAt: DateTime.subtract(now, { milliseconds: input.lastInputAgeMs }) }
           : {}),
         ownerSession: session.owner,
         ...(input.appState !== undefined ? { appState: input.appState } : {}),
@@ -403,10 +444,35 @@ export const make = Effect.fn("background.policy.make")(function* () {
     Stream.switchMap((untilMs) => Stream.fromEffect(sleepWhilePresent(untilMs))),
   );
 
-  const ownerLastInputAt = Effect.map(
-    SubscriptionRef.get(stateRef),
-    (state) => state.ownerLastInputAt,
-  );
+  const recordThreadView: BackgroundPolicy["Service"]["recordThreadView"] = (
+    session,
+    threadId,
+    view,
+  ) =>
+    Effect.map(Clock.currentTimeMillis, (nowMs) => {
+      if (!session.owner) return;
+      const viewedAt =
+        view === "deliberate"
+          ? deliberatelyViewedAt
+          : touchOwnerSession(session.sessionId).viewedAt;
+      setNewest(viewedAt, threadId, nowMs, MAX_VIEWED_THREADS);
+    });
+
+  const ownerSawResult: BackgroundPolicy["Service"]["ownerSawResult"] = (threadId, completedAt) =>
+    Effect.map(Clock.currentTimeMillis, (nowMs) => {
+      const completedAtMs = DateTime.toEpochMillis(completedAt);
+      // A time ahead of the clock is from before the clock was set back.
+      const isBetween = (atMs: number | undefined, fromMs: number) =>
+        atMs !== undefined && atMs >= fromMs && atMs <= nowMs;
+      return (
+        isBetween(deliberatelyViewedAt.get(threadId), completedAtMs) ||
+        [...ownerSessions.values()].some(
+          ({ lastInputAt, viewedAt }) =>
+            isBetween(viewedAt.get(threadId), completedAtMs) &&
+            isBetween(lastInputAt, completedAtMs + INPUT_DELAY_MARGIN_MS),
+        )
+      );
+    });
 
   yield* Effect.forever(
     Effect.sleep("15 seconds").pipe(
@@ -433,7 +499,8 @@ export const make = Effect.fn("background.policy.make")(function* () {
     shouldRunHostWork,
     ownerPresent,
     streamOwnerLeft,
-    ownerLastInputAt,
+    recordThreadView,
+    ownerSawResult,
   });
 });
 
