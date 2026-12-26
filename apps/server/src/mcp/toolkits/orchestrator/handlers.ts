@@ -55,12 +55,20 @@ const handlers = {
       return yield* service.taskStatus(scope, taskId);
     }),
   ),
-  task_cancel: McpToolAccess.actsAsCaller("other-threads", (input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      return yield* service.cancelTask(scope, input);
-    }),
+  task_cancel: McpToolAccess.withFacts(
+    McpToolAccess.actsAsCaller("other-threads", (input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        return yield* service.cancelTask(scope, input);
+      }),
+    ),
+    ({ taskId }) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        return yield* service.assertCancellable(scope, taskId);
+      }),
   ),
   t3_workflow_stop: McpToolAccess.writesThreads(
     (input) => [input.threadId],

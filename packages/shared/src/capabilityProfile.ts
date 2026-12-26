@@ -88,7 +88,10 @@ const refusedBy = (
   }
   if (names(profile.deny, tool)) return "denied";
   // An organization's profile holds every thread here, so what such work starts is under it too.
-  if (effect === "environment" && source !== "organization") return "outlives-profile";
+  // Its `paths` rule would hold that thread to its own folder, not to the caller's.
+  if (effect === "environment" && (source !== "organization" || profile.paths !== undefined)) {
+    return "outlives-profile";
+  }
   if (profile.preset !== "off" && names(profile.allow, tool)) return undefined;
   const allowed =
     profile.preset === undefined

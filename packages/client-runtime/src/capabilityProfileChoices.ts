@@ -33,15 +33,11 @@ const PRESETS: Readonly<
 > = {
   off: {
     label: msg({ context: "limit on an agent's T3 tools" })`Off`,
-    description: msg(
-      "The agent gets none of T3 Code's tools and is told nothing about them. Your own MCP servers and skills still work.",
-    ),
+    description: msg("The agent gets no T3 tools. Your own MCP servers and skills still work."),
   },
   reviewer: {
     label: msg({ context: "limit on an agent's T3 tools" })`Reviewer`,
-    description: msg(
-      "Reads and reports. Cannot start or steer other threads, use the browser, or change pull requests.",
-    ),
+    description: msg("Reads and reports. Cannot start threads, use the browser or change PRs."),
   },
   implementer: {
     label: msg({ context: "limit on an agent's T3 tools" })`Implementer`,

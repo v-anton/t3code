@@ -1331,7 +1331,19 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
     }),
   );
 
-  it.effect("refuses to cancel a task whose child now runs above the parent's modes", () =>
+  const underImplementer = {
+    ceiling: [{ source: "thread", profile: { preset: "implementer" } }],
+    ceilingOf: () => [],
+  } as const;
+  it.effect.each([
+    ["runs above the parent's modes", {}, undefined, "runtime_mode_escalation_denied"],
+    [
+      "is outside the parent's T3 tool profile",
+      { runtimeMode: "approval-required", interactionMode: "plan" },
+      underImplementer,
+      "capability_denied",
+    ],
+  ] as const)("refuses to cancel a task whose child now %s", ([, childModes, profiled, code]) =>
     Effect.gen(function* () {
       const parentThreadId = ThreadId.make("thread:mcp-cancel-dispose-failed-parent");
       const childThreadId = ThreadId.make("thread:mcp-cancel-dispose-failed-child");
@@ -1365,6 +1377,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
         client: undefined,
         capabilities: new Set(["orchestration"]),
         issuedAt: 1,
+        ...(profiled === undefined ? {} : { profiled }),
       };
 
       yield* Effect.gen(function* () {
@@ -1372,7 +1385,9 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
         const error = yield* service
           .cancelTask(scope, { taskId, clientRequestId: "cancel-above-modes" })
           .pipe(Effect.flip);
-        assert.equal(error.code, "runtime_mode_escalation_denied");
+        assert.equal(error.code, code);
+        const foretold = yield* service.assertCancellable(scope, taskId).pipe(Effect.flip);
+        assert.equal(foretold.code, code);
         assert.deepEqual(yield* Ref.get(dispatched), []);
       }).pipe(
         Effect.provide(
@@ -1382,7 +1397,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
                 ...real,
                 getThreadRecords: (threadId) =>
                   Effect.succeed(threadId === parentThreadId ? parentProjection : childProjection),
-                getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
+                getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId, childModes)),
                 listAppOwnedChildThreadIds: () => Effect.succeed([]),
                 dispatch: (command) =>
                   Ref.update(dispatched, (commands) => [...commands, command]).pipe(

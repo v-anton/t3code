@@ -17,6 +17,7 @@ import {
   isOrchestrationV2WorkActive,
   latestProviderTurnForAttempt,
   liveQuestionRequestIds,
+  type OrchestrationV2AppThread,
   type OrchestrationV2ForceStopThreadResult,
   type OrchestrationV2Run,
   type OrchestrationV2Subagent,
@@ -186,6 +187,7 @@ import {
   assertSendableThread,
   DEFAULT_WAIT_TIMEOUT_MS,
   MAX_WAIT_TIMEOUT_MS,
+  assertTargetUnderProfile,
   assertTargetWithinLimits,
   isLiveCallerShell,
   launchCommandId,
@@ -254,6 +256,11 @@ export interface OrchestratorMcpServiceShape {
     scope: McpInvocationScope,
     input: OrchestratorMcpTaskCancelInput,
   ) => Effect.Effect<OrchestratorMcpTaskCancelResult, OrchestratorMcpFailure>;
+  /** Whether `cancelTask` may stop this task, without asking a linked environment that runs it. */
+  readonly assertCancellable: (
+    scope: McpInvocationScope,
+    taskId: NodeId,
+  ) => Effect.Effect<{ readonly elsewhere?: true }, OrchestratorMcpFailure>;
   readonly createThreads: (
     scope: McpInvocationScope,
     input: OrchestratorMcpCreateThreadsInput,
@@ -2390,6 +2397,31 @@ const make = Effect.gen(function* () {
     );
   });
 
+  /**
+   * Stopping a task's thread stops every task under it, each a write to a thread its user may have
+   * raised above the caller's modes or freed of its profile since. Checked before any is stopped.
+   */
+  const assertStoppable = Effect.fn("OrchestratorMcpService.assertStoppable")(function* (
+    scope: McpThreadInvocationScope,
+    limits: Pick<OrchestrationV2AppThread, "runtimeMode" | "interactionMode">,
+    threadId: ThreadId,
+  ): Effect.fn.Return<void, OrchestratorMcpFailure> {
+    const shell = yield* threadManagement
+      .getThreadShell(threadId)
+      .pipe(Effect.mapError(threadManagementFailure));
+    if (shell !== null && shell.deletedAt === null) {
+      yield* resolveRuntimeMode(limits.runtimeMode, shell.runtimeMode);
+      yield* resolveInteractionMode(limits.interactionMode, shell.interactionMode);
+      yield* assertTargetUnderProfile({ scope, threads: threadManagement }, shell);
+    }
+    const childThreadIds = yield* threadManagement
+      .listAppOwnedChildThreadIds(threadId)
+      .pipe(Effect.mapError(threadManagementFailure));
+    for (const childThreadId of childThreadIds) {
+      yield* assertStoppable(scope, limits, childThreadId);
+    }
+  });
+
   const readTask = Effect.fn("OrchestratorMcpService.readTask")(function* (
     scope: McpThreadInvocationScope,
     taskId: NodeId,
@@ -3765,6 +3797,22 @@ const make = Effect.gen(function* () {
       const scope = yield* requireThreadScope(callerScope, "task_status");
       return yield* readTask(scope, taskId, false, true);
     }),
+    assertCancellable: Effect.fn("OrchestratorMcpService.assertCancellable")(
+      function* (callerScope, taskId) {
+        const scope = yield* requireThreadScope(callerScope, "task_cancel");
+        const task = (yield* loadTasks(scope.thread.threadId, [taskId])).find(
+          ({ id, origin }) => id === taskId && origin === "app_owned",
+        );
+        if (task?.childThreadId == null) {
+          return task?.remoteChild === undefined
+            ? yield* taskNotFound(scope, taskId)
+            : { elsewhere: true as const };
+        }
+        const { thread } = yield* loadThreadRecords(scope.thread.threadId, []);
+        yield* assertStoppable(scope, thread, task.childThreadId);
+        return {};
+      },
+    ),
     cancelTask: Effect.fn("OrchestratorMcpService.cancelTask")(function* (callerScope, input) {
       const scope = yield* requireThreadScope(callerScope, "task_cancel");
       const current = yield* readTask(scope, input.taskId);
@@ -3785,30 +3833,7 @@ const make = Effect.gen(function* () {
       }
       const key = yield* requestKey(input.clientRequestId);
       const parentProjection = yield* loadThreadRecords(scope.thread.threadId, []);
-      // Cancelling stops the child and every task under it, each a write to a
-      // thread its user may have raised above the parent's modes since it was
-      // delegated. All of them are checked before anything is stopped.
-      const assertStoppable = Effect.fn("OrchestratorMcpService.assertStoppable")(function* (
-        threadId: ThreadId,
-      ): Effect.fn.Return<void, OrchestratorMcpFailure> {
-        const shell = yield* threadManagement
-          .getThreadShell(threadId)
-          .pipe(Effect.mapError(threadManagementFailure));
-        if (shell !== null && shell.deletedAt === null) {
-          yield* resolveRuntimeMode(parentProjection.thread.runtimeMode, shell.runtimeMode);
-          yield* resolveInteractionMode(
-            parentProjection.thread.interactionMode,
-            shell.interactionMode,
-          );
-        }
-        const childThreadIds = yield* threadManagement
-          .listAppOwnedChildThreadIds(threadId)
-          .pipe(Effect.mapError(threadManagementFailure));
-        for (const childThreadId of childThreadIds) {
-          yield* assertStoppable(childThreadId);
-        }
-      });
-      yield* assertStoppable(childThreadId);
+      yield* assertStoppable(scope, parentProjection.thread, childThreadId);
       const parentTask = (yield* loadTasks(scope.thread.threadId, [input.taskId])).find(
         (task) => task.id === input.taskId && task.origin === "app_owned",
       );
