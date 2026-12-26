@@ -48,7 +48,7 @@ export const UncheckedWorktree = Schema.Struct({
   /**
    * `pending` (waits or runs), `limit` (too many worktrees, the newest are compared),
    * `not-captured` (it or the others have no snapshot yet, or none since a rewind that kept the
-   * files) or `failed`.
+   * files), `git-too-old` or `failed`.
    * A string, because released clients reject a literal they do not know. Treat others as `failed`.
    */
   reason: TrimmedNonEmptyString,
@@ -58,8 +58,8 @@ export type UncheckedWorktree = typeof UncheckedWorktree.Type;
 const WorktreeConflictsStatus = Schema.Struct({
   /**
    * `pending` (the server has not looked yet), `ready` (`conflicts` and `unchecked` say all that
-   * is known) or `unavailable` (nothing is checked, see `unavailableReason`). A string for the same
-   * reason as an unchecked worktree's.
+   * is known) or `unavailable` (nothing is checked, see `unavailableReason`; `unchecked` has the
+   * worktrees that concerns). A string for the same reason as an unchecked worktree's.
    */
   status: TrimmedNonEmptyString,
   /** `git-too-old`, with the version to update to. */

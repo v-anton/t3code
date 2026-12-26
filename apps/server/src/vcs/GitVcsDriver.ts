@@ -924,11 +924,15 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
 
   let gitVersionOutput: string | undefined;
   const gitVersion = Effect.fn("GitVcsDriver.gitVersion")(function* (cwd: string) {
-    return (gitVersionOutput ??= (yield* execute({
+    if (gitVersionOutput !== undefined) return gitVersionOutput;
+    const { stdout } = yield* execute({
       operation: "GitVcsDriver.version",
       cwd,
       args: ["version"],
-    })).stdout);
+    });
+    // Users are asked to update an older one, which can happen while the server runs.
+    if (gitVersionAtLeast(stdout, CheckpointConflicts.MINIMUM_GIT_MINOR)) gitVersionOutput = stdout;
+    return stdout;
   });
   // --diff-merges=remerge needs Git 2.36.
   const supportsRemergeDiff = (cwd: string) =>

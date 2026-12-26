@@ -15,7 +15,7 @@ import {
 import * as VcsDriver from "./VcsDriver.ts";
 
 /** Git 2.42 crashes merging with `GIT_ATTR_SOURCE`, and 2.40 ignores it. */
-const MINIMUM_GIT_MINOR = 43;
+export const MINIMUM_GIT_MINOR = 43;
 export const MINIMUM_GIT_VERSION = `2.${MINIMUM_GIT_MINOR}`;
 const TIMEOUT = "30 seconds";
 /** A branch with more is a vendored tree or a rewrite: listing it says little and costs memory. */

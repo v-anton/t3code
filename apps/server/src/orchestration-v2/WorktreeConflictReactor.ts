@@ -60,15 +60,22 @@ const RELEVANT_EVENTS: ReadonlySet<OrchestrationV2DomainEvent["type"]> = new Set
 
 interface Checkout {
   readonly root: string;
+  /** The folder itself: the root, or one inside it that a project opens. */
+  readonly folder: string;
   /** Its repository's shared Git folder, the same for all its worktrees. */
   readonly repository: string;
   readonly git: VcsDriver.VcsCheckpointOps;
 }
 
-type Reason = "pending" | "limit" | "not-captured" | "failed";
+type Reason = "pending" | "limit" | "not-captured" | "git-too-old" | "failed";
 
 interface Worktree {
   readonly root: string;
+  /**
+   * Where its snapshots are taken. They hold no uncommitted change outside it, so two projects in
+   * one checkout are compared one by one.
+   */
+  readonly folder: string;
   /** Null when Git could read neither the worktree nor its project's folder. */
   readonly repository: string | null;
   readonly described: ConflictWorktree;
@@ -128,8 +135,7 @@ interface Pair {
 /** A reported entry with the worktrees it is about. */
 interface Located<A> {
   readonly entry: A;
-  readonly roots: ReadonlyArray<string>;
-  readonly repository: string | null;
+  readonly worktrees: ReadonlyArray<Worktree>;
 }
 
 interface RadarState extends Pick<
@@ -218,6 +224,10 @@ const toState = (state: RadarState): WorktreeConflictsState => ({
   unchecked: state.unchecked.map(({ entry }) => entry),
 });
 
+/** How many of `others` are other checkouts than its own. */
+const countPeers = ({ root }: Worktree, others: ReadonlyArray<Worktree>) =>
+  new Set(others.flatMap((other) => (other.root === root ? [] : [other.root]))).size;
+
 const statusOf = ({ status, unavailableReason, requiredGitVersion }: RadarState) => ({
   status,
   ...(unavailableReason === undefined ? {} : { unavailableReason }),
@@ -301,7 +311,6 @@ const make = Effect.gen(function* () {
   const captureFolders = new Map<string, string | null>();
   let worktrees: ReadonlyMap<string, Worktree> = new Map();
   let gaps: ReadonlyArray<Gap> = [];
-  let gitTooOld = false;
   let passed = false;
 
   // One that cannot be read is not gone.
@@ -331,6 +340,7 @@ const make = Effect.gen(function* () {
       fileSystem.realPath(target).pipe(Effect.orElseSucceed(() => target));
     const checkout: Checkout = {
       root: yield* realPath(handle.repository.rootPath),
+      folder: yield* realPath(cwd),
       repository: yield* realPath(path.resolve(cwd, handle.repository.metadataPath)),
       git: handle.driver.checkpoints,
     };
@@ -339,38 +349,27 @@ const make = Effect.gen(function* () {
   });
 
   /** A folder where threads work, with its checkout. Undefined when it holds none. */
-  const locate = Effect.fnUntraced(function* (folder: ProjectionStore.LiveCheckout) {
-    const { cwd, repositoryFolder } = folder;
+  const locate = Effect.fnUntraced(function* (live: ProjectionStore.LiveCheckout) {
+    const { cwd, repositoryFolder } = live;
     // Git is asked again only about a folder that could have an answer.
     if (checkouts.get(cwd) === null && !(yield* isInCheckout(cwd))) return undefined;
     const checkout = yield* findCheckout(cwd);
-    if (checkout !== null)
-      return { folder, checkout, root: checkout.root, repository: checkout.repository };
+    if (checkout !== null) return { live, ...checkout };
     if (!(yield* isInCheckout(cwd))) return undefined;
     // Git cannot read it, but its peers must hear that nobody compared them with it.
     const other = repositoryFolder === null ? null : yield* findCheckout(repositoryFolder);
-    return { folder, checkout, root: cwd, repository: other?.repository ?? null };
+    return { live, root: cwd, folder: cwd, repository: other?.repository ?? null, git: null };
   });
 
   const describe = (previous: RadarState): RadarState => {
-    if (gitTooOld) {
-      return {
-        status: "unavailable",
-        unavailableReason: "git-too-old",
-        requiredGitVersion: MINIMUM_GIT_VERSION,
-        conflicts: [],
-        unchecked: [],
-      };
-    }
     const conflicts: Array<Located<WorktreeConflict>> = [];
     const unchecked = new Map<string, Located<UncheckedWorktree>>();
     const add = ([worktree, reason, peerCount]: Gap) => {
-      const id = `${worktree.root}\n${reason}`;
+      const id = `${worktree.folder}\n${reason}`;
       const others = unchecked.get(id)?.entry.peerCount ?? 0;
       unchecked.set(id, {
         entry: { id, worktree: worktree.described, peerCount: others + peerCount, reason },
-        roots: [worktree.root],
-        repository: worktree.repository,
+        worktrees: [worktree],
       });
     };
     gaps.forEach(add);
@@ -382,28 +381,37 @@ const make = Effect.gen(function* () {
         const [a, b] = sides;
         conflicts.push({
           entry: { id, worktrees: [a.described, b.described], paths, pathCount, checkedAt },
-          roots: [a.root, b.root],
-          repository: a.repository,
+          worktrees: sides,
         });
         continue;
       }
       for (const side of sides) add([side, reasons[answer._tag], 1]);
     }
     return {
-      status: passed ? "ready" : "pending",
+      ...(gaps.some(([, reason]) => reason === "git-too-old")
+        ? {
+            status: "unavailable",
+            unavailableReason: "git-too-old",
+            requiredGitVersion: MINIMUM_GIT_VERSION,
+          }
+        : { status: passed ? "ready" : "pending" }),
       conflicts: keepEqual(previous.conflicts, conflicts),
       unchecked: keepEqual(previous.unchecked, [...unchecked.values()]),
     };
   };
+
+  const conflictingRoots = (conflicts: RadarState["conflicts"]) => [
+    ...new Set(conflicts.flatMap(({ worktrees: sides }) => sides.map(({ root }) => root))),
+  ];
 
   // Nothing records that a folder was removed, by whatever tool. Only the folders that hold a
   // conflicting worktree are watched, and the system reports a change there without polling.
   const watchFolder = Effect.fnUntraced(function* (folder: string) {
     const ready = yield* Deferred.make<void>();
     const someWorktreeIsGone = SubscriptionRef.get(state).pipe(
-      Effect.map(({ conflicts }) => conflicts.flatMap(({ roots }) => roots)),
+      Effect.map(({ conflicts }) => conflictingRoots(conflicts)),
       Effect.map((roots) => roots.filter((root) => path.dirname(root) === folder)),
-      Effect.flatMap((roots) => Effect.forEach(new Set(roots), isCheckout)),
+      Effect.flatMap((roots) => Effect.forEach(roots, isCheckout)),
       Effect.map((present) => present.includes(false)),
     );
     yield* fileSystem.watch(folder, { onReady: () => Deferred.doneUnsafe(ready, Exit.void) }).pipe(
@@ -418,7 +426,7 @@ const make = Effect.gen(function* () {
 
   const publish = Effect.gen(function* () {
     const { conflicts } = yield* SubscriptionRef.updateAndGet(state, describe);
-    const folders = new Set(conflicts.flatMap(({ roots }) => roots.map(path.dirname)));
+    const folders = new Set(conflictingRoots(conflicts).map(path.dirname));
     for (const [folder] of watches) {
       if (!folders.has(folder)) yield* FiberMap.remove(watches, folder);
     }
@@ -460,7 +468,7 @@ const make = Effect.gen(function* () {
     yield* publish;
   });
 
-  const rootOf = (cwd: string) => checkouts.get(cwd)?.root ?? cwd;
+  const folderOf = (cwd: string) => checkouts.get(cwd)?.folder ?? cwd;
   const forkPointRef = ({ scopeId }: ProjectionStore.ForkOrigin) =>
     CheckpointService.forkPointCheckpointRef(scopeId).pipe(
       Effect.provideService(Digest.Digest, digest),
@@ -487,7 +495,7 @@ const make = Effect.gen(function* () {
           const source = captureFolders.get(keyOf(fork));
           return source == null
             ? []
-            : [[rootOf(fork.cwd), { ...fork, sourceCwd: rootOf(source) }] as const];
+            : [[folderOf(fork.cwd), { ...fork, sourceCwd: folderOf(source) }] as const];
         }),
       );
     },
@@ -534,30 +542,28 @@ const make = Effect.gen(function* () {
     const snapshotOf = ({ ref, capturedAt }: Comparable) => `${ref} ${capturedAt}`;
     // What failed is tried again only when something in the repository is new.
     const isNew = captured.some(
-      (worktree) => branches.get(worktree.root)?.snapshot !== snapshotOf(worktree),
+      (worktree) => branches.get(worktree.folder)?.snapshot !== snapshotOf(worktree),
     );
     const read = yield* Effect.forEach(
-      captured.length < 2 ? [] : captured,
+      captured.some((worktree) => countPeers(worktree, captured) > 0) ? captured : [],
       Effect.fnUntraced(function* (worktree) {
-        const { root, ref, git } = worktree;
+        const { root, folder, ref, git } = worktree;
         const snapshot = snapshotOf(worktree);
-        const known = branches.get(root);
+        const known = branches.get(folder);
         if (known?.snapshot === snapshot && (known.changes._tag === "BranchChanges" || !isNew)) {
           return { worktree, changes: known.changes };
         }
         const changes = yield* git.readBranchChanges({ cwd: root, checkpointRef: ref });
-        branches.set(root, { snapshot, changes });
+        branches.set(folder, { snapshot, changes });
         return { worktree, changes };
       }),
       { concurrency: CONCURRENT_CHECKS },
     );
     const readable: Array<Readable> = [];
     for (const { worktree, changes } of read) {
-      if (changes._tag === "BranchChanges") {
-        gitTooOld = false;
-        readable.push({ worktree, changes });
-      } else if (changes.reason === "git-too-old") gitTooOld = true;
-      else uncompared.push([worktree, "failed"]);
+      if (changes._tag === "BranchChanges") readable.push({ worktree, changes });
+      else
+        uncompared.push([worktree, changes.reason === "git-too-old" ? changes.reason : "failed"]);
     }
 
     const origins =
@@ -566,15 +572,17 @@ const make = Effect.gen(function* () {
         : yield* locateForks(readable[0]!.worktree, repository, forks);
     const candidates = readable.flatMap((older, index) =>
       // Newest first, so the limit leaves out the pairs that have been idle longest.
-      readable.slice(0, index).map((newer) => {
-        const [a, b] = newer.worktree.root < older.worktree.root ? [newer, older] : [older, newer];
-        const id = `${a.worktree.root}\n${b.worktree.root}`;
-        const origin = sharedForkOrigin(origins, a.worktree.root, b.worktree.root);
+      readable.slice(0, index).flatMap((newer) => {
+        if (newer.worktree.root === older.worktree.root) return [];
+        const [a, b] =
+          newer.worktree.folder < older.worktree.folder ? [newer, older] : [older, newer];
+        const id = `${a.worktree.folder}\n${b.worktree.folder}`;
+        const origin = sharedForkOrigin(origins, a.worktree.folder, b.worktree.folder);
         const input = [a, b]
           .flatMap(({ changes }) => [changes.commit, changes.own?.base])
           .concat(origin?.scopeId)
           .join(" ");
-        return { id, a, b, origin, input };
+        return [{ id, a, b, origin, input }];
       }),
     );
     const needsMerge = yield* Effect.forEach(
@@ -626,14 +634,20 @@ const make = Effect.gen(function* () {
     }
 
     // Both sides miss the comparison, so both say so.
-    const comparable = captured.length < 2 ? captured : readable.map(({ worktree }) => worktree);
-    const missing = [...Map.groupBy(uncompared, ([, reason]) => reason)];
+    const comparable = read.length === 0 ? captured : readable.map(({ worktree }) => worktree);
+    const missing = [...Map.groupBy(uncompared, ([, reason]) => reason)].map(
+      ([reason, peers]) => [reason, peers.map(([worktree]) => worktree)] as const,
+    );
     return {
       seen: candidates.map(({ id }) => id),
       gaps: [
-        ...uncompared.map(([worktree, reason]): Gap => [worktree, reason, group.length - 1]),
+        ...uncompared.map(([worktree, reason]): Gap => [
+          worktree,
+          reason,
+          countPeers(worktree, group),
+        ]),
         ...comparable.flatMap((worktree) =>
-          missing.map(([reason, peers]): Gap => [worktree, reason, peers.length]),
+          missing.map(([reason, peers]): Gap => [worktree, reason, countPeers(worktree, peers)]),
         ),
       ].filter(([, , peerCount]) => peerCount > 0),
     };
@@ -642,7 +656,7 @@ const make = Effect.gen(function* () {
   const forgetUnused = ({ checkouts: live, forkOrigins }: ProjectionStore.LiveCheckouts) => {
     const folders = new Set(live.map(({ cwd }) => cwd));
     for (const cwd of checkouts.keys()) if (!folders.has(cwd)) checkouts.delete(cwd);
-    for (const root of branches.keys()) if (!worktrees.has(root)) branches.delete(root);
+    for (const folder of branches.keys()) if (!worktrees.has(folder)) branches.delete(folder);
     const bases = new Set(
       [...branches.values()].map(({ changes }) =>
         changes._tag === "BranchChanges" ? changes.own?.base : undefined,
@@ -663,34 +677,45 @@ const make = Effect.gen(function* () {
       const located = (yield* Effect.forEach(live.checkouts, locate, { concurrency: 8 })).filter(
         (found) => found !== undefined,
       );
-      // Projects can open different folders of one checkout, or name it by different links.
+      // Projects can name one folder by different links, or open a folder inside another's. A newer
+      // snapshot of the outer one holds the inner one's files too.
+      const groups: Array<[(typeof located)[number], ...typeof located]> = [];
+      for (const next of located.toSorted((a, b) =>
+        (b.live.capturedAt ?? "").localeCompare(a.live.capturedAt ?? ""),
+      )) {
+        const covering = groups.find(
+          ([{ root, folder }]) =>
+            root === next.root &&
+            (folder === next.folder || next.folder.startsWith(folder + path.sep)),
+        );
+        if (covering === undefined) groups.push([next]);
+        else covering.push(next);
+      }
       const current = new Map(
-        [...Map.groupBy(located, ({ root }) => root)].map(([root, found]) => {
-          const folders = found.map(({ folder }) => folder);
-          const newest = folders.reduce((a, b) =>
-            (b.capturedAt ?? "") > (a.capturedAt ?? "") ? b : a,
-          );
-          const { checkout, repository } = found[0]!;
+        groups.map((group) => {
+          const [{ live: newest, root, folder, repository, git }] = group;
+          const places = group.map((found) => found.live);
           const worktree: Worktree = {
             root,
+            folder,
             repository,
             described: {
-              folders: [...new Set(folders.flatMap((folder) => folder.folders))],
-              threadIds: [...new Set(folders.flatMap(({ threadIds }) => threadIds))].slice(
+              folders: [...new Set(places.flatMap((place) => place.folders))],
+              threadIds: [...new Set(places.flatMap(({ threadIds }) => threadIds))].slice(
                 0,
                 WORKTREE_CONFLICT_MAX_THREADS,
               ),
-              threadCount: folders.reduce((count, folder) => count + folder.threadCount, 0),
+              threadCount: places.reduce((count, place) => count + place.threadCount, 0),
             },
             capturedAt: newest.capturedAt ?? "",
             snapshot:
-              checkout === null
+              git === null
                 ? "failed"
                 : newest.ref === null
                   ? "not-captured"
-                  : { ref: newest.ref, git: checkout.git },
+                  : { ref: newest.ref, git },
           };
-          return [root, worktree] as const;
+          return [folder, worktree] as const;
         }),
       );
 
@@ -770,12 +795,12 @@ const make = Effect.gen(function* () {
     "WorktreeConflictReactor.readWorktree",
   )(function* (cwd) {
     const known = new Set(
-      [...worktrees.values()].flatMap(({ described, root }) =>
-        described.folders.includes(cwd) ? [root] : [],
+      [...worktrees.values()].flatMap(({ described, folder }) =>
+        described.folders.includes(cwd) ? [folder] : [],
       ),
     );
-    return only(yield* SubscriptionRef.get(state), known.size > 0, ({ roots }) =>
-      roots.some((root) => known.has(root)),
+    return only(yield* SubscriptionRef.get(state), known.size > 0, ({ worktrees: sides }) =>
+      sides.some(({ folder }) => known.has(folder)),
     );
   });
 
@@ -795,7 +820,8 @@ const make = Effect.gen(function* () {
     return only(
       yield* SubscriptionRef.get(state),
       known.size > 0 && !known.has(null),
-      ({ repository }) => repository !== null && known.has(repository),
+      ({ worktrees: sides }) =>
+        sides.some(({ repository }) => repository !== null && known.has(repository)),
     );
   });
 

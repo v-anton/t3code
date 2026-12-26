@@ -133,7 +133,7 @@ const makeRadar = Effect.fnUntraced(function* (
             kind: "git",
             repository: {
               kind: "git",
-              rootPath: cwd,
+              rootPath: path.join(root, path.relative(root, cwd).split(path.sep)[0]!),
               metadataPath: root,
               freshness: { source: "live-local", observedAt: now, expiresAt: Option.none() },
             },
@@ -404,6 +404,43 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layer))("WorktreeConflictRea
     }),
   );
 
+  it.effect(
+    "two projects in one checkout are compared one by one, unless one holds the other",
+    () =>
+      Effect.gen(function* () {
+        const { checks, capture, pass, reactor, start } = yield* makeRadar();
+        const one = yield* capture("shared/one", "one");
+        const two = yield* capture("shared/two", "two");
+        const peer = yield* capture("peer", null);
+        yield* start;
+        yield* reactor.drain;
+        const { unchecked } = yield* reactor.readRepositories([one]);
+        assert.deepEqual(
+          unchecked.map(({ worktree, peerCount }) => [worktree.folders[0], peerCount]).toSorted(),
+          [
+            [peer, 1],
+            [one, 1],
+            [two, 1],
+          ],
+        );
+        const nextPair = Queue.take(checks).pipe(
+          Effect.tap(({ answer }) => Deferred.succeed(answer, { _tag: "Clean" })),
+          Effect.map(({ commits }) => commits.toSorted()),
+        );
+        yield* capture("peer", "peer");
+        yield* pass;
+        assert.deepEqual([yield* nextPair, yield* nextPair].toSorted(), [
+          ["one", "peer"],
+          ["peer", "two"],
+        ]);
+        yield* capture("shared", "all");
+        yield* pass;
+        assert.deepEqual(yield* nextPair, ["all", "peer"]);
+        yield* reactor.drain;
+        assert.strictEqual(yield* Queue.size(checks), 0);
+      }),
+  );
+
   it.effect("a Git that is too old is said, not shown as no conflicts", () =>
     Effect.gen(function* () {
       const { reactor, capture, start } = yield* makeRadar({
@@ -413,13 +450,10 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layer))("WorktreeConflictRea
       yield* capture("b", "b1");
       yield* start;
       yield* reactor.drain;
-      const { status, unavailableReason } = yield* reactor.readWorktree(folder);
+      const { status, unavailableReason, unchecked } = yield* reactor.readWorktree(folder);
       assert.deepEqual(
-        { status, unavailableReason },
-        {
-          status: "unavailable",
-          unavailableReason: "git-too-old",
-        },
+        { status, unavailableReason, peers: unchecked.map(({ peerCount }) => peerCount) },
+        { status: "unavailable", unavailableReason: "git-too-old", peers: [1] },
       );
     }),
   );
