@@ -19,8 +19,11 @@ import * as Schema from "effect/Schema";
 import { modelSelectionCommandType } from "@t3tools/shared/model";
 import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
 
+import * as CheckpointDiffQuery from "../../../checkpointing/CheckpointDiffQuery.ts";
+import { describeTurnProblem } from "../../../checkpointing/Errors.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import { THREAD_RESULT_MAX_BYTES } from "../../OrchestratorMcpService.ts";
 import {
   dispatchFailure,
   newCommandId,
@@ -237,6 +240,63 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           ...match,
           link: McpInvocationContext.threadLinkFor(scope, match.threadId, match.title),
         })),
+      };
+    }),
+  ),
+  t3_thread_diff: McpToolAccess.reads((input) =>
+    Effect.gen(function* () {
+      const { projection } = yield* readThread(input.threadId);
+      const diffs = yield* CheckpointDiffQuery.CheckpointDiffQuery;
+      const { turns, fromTurn, toTurn, truncated, repositories } = yield* diffs
+        .getAuthoredDiff({
+          threadId: projection.thread.id,
+          fromTurn: input.fromTurn,
+          toTurn: input.toTurn,
+          paths: input.paths,
+          maxBytes: THREAD_RESULT_MAX_BYTES,
+        })
+        .pipe(
+          Effect.mapError((error) =>
+            error._tag === "CheckpointTurnUnreadableError" ||
+            error._tag === "CheckpointPathsUnmatchedError"
+              ? new OrchestratorMcpFailure({ code: "invalid_request", message: error.message })
+              : new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message:
+                    "Git could not compare these turns. The thread's folder or its checkpoints may be gone, or Git took too long.",
+                }),
+          ),
+        );
+      const requestedStart = input.fromTurn ?? turns[0]?.turn ?? fromTurn;
+      const newest = turns.at(-1);
+      const notes = [
+        ...(fromTurn > requestedStart
+          ? [
+              `Starts at turn ${fromTurn}: the files before turn ${requestedStart} were not recorded.`,
+            ]
+          : []),
+        ...(input.toTurn === undefined && newest !== undefined && newest.status !== "ready"
+          ? [describeTurnProblem(newest.turn, newest.status)]
+          : []),
+        ...(repositories.length === 0
+          ? ["These turns changed no files, apart from any a pull brought in."]
+          : []),
+      ];
+      return {
+        turns: CheckpointDiffQuery.describeThreadTurns(turns),
+        fromTurn,
+        toTurn,
+        truncated,
+        ...(notes.length === 0 ? {} : { note: notes.join(" ") }),
+        repositories: repositories.map(
+          ({ relativePath, files, omittedFiles, patch, unreadTurns }) => ({
+            repository: relativePath || ".",
+            ...(unreadTurns.length === 0 ? {} : { unreadTurns }),
+            files,
+            ...(omittedFiles === 0 ? {} : { omittedFiles }),
+            patch,
+          }),
+        ),
       };
     }),
   ),

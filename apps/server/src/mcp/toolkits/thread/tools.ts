@@ -38,6 +38,7 @@ import * as McpSchema from "effect/ai/McpSchema";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 
+import * as CheckpointDiffQuery from "../../../checkpointing/CheckpointDiffQuery.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
@@ -253,6 +254,47 @@ const ThreadSearchTool = Tool.make("t3_thread_search", {
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false);
 
+const ThreadDiffTool = Tool.make("t3_thread_diff", {
+  ...commandTool,
+  description:
+    "Read what a thread changed: its turns, files and a patch per repository, without pulled changes. Omit `threadId` for this thread, `fromTurn` and `toTurn` (inclusive) for all turns. `paths`: only those files or folders. If `truncated`, narrow `paths`.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    threadId: Schema.optional(ThreadId),
+    fromTurn: Schema.optional(PositiveInt),
+    toTurn: Schema.optional(PositiveInt),
+    paths: Schema.optional(Schema.Array(Schema.String)),
+  }),
+  success: Schema.Struct({
+    turns: Schema.String,
+    fromTurn: PositiveInt,
+    toTurn: PositiveInt,
+    // Ahead of the patches: some harnesses show a model only the start and end of a long result.
+    truncated: Schema.Boolean,
+    note: Schema.optional(Schema.String),
+    repositories: Schema.Array(
+      Schema.Struct({
+        repository: Schema.String,
+        unreadTurns: Schema.optional(Schema.Array(PositiveInt)),
+        files: Schema.Array(
+          Schema.Struct({
+            path: Schema.String,
+            previousPath: Schema.optional(Schema.String),
+            additions: NonNegativeInt,
+            deletions: NonNegativeInt,
+            binary: Schema.optional(Schema.Literal(true)),
+          }),
+        ),
+        omittedFiles: Schema.optional(PositiveInt),
+        patch: Schema.String,
+      }),
+    ),
+  }),
+  dependencies: [...commandTool.dependencies, CheckpointDiffQuery.CheckpointDiffQuery],
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false);
+
 const ScheduledTaskRunTool = Tool.make("run_scheduled_task_now", {
   ...commandTool,
   description:
@@ -292,6 +334,7 @@ const SubmitOutputTool = Tool.make("t3_submit_output", {
 export const ThreadToolkit = Toolkit.make(
   ScheduledTaskRunTool,
   ThreadSearchTool,
+  ThreadDiffTool,
   ThreadConfigureTool,
   ThreadTransferTool,
   ThreadOrganizeTool,
