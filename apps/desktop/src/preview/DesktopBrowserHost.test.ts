@@ -1175,22 +1175,21 @@ describe("DesktopBrowserHost", () => {
 
       expect(yield* guestReports("mouseMove")).toEqual(["mouseMove"]);
 
-      const sent = debuggee.nextSend();
-      yield* host.handleCommandLine(
-        encodeJson({
-          type: "cdp",
-          ...key,
-          message: encodeJson({
-            id: 1,
-            method: "Input.dispatchMouseEvent",
-            params: { type: "mouseMoved", x: 1, y: 1 },
-            sessionId: "t3-preview-page",
+      const send = (id: number, method: string, params: object) =>
+        host.handleCommandLine(
+          encodeJson({
+            type: "cdp",
+            ...key,
+            message: encodeJson({ id, method, params, sessionId: "t3-preview-page" }),
           }),
-        }),
-      );
+        );
+      const sent = debuggee.nextSend();
+      yield* send(1, "Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
       yield* Effect.promise(() => sent);
+      yield* send(2, "Input.dispatchKeyEvent", { type: "keyUp", key: "a" });
+      yield* Queue.take(replies);
       time += 60_000;
-      expect(yield* guestReports("mouseMove"), "the page is slow to take it").toEqual([]);
+      expect(yield* guestReports("mouseMove"), "the page is slow to take the first").toEqual([]);
       debuggee.release();
       yield* Queue.take(replies);
       time += 5_000;
