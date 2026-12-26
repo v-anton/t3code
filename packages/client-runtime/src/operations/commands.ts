@@ -1,5 +1,5 @@
 import { msg } from "gt-i18n";
-import { translatableMessage } from "../errors/translatable.ts";
+import { MarkedText, translatableMessage } from "../errors/translatable.ts";
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
 import type { ThreadToolOverrides } from "@t3tools/contracts/agentTools";
 import {
@@ -24,6 +24,8 @@ import {
   type OrchestrationV2Command,
   type OrchestrationV2CreationSource,
   type OrchestrationV2GetThreadProjectionInput,
+  type OrchestrationV2ThreadForkSourcePoint,
+  type OrchestrationV2ThreadForkWorkspace,
   type ThreadGroup,
 } from "@t3tools/contracts/orchestrationV2";
 import type {
@@ -46,6 +48,7 @@ import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
@@ -277,10 +280,14 @@ export interface RevertThreadCheckpointInput extends ThreadCommandInput {
 
 export type StopThreadSessionInput = ThreadCommandInput;
 
-export interface ForkThreadFromRunInput extends CommandMetadata {
+export interface ForkThreadInput extends CommandMetadata {
   readonly sourceThreadId: ThreadId;
   readonly targetThreadId: ThreadId;
-  readonly runId: RunId;
+  readonly sourcePoint: Exclude<
+    OrchestrationV2ThreadForkSourcePoint,
+    { readonly type: "latest_stable" }
+  >;
+  readonly workspace: OrchestrationV2ThreadForkWorkspace;
   readonly title?: string;
 }
 
@@ -1239,9 +1246,25 @@ export const stopThreadSession = Effect.fn("EnvironmentCommands.stopThreadSessio
   return result;
 });
 
-export const forkThreadFromRun = Effect.fn("EnvironmentCommands.forkThreadFromRun")(function* (
-  input: ForkThreadFromRunInput,
+export class ThreadForkIsolationUnsupportedError extends Schema.TaggedError<ThreadForkIsolationUnsupportedError>()(
+  "ThreadForkIsolationUnsupportedError",
+  { message: Schema.String, i18nMessage: MarkedText },
+) {}
+
+export const forkThread = Effect.fn("EnvironmentCommands.forkThread")(function* (
+  input: ForkThreadInput,
 ) {
+  if (input.workspace === "isolated") {
+    // An older server drops the field and would share the checkout without saying so.
+    const config = yield* getInitialServerConfig();
+    if (config.environment.capabilities.isolatedThreadForks !== true) {
+      return yield* new ThreadForkIsolationUnsupportedError(
+        translatableMessage(
+          msg`Update this environment's ${{ product: "T3 Code" }} server to fork into a new worktree.`,
+        ),
+      );
+    }
+  }
   return yield* dispatch({
     type: "thread.fork",
     commandId: yield* allocateCommandId(input),
@@ -1249,7 +1272,8 @@ export const forkThreadFromRun = Effect.fn("EnvironmentCommands.forkThreadFromRu
     creationSource: input.creationSource ?? "web",
     sourceThreadId: input.sourceThreadId,
     targetThreadId: input.targetThreadId,
-    sourcePoint: { type: "run", runId: input.runId },
+    sourcePoint: input.sourcePoint,
+    ...(input.workspace === "shared" ? {} : { workspace: input.workspace }),
     ...(input.title === undefined ? {} : { title: input.title }),
   });
 });

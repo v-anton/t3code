@@ -9,9 +9,13 @@ export function alert(...args: Parameters<typeof Alert.alert>): void {
   Alert.alert(...args);
 }
 
-export async function choose(title: string, choices: readonly AlertButton[]): Promise<void> {
+export async function choose(
+  title: string,
+  choices: readonly AlertButton[],
+  message?: string,
+): Promise<void> {
   const m = await getMessages();
-  Alert.alert(title, undefined, [...choices, { text: m(msg("Cancel")), style: "cancel" }]);
+  Alert.alert(title, message, [...choices, { text: m(msg("Cancel")), style: "cancel" }]);
 }
 
 export async function confirm(request: ConfirmDialogRequest): Promise<void> {

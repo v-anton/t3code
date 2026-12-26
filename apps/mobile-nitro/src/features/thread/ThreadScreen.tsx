@@ -1,4 +1,5 @@
 import { resolveThreadRequest } from "@t3tools/client-runtime/state/thread-status";
+import { forkWorktreePending } from "@t3tools/client-runtime/state/thread-fork";
 import { hasPendingMergeBack } from "@t3tools/client-runtime/state/thread-workflows";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import {
@@ -309,6 +310,7 @@ const sameWorktreeSetupRow = (
 ) =>
   left.data.setup?.snapshot === right.data.setup?.snapshot &&
   left.data.setup?.turnStarted === right.data.setup?.turnStarted &&
+  left.data.setup?.retriesOnSend === right.data.setup?.retriesOnSend &&
   left.data.chipCarried === right.data.chipCarried;
 
 const samePendingGuestRow = (
@@ -1689,6 +1691,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
   const { visible: worktreeSetupSnapshot } = useWorktreeSetup({
     environmentId,
     threadId,
+    thread: projection?.thread ?? null,
     preparing: latestRun?.status === "preparing" || shellPreparing,
     hasWorktree,
     retryablePreparation,
@@ -1696,6 +1699,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     userMessages,
   });
   const setupTurnStarted = latestRun?.startedAt != null;
+  const retriesOnSend = forkWorktreePending(projection?.thread);
   const worktreeSetupProps = useMemo<WorktreeSetupCardProps | null>(
     () =>
       worktreeSetupSnapshot === null
@@ -1711,11 +1715,15 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
                 { reportFailure: false },
               ),
             onWorkLocally: null,
+            retriesOnSend,
           },
-    [worktreeSetupSnapshot, setupTurnStarted, environmentId, threadId],
+    [worktreeSetupSnapshot, setupTurnStarted, retriesOnSend, environmentId, threadId],
   );
   const preparingWorktree =
-    worktreeSetupProps === null && (latestRun?.status === "preparing" || shellPreparing);
+    worktreeSetupProps === null &&
+    (latestRun?.status === "preparing" ||
+      shellPreparing ||
+      projection?.thread.forkWorkspace?.status === "preparing");
 
   useEffect(() => {
     syncWorktreeSetupDetails(worktreeSetupProps);

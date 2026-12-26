@@ -2885,8 +2885,11 @@ export function deriveMessagesTimelineRows(
     worktreeSetupAgentStarted(input.worktreeSetup) &&
     input.latestRun?.startedAt != null;
   const setupOwnsWorkingSlot =
+    input.worktreeSetup != null &&
     !setupHandedOff &&
-    (input.worktreeSetup?.phase === "running" || input.worktreeSetup?.phase === "done");
+    (input.worktreeSetup.phase === "running" || input.worktreeSetup.phase === "done") &&
+    // A fork whose worktree is ready can wait for its next message with nothing working.
+    (input.isWorking || !worktreeSetupAgentStarted(input.worktreeSetup));
   // A working row carries running background setup as a chip, so the card shows only without one.
   const workingRowCarriesSetup =
     nextRows.some((row) => row.kind === "working") ||
@@ -2904,10 +2907,16 @@ export function deriveMessagesTimelineRows(
     } as const;
     const userRows = nextRows.flatMap((row, index) =>
       row.kind === "message" && row.message.role === "user"
-        ? [{ index, sentAt: row.createdAt }]
+        ? [
+            {
+              index,
+              sentAt: row.createdAt,
+              inherited: row.projectedItem?.visibility === "inherited",
+            },
+          ]
         : [],
     );
-    const firstUserRowIndex = userRows[0]?.index ?? -1;
+    const firstUserRowIndex = userRows.find((row) => !row.inherited)?.index ?? -1;
     const workingRowIndex = setupOwnsWorkingSlot
       ? nextRows.findIndex((row) => row.kind === "working")
       : -1;

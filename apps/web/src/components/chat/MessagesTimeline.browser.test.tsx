@@ -50,7 +50,7 @@ import { SharedTooltipProvider } from "../ui/shared-tooltip";
 import { ScrollToEndButton } from "./TimelineOverlays";
 import { useTimelineFollow } from "./useTimelineFollow";
 import { resolveTimelineIsAtEnd } from "./MessagesTimeline.logic";
-import { makeStreamingTimelineFixture } from "../../test-fixtures";
+import { makeStreamingTimelineFixture, makeThreadProjectionFixture } from "../../test-fixtures";
 import {
   type PendingApproval,
   deriveTimelineEntriesFromVisibleTurnItems,
@@ -301,6 +301,7 @@ it("opens Edit on the first destination prompt and only offers a conversation re
   const onConfirm = vi.fn();
   const capturedAt = DateTime.makeUnsafe(CREATED_AT);
   const projection = {
+    thread: makeThreadProjectionFixture().thread,
     checkpointScopes: [],
     checkpoints: [
       {
@@ -337,7 +338,10 @@ it("opens Edit on the first destination prompt and only offers a conversation re
         projection={projection}
         worktreePath="/worktree"
         taskFolderPath={null}
+        canRevert
+        canForkIntoWorktree={false}
         onConfirm={onConfirm}
+        onFork={() => {}}
       />
     </RegistryContext>,
   );

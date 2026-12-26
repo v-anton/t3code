@@ -180,6 +180,11 @@ import { projectScriptCwd, resolveProjectScripts } from "@t3tools/shared/project
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
+import {
+  forkWorkspaceChoices,
+  forkWorktreePending,
+  rewindForkTurnCounts,
+} from "@t3tools/client-runtime/state/thread-fork";
 import { resolveTerminalSessionLabel } from "@t3tools/shared/terminalLabelsCopy";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -1600,13 +1605,17 @@ export default function ChatView(props: ChatViewProps) {
       draftId !== null &&
       pastedSecretReferenceFiles(store.getComposerDraft(draftId)?.prompt ?? "").length > 0,
   );
+  // The server makes the worktree this fork asked for, so the client never asks for another.
+  const asksForOwnWorktree = serverProjection?.thread.forkWorkspace !== undefined;
+  const forkAwaitsWorktree = forkWorktreePending(serverProjection?.thread);
   const workspaceLocked =
     Boolean(activeThread) &&
-    isThreadEnvironmentLocked({
-      messageCount: activeMessageCount,
-      hasRuntime: activeRuntime !== null,
-      activeProviderThreadId: serverThread?.activeProviderThreadId ?? null,
-    });
+    (asksForOwnWorktree ||
+      isThreadEnvironmentLocked({
+        messageCount: activeMessageCount,
+        hasRuntime: activeRuntime !== null,
+        activeProviderThreadId: serverThread?.activeProviderThreadId ?? null,
+      }));
   const machineLocked = workspaceLocked || hasSecuredKeys;
   // onEnvironmentChange only retargets an unsent draft. machineLocked alone does not
   // rule out a started thread: one whose machine is offline never loads its
@@ -2000,6 +2009,7 @@ export default function ChatView(props: ChatViewProps) {
     activeThread,
     threadRef: activeThreadRef,
     threadDetailRef: routeThreadDetailRef,
+    projectedThread: serverProjection?.thread ?? null,
     runs: serverProjection?.runs ?? EMPTY_RUNS,
     activityRun: activeActivityRun,
     localPreparing: isLocallyPreparingWorktree,
@@ -2704,7 +2714,7 @@ export default function ChatView(props: ChatViewProps) {
     activeWorktreePath,
     hasServerThread: isServerThread,
     draftThreadEnvMode: isLocalDraftThread ? draftThread?.envMode : undefined,
-    preparingWorktree: isPreparingWorktree,
+    preparingWorktree: isPreparingWorktree || forkAwaitsWorktree,
   });
   const canOverrideServerThreadEnvMode = Boolean(
     isServerThread &&
@@ -2761,7 +2771,7 @@ export default function ChatView(props: ChatViewProps) {
   });
   const rememberedWorktreeRepositories = useRememberedWorktreeRepositories(activeProject ?? null);
   const sendEnvMode = resolveSendEnvMode({
-    requestedEnvMode: envMode,
+    requestedEnvMode: forkAwaitsWorktree ? "local" : envMode,
     isGitRepo,
     tracksGitRepositories: worktreeRepositoryChoices.tracksGitRepositories,
   });
@@ -3550,10 +3560,11 @@ export default function ChatView(props: ChatViewProps) {
               : sideChatsOffered && !isServerThread
                 ? gt`Side chats start after the first message.`
                 : sideChat.available &&
-                    orchestrationV2WorktreePending(
-                      activeThread?.worktreePath ?? null,
-                      serverProjection?.runs ?? [],
-                    )
+                    (forkAwaitsWorktree ||
+                      orchestrationV2WorktreePending(
+                        activeThread?.worktreePath ?? null,
+                        serverProjection?.runs ?? [],
+                      ))
                   ? gt`Available once the thread's worktree is set up.`
                   : null;
   const openSideChatStable = useStableCallback(() => void sideChat.open());
@@ -3563,27 +3574,45 @@ export default function ChatView(props: ChatViewProps) {
   );
   const openSurfaceInMainView = useOpenSurfaceInMainView(activeThreadRef);
   const sendSideChatStable = useStableCallback(sideChat.open);
-  const { onConfirmRevertStable, onForkFromRunStable, onRevertTimelineTurnStable } =
-    useTimelineRewind({
-      environmentId,
-      routeThreadRef,
-      routeThreadKey,
-      currentRouteThreadKeyRef,
-      serverProjection,
-      activeThread,
-      timelineMessages,
-      phase,
-      isSendBusy,
-      isRevertingCheckpoint,
-      supportsConversationRollback,
-      activeEnvironmentUnavailable,
-      activeEnvironmentUnavailableLabel,
-      promptRef,
-      composerRef,
-      composerDraftTarget,
-      setThreadError,
-    });
   const canForkInView = !embedded || sideThreadKind === "side-chat";
+  const forkContext = {
+    isolatedThreadForks: serverConfig?.environment.capabilities.isolatedThreadForks,
+    isGitRepo: knownIsGitRepo,
+    project: activeProject,
+    scratchWorkspaceRoot: serverConfig?.scratchWorkspaceRoot,
+    checkpointScopes,
+  };
+  const forkOpensMenu = forkWorkspaceChoices({ ...forkContext, source: activeThread }).length > 1;
+  const canForkIntoWorktree = forkOpensMenu && canForkInView && canOperateThread;
+  // Going back is a fork where the provider cannot rewind its own conversation.
+  const rewindForksOnly =
+    canForkIntoWorktree && conversationProviderStatus?.supportsConversationRollback === false;
+  const {
+    onConfirmForkStable,
+    onConfirmRevertStable,
+    onForkFromRunStable,
+    onRevertTimelineTurnStable,
+  } = useTimelineRewind({
+    environmentId,
+    routeThreadRef,
+    routeThreadKey,
+    currentRouteThreadKeyRef,
+    serverProjection,
+    activeThread,
+    timelineMessages,
+    phase,
+    isSendBusy,
+    isRevertingCheckpoint,
+    supportsConversationRollback,
+    forkContext,
+    canForkIntoWorktree,
+    activeEnvironmentUnavailable,
+    activeEnvironmentUnavailableLabel,
+    promptRef,
+    composerRef,
+    composerDraftTarget,
+    setThreadError,
+  });
   const forkEnabled = Boolean(
     activeThread &&
     canRunThreadCommand &&
@@ -3605,9 +3634,19 @@ export default function ChatView(props: ChatViewProps) {
       threadEnvironment.loadEarlierHistory,
     );
     if (currentRouteThreadKeyRef.current !== routeThreadKey) return;
-    if (!target || !canStillFork(composerDraftTargetKey))
+    if (!target || !canStillFork(composerDraftTargetKey)) {
       toastManager.add({ type: "info", title: messages(FORK_UNAVAILABLE) });
-    else if (consumeCommand()) await onForkFromRunStable(target);
+      return;
+    }
+    const composer = draftHeroComposerAnchorRef.current?.getBoundingClientRect();
+    await onForkFromRunStable(
+      target,
+      {
+        position: composer && { x: composer.left, y: composer.top },
+        source: "keyboard",
+      },
+      () => canStillFork(composerDraftTargetKey) && consumeCommand(),
+    );
   });
   const onForkLatest = forkTarget ? forkLatest : undefined;
   const onCompactContext = () => {
@@ -4373,6 +4412,7 @@ export default function ChatView(props: ChatViewProps) {
                     ? { onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocallyStable }
                     : {})}
                   {...(onOpenWorktreeSetupTerminal ? { onOpenWorktreeSetupTerminal } : {})}
+                  worktreeSetupRetriesOnSend={forkAwaitsWorktree}
                   isPreparingWorktree={isPreparingWorktree}
                   footer={timelineFooter}
                   footerStatus={
@@ -4398,13 +4438,18 @@ export default function ChatView(props: ChatViewProps) {
                   announceTurnStatus={!isProviderSubagent}
                   onOpenToolDiff={parentPanel?.openToolDiff ?? onOpenToolDiffStable}
                   {...(canForkInView ? { onForkFromRun: onForkFromRunStable } : {})}
+                  forkOpensMenu={forkOpensMenu}
                   onOpenThread={onOpenRelatedThreadStable}
                   subagentRequests={subagentRequests}
                   parentThreadLink={timelineOriginLink}
                   workflowOpening={workflowOpening}
-                  supportsConversationRollback={supportsConversationRollback}
+                  supportsConversationRollback={supportsConversationRollback || rewindForksOnly}
                   threadStartCheckpointAvailable={threadStartCheckpointAvailable}
-                  availableRevertTurnCounts={availableRevertTurnCounts}
+                  availableRevertTurnCounts={
+                    rewindForksOnly && serverProjection
+                      ? rewindForkTurnCounts(serverProjection)
+                      : availableRevertTurnCounts
+                  }
                   onRevertToTurnCount={onRevertTimelineTurnStable}
                   onUseArtifactTemplate={insertArtifactTemplateStable}
                   onSendAppMessage={sendAppMessageStable}
@@ -4597,7 +4642,11 @@ export default function ChatView(props: ChatViewProps) {
                                                   ? gt`Preparing worktree`
                                                   : projectCloneSendBlockReason))
                                 }
-                                isPreparingWorktree={isPreparingWorktree && !sendQueuesBehindSetup}
+                                isPreparingWorktree={
+                                  isPreparingWorktree &&
+                                  !sendQueuesBehindSetup &&
+                                  !asksForOwnWorktree
+                                }
                                 scrollToEndShown={showScrollToBottom && !isThreadFindActive}
                                 bannerItems={
                                   isDraftHeroState || composerBannerItems.length === 0
@@ -5015,9 +5064,16 @@ export default function ChatView(props: ChatViewProps) {
         threadKey={routeThreadKey}
         environmentId={environmentId}
         taskFolderPath={activeThreadWorktreePath}
-        projection={checkpoints && checkpointScopes ? { checkpoints, checkpointScopes } : null}
+        projection={
+          serverProjection && checkpoints && checkpointScopes
+            ? { thread: serverProjection.thread, checkpoints, checkpointScopes }
+            : null
+        }
         worktreePath={activeThread?.worktreePath ?? null}
+        canRevert={supportsConversationRollback}
+        canForkIntoWorktree={canForkIntoWorktree}
         onConfirm={onConfirmRevertStable}
+        onFork={onConfirmForkStable}
       />
       {embedded ? null : <LinkPullRequestDialogHost />}
       {/* A side chat's files open over its parent. A workflow step's thread has no parent chat. */}

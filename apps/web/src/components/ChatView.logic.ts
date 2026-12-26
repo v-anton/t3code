@@ -31,6 +31,7 @@ import { ANTIGRAVITY_DEFAULT_MODEL } from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   findProviderHandoffAtRewindBoundary,
+  OrchestrationV2DispatchCommandError,
   type OrchestrationV2ProviderTurn,
 } from "@t3tools/contracts/orchestrationV2";
 import {
@@ -1080,7 +1081,14 @@ export async function waitForRevertedMessage(
       if (!thread) return;
       const failure = thread.thread.rollbackFailure;
       if (failure?.requestId === requestId) {
-        finish(new Error(failure.message));
+        finish(
+          new OrchestrationV2DispatchCommandError({
+            commandId: requestId,
+            commandType: "checkpoint.rollback",
+            message: failure.message,
+            ...(failure.code === undefined ? {} : { code: failure.code }),
+          }),
+        );
         return;
       }
       if (

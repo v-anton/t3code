@@ -6,6 +6,7 @@ import {
   WORKTREE_SETUP_STAGE_ORDER,
   type WorktreeSetupSnapshot,
 } from "@t3tools/contracts/worktreeSetup";
+import * as DateTime from "effect/DateTime";
 import { useState } from "react";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useThreadStructureValue } from "../../state/entities";
@@ -28,6 +29,24 @@ import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setu
 // Share in-flight preparation retries across ChatView instances.
 const retryingWorkspacePreparationRunIds = new Set<RunId>();
 
+const pendingWorktreeSetup = (
+  threadId: ThreadId,
+  startedAt: string,
+  stages: WorktreeSetupSnapshot["stages"],
+): WorktreeSetupSnapshot => ({
+  threadId,
+  phase: "running",
+  startedAt,
+  endedAt: null,
+  branch: null,
+  baseRef: null,
+  worktreePath: null,
+  setupScript: null,
+  stages,
+  error: null,
+  sequence: 0,
+});
+
 export function useWorktreeSetup(input: {
   readonly routeThreadRef: ScopedThreadRef;
   // Use the draft id until promotion: bootstrap rotates the thread id.
@@ -37,6 +56,7 @@ export function useWorktreeSetup(input: {
     | undefined;
   readonly threadRef: ScopedThreadRef | null;
   readonly threadDetailRef: ScopedThreadRef | null;
+  readonly projectedThread: ThreadStructure["thread"] | null;
   readonly runs: ThreadStructure["runs"];
   readonly activityRun: Thread["latestRun"] | null;
   readonly localPreparing: boolean;
@@ -49,6 +69,7 @@ export function useWorktreeSetup(input: {
     activeThread,
     threadRef,
     threadDetailRef,
+    projectedThread,
     runs,
     activityRun,
     localPreparing,
@@ -72,6 +93,8 @@ export function useWorktreeSetup(input: {
   const started = startedSetup !== null && startedSetup.ownerKey === ownerKey;
   const target = started ? startedSetup : routeThreadRef;
   const runPreparing = activityRun?.status === "preparing";
+  const forkWorkspace = projectedThread?.forkWorkspace;
+  const forkPreparing = forkWorkspace?.status === "preparing";
   const retryableRunIdsKey = useThreadStructureValue(
     threadDetailRef,
     selectRetryableWorkspacePreparationRunIds,
@@ -83,6 +106,7 @@ export function useWorktreeSetup(input: {
       (activeThread?.id === routeThreadRef.threadId &&
         (localPreparing ||
           runPreparing ||
+          forkPreparing ||
           activeThread.worktreePath !== null ||
           retryableRunIdsKey !== ""))
       ? vcsEnvironment.worktreeSetup({
@@ -106,25 +130,36 @@ export function useWorktreeSetup(input: {
       );
     }
   }
-  const { snapshot: liveSnapshot, isPreparingWorktree } = resolveWorktreeSetupProgress({
+  const { snapshot: liveSnapshot, ...progress } = resolveWorktreeSetupProgress({
     threadId: target.threadId,
     localPreparing,
     runStatus: activityRun?.status,
     latest: latestSnapshot,
     held: heldSnapshot,
   });
+  const isPreparingWorktree = progress.isPreparingWorktree || forkPreparing;
   const projectCheck = started && liveSnapshot === null ? startedSetup.projectCheck : null;
   const worktreeSetup =
     projectCheck ??
     resolveVisibleWorktreeSetup({
+      thread: projectedThread,
       live: liveSnapshot,
-      recorded: null,
       runs,
       userMessages,
-    });
-  // After agent handoff, sends queue behind setup without awaiting its scripts.
+    }) ??
+    // The server publishes no progress until it reaches the fork's checkout.
+    (projectedThread !== null && forkPreparing
+      ? pendingWorktreeSetup(
+          projectedThread.id,
+          DateTime.formatIso(projectedThread.createdAt),
+          WORKTREE_SETUP_STAGE_ORDER.map(pendingWorktreeSetupStage),
+        )
+      : null);
+  // After agent handoff, sends queue behind setup without awaiting its scripts. A fork's messages
+  // wait for its worktree on the server.
   const blocksSend =
     !sendQueuesBehindSetup &&
+    forkWorkspace === undefined &&
     (worktreeSetup !== null
       ? worktreeSetup.phase === "running" && !worktreeSetupAgentStarted(worktreeSetup)
       : isPreparingWorktree);
@@ -148,26 +183,14 @@ export function useWorktreeSetup(input: {
       const startedAt = checkingProject ? new Date().toISOString() : null;
       const projectCheck: WorktreeSetupSnapshot | null =
         thread && startedAt
-          ? {
-              threadId: thread.threadId,
-              phase: "running",
-              startedAt,
-              endedAt: null,
-              branch: null,
-              baseRef: null,
-              worktreePath: null,
-              setupScript: null,
-              stages: [
-                {
-                  ...pendingWorktreeSetupStage("check-project"),
-                  status: "running",
-                  startedAt,
-                },
-                ...WORKTREE_SETUP_STAGE_ORDER.map(pendingWorktreeSetupStage),
-              ],
-              error: null,
-              sequence: 0,
-            }
+          ? pendingWorktreeSetup(thread.threadId, startedAt, [
+              {
+                ...pendingWorktreeSetupStage("check-project"),
+                status: "running",
+                startedAt,
+              },
+              ...WORKTREE_SETUP_STAGE_ORDER.map(pendingWorktreeSetupStage),
+            ])
           : null;
       const setup = thread === null ? null : { ...thread, ownerKey, projectCheck };
       setStartedSetup(setup);

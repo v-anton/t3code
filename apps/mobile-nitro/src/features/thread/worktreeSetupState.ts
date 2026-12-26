@@ -42,8 +42,9 @@ export function worktreeSetupCardMode(
 }
 
 /**
- * The feed row the setup card renders below: the first prompt, or, as on web, the end of the
- * follow-up turn a handed-off setup settled in. -1 when the feed has no prompt yet.
+ * The feed row the setup card renders below: the thread's first own prompt, or, as on web, the end
+ * of the follow-up turn a handed-off setup settled in. Without one, the end of what a fork
+ * inherited, or -1 when the feed is empty.
  */
 export function resolveWorktreeSetupAnchorIndex(
   feed: ReadonlyArray<ThreadFeedEntry>,
@@ -51,7 +52,13 @@ export function resolveWorktreeSetupAnchorIndex(
 ): number {
   const userEntries = feed.flatMap((entry, index) =>
     entry.type === "message" && entry.message.role === "user"
-      ? [{ index, sentAt: entry.message.createdAt }]
+      ? [
+          {
+            index,
+            sentAt: entry.message.createdAt,
+            inherited: entry.message.visibility === "inherited",
+          },
+        ]
       : [],
   );
   const lateTurn = handedOffSnapshot
@@ -62,5 +69,5 @@ export function resolveWorktreeSetupAnchorIndex(
     : -1;
   return lateTurn > 0
     ? (userEntries[lateTurn + 1]?.index ?? feed.length) - 1
-    : (userEntries[0]?.index ?? -1);
+    : (userEntries.find((entry) => !entry.inherited)?.index ?? feed.length - 1);
 }
