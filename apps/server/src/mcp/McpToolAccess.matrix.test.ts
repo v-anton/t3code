@@ -13,10 +13,12 @@ import * as Schema from "effect/Schema";
 import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpRouter from "effect/http/HttpRouter";
+import * as McpServer from "effect/ai/McpServer";
 
 import * as ToolServices from "../../testkit/ToolServices.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
@@ -131,6 +133,14 @@ const ALLOWED_TO_REVIEWER_BUT_NOT_READ_ONLY = {
   t3_attachment_discard: "drops a file the caller prepared",
 };
 
+const SERVED_BUT_NOT_LISTED_TO_A_THREAD = {
+  t3_thread_force_stop: "for outside clients",
+  t3_workflow: "for outside clients",
+  t3_thread_import: "for linked environments",
+  tool_search: "for a session with a deferred list, which each check below also opens",
+  tool_call: "as tool_search",
+};
+
 const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const encodeJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
@@ -154,6 +164,17 @@ const layerUnreachableThreads = Layer.effect(
     ThreadManagement.ThreadManagementService.of({
       ...real,
       getThreadShell: () => Effect.die("handlers are out of reach here"),
+    }),
+  ),
+);
+
+/** Pull request tools are offered only where the project's forge serves them. */
+const layerEveryProjectOnForge = Layer.effect(
+  PullRequestService.PullRequestService,
+  Effect.map(PullRequestService.PullRequestService, (real) =>
+    PullRequestService.PullRequestService.of({
+      ...real,
+      servesProject: () => Effect.succeed(true),
     }),
   ),
 );
@@ -183,7 +204,11 @@ const openSession = Effect.fnUntraced(function* (
 ) {
   const registry = Context.get(services, McpSessionRegistry.McpSessionRegistry);
   const httpClient = yield* HttpClient.HttpClient;
-  const { config } = yield* registry.issue({ threadId, providerInstanceId });
+  const { config } = yield* registry.issue({
+    threadId,
+    providerInstanceId,
+    capabilities: new Set(["preview", "device", "background-wait"]),
+  });
   const headers: Record<string, string> = {
     accept: "application/json, text/event-stream",
     authorization: config.authorizationHeader,
@@ -237,14 +262,28 @@ const serveTools = Effect.fnUntraced(function* (
     McpSessionRegistry.layer.pipe(Layer.provideMerge(ToolServices.layerToolServices)),
   );
   const settings = Context.get(services, ServerSettings.ServerSettingsService);
+  yield* settings.updateSettings({
+    workflowsEnabled: true,
+    threadGroupsEnabled: true,
+    agentFeedback: { mode: "on-request" },
+  });
+  let served: McpServer.McpServer["Service"]["tools"] = [];
   yield* Layer.build(
     HttpRouter.serve(
       McpHttpServer.layerMcpTransport(
-        Layer.mergeAll(McpHttpServer.layerTools, McpHttpServer.layerToolSearch),
+        Layer.mergeAll(
+          McpHttpServer.layerTools,
+          McpHttpServer.layerToolSearch,
+          Layer.effectDiscard(
+            Effect.map(McpServer.McpServer, ({ tools }) => {
+              served = tools;
+            }),
+          ),
+        ),
       ),
       { disableListenLog: true, disableLogger: true },
     ).pipe(
-      Layer.provide(layerUnreachableThreads),
+      Layer.provide(Layer.merge(layerUnreachableThreads, layerEveryProjectOnForge)),
       Layer.provide(
         Layer.succeedContext(
           Context.add(services, ServerSettings.ServerSettingsService, {
@@ -255,12 +294,12 @@ const serveTools = Effect.fnUntraced(function* (
       ),
     ),
   );
-  return services;
+  return { services, served };
 });
 
 it.live("a profile decides the same in lists, search, calls, tool_call and dry runs", () =>
   Effect.gen(function* () {
-    const services = yield* serveTools();
+    const { services, served } = yield* serveTools();
     const sessionUnder = Effect.fnUntraced(function* (
       label: string,
       profiles: ReadonlyArray<CapabilityProfile>,
@@ -273,7 +312,9 @@ it.live("a profile decides the same in lists, search, calls, tool_call and dry r
     });
 
     const { listed: everyTool } = yield* sessionUnder("no profile", []);
-    expect(everyTool.size).toBeGreaterThan(80);
+    expect(served.map(({ tool }) => tool.name).filter((name) => !everyTool.has(name))).toEqual(
+      Object.keys(SERVED_BUT_NOT_LISTED_TO_A_THREAD),
+    );
     const disagreements: Array<string> = [];
     const reviewerDiffersFromHint: Array<string> = [];
     for (const [label, { profiles, ...expected }] of Object.entries(PROFILES)) {
@@ -331,7 +372,7 @@ it.live("a change of profile holds from the next call of a session that is alrea
     const unreadable = yield* Ref.make<Effect.Effect<boolean, ServerSettingsError>>(
       Effect.succeed(false),
     );
-    const services = yield* serveTools(Effect.flatten(Ref.get(unreadable)));
+    const { services } = yield* serveTools(Effect.flatten(Ref.get(unreadable)));
     const threads = Context.get(services, ThreadManagement.ThreadManagementService);
     const threadId = ThreadId.make("thread:changing-profile");
     yield* seedThread(threadId, []).pipe(Effect.provide(services));
@@ -371,7 +412,7 @@ it.live(
   "a session is under its own provider's profile, and one T3 cannot make out refuses every tool",
   () =>
     Effect.gen(function* () {
-      const services = yield* serveTools();
+      const { services } = yield* serveTools();
       const threadId = ThreadId.make("thread:switched-provider");
       yield* seedThread(threadId, []).pipe(Effect.provide(services));
       const providerInstanceId = ProviderInstanceId.make("claude_reviews");
