@@ -1611,10 +1611,19 @@ it.effect(
         expect(yield* Ref.get(thread.launched)).toBeNull();
 
         // The thread there is under no profile, as after its user lifted the one it started with.
-        const { taskId } = yield* delegateToBox(a);
-        const cancel = yield* a.call("task_cancel", { taskId }, under({ preset: "implementer" }));
+        const { taskId, remoteChild } = yield* delegateToBox(a);
+        const implementer = { preset: "implementer" } as const;
+        yield* a.orchestrator.dispatch({
+          type: "thread.capability-profiles.set",
+          commandId: CommandId.make("limit-parent"),
+          threadId: parentThreadId,
+          capabilityProfiles: [implementer],
+        });
+        const cancel = yield* a.call("task_cancel", { taskId }, under(implementer));
         expect(cancel.content).toMatchObject([
-          { text: expect.stringContaining("T3 tool profile does not allow") },
+          {
+            text: expect.stringMatching(`${remoteChild.threadId}.*T3 tool profile does not allow`),
+          },
         ]);
         expect(yield* Ref.get(thread.stops)).toEqual([]);
         const status = yield* a.call("task_status", { taskId });
