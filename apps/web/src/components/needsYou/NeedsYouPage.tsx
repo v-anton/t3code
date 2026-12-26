@@ -493,10 +493,8 @@ function NeedsYouQueue({
   return (
     <NeedsYouList
       ref={ref}
+      session={session}
       rows={rows}
-      focusedId={session.focused?.id ?? null}
-      sending={session.sending}
-      errors={session.errors}
       readCards={readCards}
       projectTitles={
         projects.length > 1

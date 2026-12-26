@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { NeedsYouBody, NeedsYouEntry } from "@t3tools/client-runtime/state/needs-you";
-import { needsYouAsks } from "@t3tools/client-runtime/state/needs-you-copy";
+import { needsYouAsks, noLongerWaitsReason } from "@t3tools/client-runtime/state/needs-you-copy";
 import {
   type NeedsYouFocusStatus,
   type NeedsYouSession,
@@ -305,13 +305,7 @@ export function NeedsYouRequest(props: {
     switch (needsYouStanding(entry, status, result, canAnswer)) {
       case "gone":
         return (
-          <Standing
-            failed={error !== undefined}
-            message={
-              error ??
-              gt`This no longer waits for you. It was answered somewhere else, or it ended.`
-            }
-          >
+          <Standing failed={error !== undefined} message={error ?? noLongerWaitsReason(m)}>
             <Button
               label={gt({ context: "button that goes to the next request" })`Next`}
               tone="primary"

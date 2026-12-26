@@ -2,7 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { connectionStatusText } from "@t3tools/client-runtime/connection";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { NeedsYouBody, NeedsYouEntry } from "@t3tools/client-runtime/state/needs-you";
-import { needsYouAsks } from "@t3tools/client-runtime/state/needs-you-copy";
+import { needsYouAsks, noLongerWaitsReason } from "@t3tools/client-runtime/state/needs-you-copy";
 import {
   type NeedsYouFocusStatus,
   type NeedsYouSession,
@@ -293,7 +293,7 @@ export function NeedsYouRequest({
             }
           >
             {error === undefined ? (
-              <T>This no longer waits for you. It was answered somewhere else, or it ended.</T>
+              noLongerWaitsReason(m)
             ) : (
               <span role="alert" className="text-destructive-foreground">
                 {error}

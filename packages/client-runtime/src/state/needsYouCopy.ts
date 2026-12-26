@@ -74,6 +74,10 @@ export const needsYouBadge = (count: number): string | null =>
 export const noLongerWaitsMessage = (resolve: M = mSource): string =>
   resolve(msg({ context: "a request that is over" })`No longer waits`);
 
+/** Why a request that is over takes no answer. Servers do not say which of these it was. */
+export const noLongerWaitsReason = (resolve: M = mSource): string =>
+  resolve(msg("This no longer waits for you. It was answered elsewhere, snoozed, or it ended."));
+
 /** For an answer that stopped on its way without saying why. */
 export const answerNotSentMessage = (resolve: M = mSource): string =>
   resolve(msg("Your answer was not sent. Try again."));

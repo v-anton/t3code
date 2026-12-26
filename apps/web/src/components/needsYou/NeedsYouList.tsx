@@ -5,7 +5,12 @@ import {
   NEEDS_YOU_SECTION_TITLES,
   needsYouAsks,
   needsYouRelation,
+  noLongerWaitsMessage,
 } from "@t3tools/client-runtime/state/needs-you-copy";
+import {
+  needsYouFocusStatus,
+  type NeedsYouSession,
+} from "@t3tools/client-runtime/state/needs-you-session";
 import { connectionStatusText } from "@t3tools/client-runtime/connection";
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import * as Option from "effect/Option";
@@ -130,10 +135,8 @@ function useHeldRow(focusedId: string | null) {
 
 export function NeedsYouList({
   ref,
+  session,
   rows,
-  focusedId,
-  sending,
-  errors,
   readCards,
   projectTitles,
   showMachine,
@@ -141,10 +144,8 @@ export function NeedsYouList({
   children,
 }: {
   readonly ref: Ref<HTMLDivElement>;
+  readonly session: NeedsYouSession;
   readonly rows: ReadonlyArray<NeedsYouEntry>;
-  readonly focusedId: string | null;
-  readonly sending: ReadonlyMap<string, unknown>;
-  readonly errors: ReadonlyMap<string, string>;
   /** The cards that were opened, by id. Asking what the others want would load them. */
   readonly readCards: ReadonlySet<string>;
   /** Null where one project says nothing. */
@@ -157,6 +158,7 @@ export function NeedsYouList({
   const gt = useGT();
   const m = useMessages();
   const nowMs = Date.parse(`${useNowMinute()}:00.000Z`);
+  const focusedId = session.focused?.id ?? null;
   const { scroller, room } = useHeldRow(focusedId);
   const sections = new Map<NeedsYouSection, NeedsYouEntry[]>();
   for (const entry of rows) {
@@ -191,6 +193,8 @@ export function NeedsYouList({
             </div>
             {entries.map((entry) => {
               const focused = entry.id === focusedId;
+              const gone = focused && needsYouFocusStatus(session) === "gone";
+              const failed = !gone && session.errors.has(entry.id);
               const project =
                 projectTitles !== null && "projectId" in entry
                   ? (projectTitles.get(`${entry.environmentId}:${entry.projectId}`) ?? null)
@@ -215,9 +219,9 @@ export function NeedsYouList({
                   onClick={() => onPick(entry.id)}
                 >
                   <span className="grid h-5 place-items-center">
-                    {sending.has(entry.id) ? (
+                    {session.sending.has(entry.id) ? (
                       <Spinner className="size-3.5" />
-                    ) : errors.has(entry.id) ? (
+                    ) : failed ? (
                       <CircleAlertIcon aria-hidden className="size-3.5 text-destructive" />
                     ) : (
                       <NeedsYouKindIcon kind={entry.kind} />
@@ -235,7 +239,9 @@ export function NeedsYouList({
                       )}
                     </span>
                     <span dir="auto" className="truncate text-xs text-muted-foreground">
-                      {errors.has(entry.id) ? (
+                      {gone ? (
+                        noLongerWaitsMessage(m)
+                      ) : failed ? (
                         <span className="text-destructive-foreground">{gt`Not answered`}</span>
                       ) : (
                         <span className={KIND_TONE[entry.kind]}>
