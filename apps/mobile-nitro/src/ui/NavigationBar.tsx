@@ -31,6 +31,7 @@ interface NativeProps extends SharedViewProps {
   railCompose?: boolean;
   materialBackground?: boolean;
   minimization?: string;
+  backTitle?: string;
 }
 
 declare module "nitro-ui-renderer" {
@@ -132,6 +133,9 @@ const NativeNavigationBar = registerView("NavigationBarItems", () => new Navigat
   minimization: (view, value) => {
     view.minimization = value ?? "never";
   },
+  backTitle: (view, value) => {
+    view.backTitle = value;
+  },
   statusTitle: (view, value) => {
     view.statusTitle = value;
   },
@@ -219,6 +223,11 @@ export function NavigationBar(props: {
       readonly onPress: () => void;
     };
   };
+  /**
+   * iOS: a Back button that steps back within the page instead of leaving it, also where the page
+   * has none of its own. UIKit says a page is left only once it is gone, too late to keep it.
+   */
+  readonly back?: { readonly title: string; readonly onPress: () => void };
   /** Header buttons, left to right. */
   readonly actions?: {
     readonly items: ReadonlyArray<NavigationAction>;
@@ -361,6 +370,7 @@ export function NavigationBar(props: {
   const hasActions = effectiveActions.length > 0 || effectiveMenuItems.length > 0;
   const hasTitleMenu = title?.menu?.onSelect !== undefined;
   const hasStatusPress = title?.status?.onPress !== undefined;
+  const hasBack = props.back !== undefined;
   const searchField = search?.field;
   const handlersRef = useRef({
     onSearch,
@@ -370,6 +380,7 @@ export function NavigationBar(props: {
     onAction,
     onTitleMenu: title?.menu?.onSelect,
     onStatusPress: title?.status?.onPress,
+    onBack: props.back?.onPress,
   });
   useLayoutEffect(() => {
     handlersRef.current = {
@@ -380,6 +391,7 @@ export function NavigationBar(props: {
       onAction,
       onTitleMenu: title?.menu?.onSelect,
       onStatusPress: title?.status?.onPress,
+      onBack: props.back?.onPress,
     };
   });
   const bindBar = useCallback(
@@ -403,6 +415,7 @@ export function NavigationBar(props: {
       view.setOnStatusTitlePressed(
         hasStatusPress ? () => handlersRef.current.onStatusPress?.() : undefined,
       );
+      view.setOnBackPressed(hasBack ? () => handlersRef.current.onBack?.() : undefined);
       return () => {
         view.setOnSearchTextChanged(undefined);
         view.setOnSearchActiveChanged(undefined);
@@ -412,6 +425,7 @@ export function NavigationBar(props: {
         view.setOnActionSelected(undefined);
         view.setOnTitleMenuSelected(undefined);
         view.setOnStatusTitlePressed(undefined);
+        view.setOnBackPressed(undefined);
       };
     },
     [
@@ -422,6 +436,7 @@ export function NavigationBar(props: {
       hasActions,
       hasTitleMenu,
       hasStatusPress,
+      hasBack,
       searchField,
     ],
   );
@@ -444,6 +459,7 @@ export function NavigationBar(props: {
       railCompose={props.railCompose ?? false}
       materialBackground={props.materialBackground ?? false}
       minimization={nativeMinimization}
+      {...(props.back === undefined ? {} : { backTitle: props.back.title })}
       statusTitle={
         confirm?.busyLabel ??
         (title?.status === undefined || title.status.label === "" ? undefined : title.status.label)

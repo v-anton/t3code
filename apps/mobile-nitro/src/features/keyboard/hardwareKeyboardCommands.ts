@@ -34,6 +34,8 @@ export function useHardwareKeyboardCommand(
   useEffect(() => {
     if (!isFocused || commandKey === "") return;
     const commands = commandKey.split(",") as HardwareKeyboardCommand[];
-    return registerHardwareKeyboardCommand(commands, (cmd) => latestHandler.current(cmd));
+    return registerHardwareKeyboardCommand(commands, (cmd, press) =>
+      latestHandler.current(cmd, press),
+    );
   }, [commandKey, isFocused]);
 }

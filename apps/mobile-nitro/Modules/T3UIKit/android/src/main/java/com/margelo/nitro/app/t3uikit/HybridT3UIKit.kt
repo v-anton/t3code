@@ -110,6 +110,7 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
     mainHandler.post {
       styleTabBar(activity)
       AndroidHitchMonitor.attach(activity)
+      updateKeySink()
       // A recreated Activity holds the camera's result under the same key until it is re-registered.
       pendingCapture?.let { registerCapture(activity, it) }
     }
@@ -125,7 +126,7 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
       val token = focused?.windowToken ?: activity.window.decorView.windowToken
       val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
       imm?.hideSoftInputFromWindow(token, 0)
-      focused?.clearFocus()
+      if (keySink?.requestFocus() != true) focused?.clearFocus()
     }
   }
 
@@ -149,7 +150,7 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
 
       val dialog = object : BottomSheetDialog(activity) {
         override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-          if (handleHardwareKeyEvent(event)) return true
+          if (handleHardwareKeyEvent(event, inSheet = true)) return true
           return super.dispatchKeyEvent(event)
         }
       }
@@ -1438,10 +1439,22 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
 
   override fun setHardwareKeyboardCommands(
     enabledCommands: Array<String>,
-    onCommand: Callback<(command: String) -> Unit>?,
+    needsYouChords: Array<HardwareKeyChord>,
+    onCommand: Callback<(command: String, press: HardwareKeyPress?) -> Unit>?,
   ) {
     enabledHardwareCommands = enabledCommands.toSet()
+    hardwareChords = needsYouChords.toList()
     hardwareCommandCallback = onCommand
+    mainHandler.post { updateKeySink() }
+  }
+
+  // A live region needs a view that shows the message.
+  @Suppress("DEPRECATION")
+  override fun announce(message: String) {
+    mainHandler.post {
+      val activity = runCatching { AndroidHost.activity }.getOrNull() ?: return@post
+      activity.window.decorView.announceForAccessibility(message)
+    }
   }
 
   // Like apps/mobile's dictation pill: 16 dp above a composer's height over the navigation bar, or
@@ -1605,6 +1618,7 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
      * Shared: the theme reaches one T3UIKit instance and a sheet may open from another.
      */
     @Volatile private var confirmColors: Pair<Int, Int>? = null
+    private const val NEEDS_YOU_KEY = "needsYouKey"
     private const val CAPTURE_KEY = "t3_uikit_camera_photo"
     private var composerCamera: ComposerCamera? = null
     @Volatile private var pendingCapture: PendingCapture? = null
@@ -1619,21 +1633,57 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
     private var activeSheet: BottomSheetDialog? = null
     private var voicePillView: LinearLayout? = null
     private var enabledHardwareCommands: Set<String> = emptySet()
-    private var hardwareCommandCallback: Callback<(command: String) -> Unit>? = null
+    private var hardwareChords: List<HardwareKeyChord> = emptyList()
+    private var hardwareCommandCallback: Callback<(command: String, press: HardwareKeyPress?) -> Unit>? = null
+    private var keySink: KeySink? = null
     var composeTabCallback: Callback<() -> Unit>? = null
       private set
 
     private var jumpModifierReported = false
 
-    fun handleHardwareKeyEvent(event: KeyEvent): Boolean {
+    fun handleHardwareKeyEvent(event: KeyEvent, inSheet: Boolean = false): Boolean {
       trackJumpModifier(event)
-      if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0) return false
-      val callback = hardwareCommandCallback ?: return false
-      if (enabledHardwareCommands.isEmpty()) return false
-      val command = hardwareCommandFor(event) ?: return false
-      if (!enabledHardwareCommands.contains(command)) return false
-      callback.callAndForget(command)
+      val callback = hardwareCommandCallback
+      if (event.action != KeyEvent.ACTION_DOWN || callback == null) return false
+      val command = hardwareCommandFor(event)?.takeIf { enabledHardwareCommands.contains(it) }
+      if (command != null && event.repeatCount == 0) {
+        callback.callAndForget(command, null)
+        return true
+      }
+      // Behind a sheet the keys are off. The palette is a sheet too, and the chord works from it.
+      if (inSheet && !enabledHardwareCommands.contains("paletteDismiss")) return false
+      if (hardwareChords.any { it.matches(event) }) {
+        // A chord that is held down opens the page once.
+        if (event.repeatCount == 0) callback.callAndForget("needsYou", null)
+        return true
+      }
+      return enabledHardwareCommands.contains(NEEDS_YOU_KEY) && handleQueueKey(event, callback)
+    }
+
+    private fun handleQueueKey(
+      event: KeyEvent,
+      callback: Callback<(command: String, press: HardwareKeyPress?) -> Unit>,
+    ): Boolean {
+      val focused = runCatching { AndroidHost.activity }.getOrNull()?.currentFocus
+      val press = queuePress(event, focused) ?: return false
+      if (press.target == "control") keySink?.requestFocus()
+      callback.callAndForget(NEEDS_YOU_KEY, press)
       return true
+    }
+
+    private fun updateKeySink() {
+      val content = runCatching { AndroidHost.activity }.getOrNull()
+        ?.takeIf { enabledHardwareCommands.contains(NEEDS_YOU_KEY) }
+        ?.findViewById<ViewGroup>(android.R.id.content)
+      val current = keySink
+      if (current != null && current.parent === content) return
+      (current?.parent as? ViewGroup)?.removeView(current)
+      keySink = content?.let { parent ->
+        KeySink(parent.context).also { sink ->
+          parent.addView(sink, 0, ViewGroup.LayoutParams(1, 1))
+          if (parent.rootView.findFocus() == null) sink.requestFocus()
+        }
+      }
     }
 
     /** Reports Ctrl or Meta held on its own, for the thread jump hints. */
@@ -1650,7 +1700,7 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
           if (jumpModifierReported || !enabledHardwareCommands.contains("thread.jump.1")) return
           val callback = hardwareCommandCallback ?: return
           jumpModifierReported = true
-          callback.callAndForget("threadJumpHold")
+          callback.callAndForget("threadJumpHold", null)
         }
         // A digit keeps the hints for the next jump; any other key makes this another shortcut.
         event.action == KeyEvent.ACTION_DOWN &&
@@ -1664,7 +1714,7 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
     fun releaseJumpModifier() {
       if (!jumpModifierReported) return
       jumpModifierReported = false
-      hardwareCommandCallback?.callAndForget("threadJumpRelease")
+      hardwareCommandCallback?.callAndForget("threadJumpRelease", null)
     }
 
     private val JUMP_MODIFIER_KEYS = setOf(

@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { NeedsYouKeyPress } from "@t3tools/client-runtime/state/needs-you-session";
 import { resolveThreadReferenceCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import * as Atom from "effect/reactivity/Atom";
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
@@ -107,7 +108,7 @@ export function HardwareKeyboardCommandProvider() {
   }, [activeRoute.name, activeThreadRef, paletteOpen, registrationVersion, splitControlsKey]);
 
   const onCommand = useCallback(
-    (command: HardwareKeyboardCommand) => {
+    (command: HardwareKeyboardCommand, press?: NeedsYouKeyPress) => {
       if (command === "threadJumpHold" || command === "threadJumpRelease") {
         threadJumpHints.setModifierHeld(command === "threadJumpHold");
         return;
@@ -117,7 +118,7 @@ export function HardwareKeyboardCommandProvider() {
         openCommandPalette();
         return;
       }
-      if (dispatchHardwareKeyboardCommand(command)) return;
+      if (dispatchHardwareKeyboardCommand(command, press)) return;
 
       if (command === "copyThreadReference") {
         if (copyTarget === null) return;
@@ -173,12 +174,12 @@ export function HardwareKeyboardCommandProvider() {
   }, [onCommand]);
 
   useEffect(() => {
-    setHardwareKeyboardCommands(enabledCommands, (raw) => {
-      onCommand(raw as HardwareKeyboardCommand);
+    setHardwareKeyboardCommands(enabledCommands, [], (raw, press) => {
+      onCommand(raw as HardwareKeyboardCommand, press);
     });
   }, [enabledCommands, onCommand]);
 
-  useEffect(() => () => setHardwareKeyboardCommands([], undefined), []);
+  useEffect(() => () => setHardwareKeyboardCommands([], [], undefined), []);
 
   return null;
 }

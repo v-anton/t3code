@@ -15,6 +15,26 @@ export interface AlertButton {
   readonly style: string;
 }
 
+/** A key with its modifiers, named as in `KeyboardEvent.key`, lowercase. */
+export interface HardwareKeyChord {
+  readonly key: string;
+  readonly meta: boolean;
+  readonly ctrl: boolean;
+  readonly shift: boolean;
+  readonly alt: boolean;
+}
+
+/** A press of a key that the Needs you page takes. */
+export interface HardwareKeyPress {
+  /** As in `KeyboardEvent.key`. */
+  readonly key: string;
+  readonly withMod: boolean;
+  /** From a key that is held down. */
+  readonly repeated: boolean;
+  /** Where it lands: in a `text` field, on a focused `control`, or on neither (`queue`). */
+  readonly target: string;
+}
+
 /** Limits the attachment pickers apply while they copy picks into the app's cache. */
 export interface AttachmentPickerOptions {
   /** At most this many picks; the photo picker stops selection there. */
@@ -333,11 +353,17 @@ export declare class T3UIKit extends HybridObject {
    * Configures global hardware keyboard shortcuts (`commandPalette`, `newTask`, `focusSearch`,
    * `back`, `files`, `terminal`, `review`, `copyThreadReference`, `toggleSidebar`, `toggleInspector`, `cycleHost`,
    * `paletteNext`, `palettePrevious`, `paletteDismiss`, `thread.jump.1`..`thread.jump.9`).
+   * `needsYouChords` report `needsYou`. With `needsYouKey` enabled, the keys of the Needs you page
+   * come as presses.
    */
   setHardwareKeyboardCommands(
     enabledCommands: string[],
-    onCommand: ((command: string) => void) | undefined,
+    needsYouChords: HardwareKeyChord[],
+    onCommand: ((command: string, press: HardwareKeyPress | undefined) => void) | undefined,
   ): void;
+
+  /** Has a running screen reader say `message`. */
+  announce(message: string): void;
 
   /**
    * Shows or updates the floating edge-docked dictation pill above navigation bars and sheets

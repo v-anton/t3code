@@ -131,6 +131,11 @@ private constructor(
   override var statusColor: String = ""
   override var statusIconColor: String = ""
 
+  // The stack asks before it goes back here, so the page needs no button of its own.
+  override var backTitle: String? = null
+
+  override fun setOnBackPressed(listener: Callback<() -> Unit>?) = Unit
+
   private var onTitleMenuSelected: Callback<(id: String) -> Unit>? = null
   private var onSearchTextChanged: Callback<(text: String) -> Unit>? = null
   private var onSearchActiveChanged: Callback<(active: Boolean) -> Unit>? = null

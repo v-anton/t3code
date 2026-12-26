@@ -85,6 +85,12 @@ export declare class NavigationBarItems extends View {
   statusColor: string;
   /** The status symbol's and spinner's color as a CSS string; "" uses `statusColor`. */
   statusIconColor: string;
+  /**
+   * iOS: the title of a Back button that calls `setOnBackPressed` and leaves the screen in place,
+   * as does the swipe that would pop it.
+   */
+  backTitle: string | undefined;
+  setOnBackPressed(listener: (() => void) | undefined): void;
   setOnTitleMenuSelected(listener: ((id: string) => void) | undefined): void;
   setOnSearchTextChanged(listener: ((text: string) => void) | undefined): void;
   /** Called with true when the search field opens and false when it closes. */

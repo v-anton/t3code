@@ -78,8 +78,16 @@ final class HybridNavigationBarItems: HybridNavigationBarItemsSpec {
     didSet { view.statusIconColor = cssColor(statusIconColor) }
   }
 
+  var backTitle: String? {
+    didSet { view.backTitle = backTitle }
+  }
+
   func afterUpdate() {
     view.applyIfNeeded()
+  }
+
+  func setOnBackPressed(listener: (any Callback<(), Void>)?) throws {
+    view.onBackPressed = listener
   }
 
   func setOnStatusTitlePressed(listener: (any Callback<(), Void>)?) throws {
@@ -115,6 +123,57 @@ final class HybridNavigationBarItems: HybridNavigationBarItemsSpec {
   }
 }
 
+/// Steps back within a page. The stack's back gestures (iOS 26's full-screen one included) wait for
+/// it to fail, so they do not take the page away.
+private final class BackSwipeRecognizer: UIPanGestureRecognizer, UIGestureRecognizerDelegate {
+  private static let edgeWidth: CGFloat = 32
+  private static let minDistance: CGFloat = 60
+  private let onSwipe: () -> Void
+
+  init(onSwipe: @escaping () -> Void) {
+    self.onSwipe = onSwipe
+    super.init(target: nil, action: nil)
+    delegate = self
+    addTarget(self, action: #selector(changed))
+  }
+
+  /// How far `x` goes in the direction that leads back.
+  private func backward(_ x: CGFloat) -> CGFloat {
+    view?.effectiveUserInterfaceLayoutDirection == .rightToLeft ? -x : x
+  }
+
+  @objc private func changed() {
+    guard state == .ended, backward(translation(in: view).x) > Self.minDistance else { return }
+    onSwipe()
+  }
+
+  override func shouldBeRequiredToFail(by otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+    var responder = view?.next
+    while let current = responder {
+      if let navigation = current as? UINavigationController {
+        if otherGestureRecognizer === navigation.interactivePopGestureRecognizer { return true }
+        if #available(iOS 26.0, *),
+          otherGestureRecognizer === navigation.interactiveContentPopGestureRecognizer
+        {
+          return true
+        }
+      }
+      responder = current.next
+    }
+    return false
+  }
+
+  func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    guard let view else { return false }
+    let movement = translation(in: view)
+    guard backward(movement.x) > abs(movement.y) else { return false }
+    if #available(iOS 26.0, *) { return true }
+    let start = location(in: view).x - movement.x
+    let isRightToLeft = view.effectiveUserInterfaceLayoutDirection == .rightToLeft
+    return (isRightToLeft ? view.bounds.width - start : start) < Self.edgeWidth
+  }
+}
+
 /// Zero-size; once in a window it configures the navigation item of the screen hosting it.
 final class NavigationBarItemsView: UIView, UISearchResultsUpdating, UISearchControllerDelegate,
   UISearchBarDelegate
@@ -144,6 +203,8 @@ final class NavigationBarItemsView: UIView, UISearchResultsUpdating, UISearchCon
   var statusColor: UIColor? { didSet { if statusColor != oldValue { dirty = true } } }
   var statusIconColor: UIColor? { didSet { if statusIconColor != oldValue { dirty = true } } }
   var onStatusTitlePressed: (any Callback<(), Void>)?
+  var backTitle: String? { didSet { if backTitle != oldValue { dirty = true } } }
+  var onBackPressed: (any Callback<(), Void>)?
   private var searchController: UISearchController?
   private var filterButton: UIBarButtonItem?
   private var actionButtons: [UIBarButtonItem] = []
@@ -250,6 +311,29 @@ final class NavigationBarItemsView: UIView, UISearchResultsUpdating, UISearchCon
   private weak var appliedTitleView: UIView?
   private var appliedToolbarItems: [UIBarButtonItem]?
 
+  private var backSwipe: BackSwipeRecognizer?
+
+  /// Back within the page, in place of leaving it.
+  private func applyBack(_ item: UINavigationItem, controller: UIViewController) {
+    guard let backTitle else { return removeBack(item) }
+    let goBack = { [weak self] in self?.onBackPressed?.callAndForget(()) }
+    item.backAction = UIAction(title: backTitle, image: UIImage(systemName: "chevron.backward")) {
+      _ in goBack()
+    }
+    if backSwipe == nil {
+      let swipe = BackSwipeRecognizer(onSwipe: { goBack() })
+      controller.view.addGestureRecognizer(swipe)
+      backSwipe = swipe
+    }
+  }
+
+  private func removeBack(_ item: UINavigationItem) {
+    guard let backSwipe else { return }
+    backSwipe.view?.removeGestureRecognizer(backSwipe)
+    self.backSwipe = nil
+    item.backAction = nil
+  }
+
   private func removeItems() {
     if ownsBottomSearchToolbar, let controller = configuredController {
       let stillOwnsToolbar =
@@ -270,6 +354,7 @@ final class NavigationBarItemsView: UIView, UISearchResultsUpdating, UISearchCon
       configuredController = nil
       return
     }
+    removeBack(item)
     let mine: [UIBarButtonItem] =
       actionButtons
       + keyboardDismissItems
@@ -638,6 +723,7 @@ final class NavigationBarItemsView: UIView, UISearchResultsUpdating, UISearchCon
     }
 
     applyTitle(item)
+    applyBack(item, controller: controller)
     applyBackground(item)
     applyMinimization(item, controller: controller)
 

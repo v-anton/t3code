@@ -519,13 +519,20 @@ final class HybridT3UIKit: HybridT3UIKitSpec {
   }
 
   func setHardwareKeyboardCommands(
-    enabledCommands: [String], onCommand: (any Callback<(String), Void>)?
+    enabledCommands: [String], needsYouChords: [HardwareKeyChord],
+    onCommand: (any Callback<(String, HardwareKeyPress?), Void>)?
   ) throws {
     DispatchQueue.main.async {
       MainActor.assumeIsolated {
         T3HardwareKeyboardManager.shared.configure(
-          enabledCommands: enabledCommands, onCommand: onCommand)
+          enabledCommands: enabledCommands, needsYouChords: needsYouChords, onCommand: onCommand)
       }
+    }
+  }
+
+  func announce(message: String) throws {
+    DispatchQueue.main.async {
+      UIAccessibility.post(notification: .announcement, argument: message)
     }
   }
 

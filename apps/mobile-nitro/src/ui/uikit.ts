@@ -1,3 +1,5 @@
+import type { KeyChord } from "@t3tools/client-runtime/native-keybindings";
+import type { NeedsYouKeyPress } from "@t3tools/client-runtime/state/needs-you-session";
 import { type ImageViewerItem, T3UIKit } from "app-t3uikit";
 import * as Base64 from "effect/encoding/Base64";
 import { msg } from "gt-i18n";
@@ -405,10 +407,31 @@ export function saveToMediaLibrary(
 /** See T3UIKit.setHardwareKeyboardCommands. */
 export function setHardwareKeyboardCommands(
   enabledCommands: ReadonlyArray<string>,
-  onCommand: ((command: string) => void) | undefined,
+  needsYouChords: ReadonlyArray<KeyChord>,
+  onCommand: ((command: string, press?: NeedsYouKeyPress) => void) | undefined,
 ): void {
   native ??= new T3UIKit();
-  native.setHardwareKeyboardCommands([...enabledCommands], onCommand);
+  native.setHardwareKeyboardCommands(
+    [...enabledCommands],
+    [...needsYouChords],
+    onCommand &&
+      ((command, press) =>
+        onCommand(
+          command,
+          press && {
+            key: press.key,
+            modifier: press.withMod ? "mod" : "none",
+            repeat: press.repeated,
+            target: press.target as NeedsYouKeyPress["target"],
+          },
+        )),
+  );
+}
+
+/** Has a running screen reader say `message`. */
+export function announce(message: string): void {
+  native ??= new T3UIKit();
+  native.announce(message);
 }
 
 /** See T3UIKit.showVoicePill. */

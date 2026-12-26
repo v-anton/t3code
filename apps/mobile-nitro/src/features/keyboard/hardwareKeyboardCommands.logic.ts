@@ -1,3 +1,4 @@
+import type { NeedsYouKeyPress } from "@t3tools/client-runtime/state/needs-you-session";
 import { createThreadJumpHints } from "@t3tools/client-runtime/thread-jump-hints";
 import {
   THREAD_JUMP_KEYBINDING_COMMANDS,
@@ -22,13 +23,19 @@ export type HardwareKeyboardCommand =
   | "toggleSidebar"
   | "toggleInspector"
   | "cycleHost"
+  | "needsYou"
+  // A press on the Needs you page, which comes with the key.
+  | "needsYouKey"
   // Native key capture reports the jump modifier held alone, and let go.
   | "threadJumpHold"
   | "threadJumpRelease";
 
 export const threadJumpHints = createThreadJumpHints();
 
-export type CommandHandler = (command: HardwareKeyboardCommand) => boolean | void;
+export type CommandHandler = (
+  command: HardwareKeyboardCommand,
+  press?: NeedsYouKeyPress,
+) => boolean | void;
 
 const handlers = new Map<HardwareKeyboardCommand, Set<CommandHandler>>();
 const registrationListeners = new Set<() => void>();
@@ -72,14 +79,17 @@ export function subscribeToHardwareKeyboardCommandRegistrations(listener: () => 
   return () => registrationListeners.delete(listener);
 }
 
-export function dispatchHardwareKeyboardCommand(command: HardwareKeyboardCommand): boolean {
+export function dispatchHardwareKeyboardCommand(
+  command: HardwareKeyboardCommand,
+  press?: NeedsYouKeyPress,
+): boolean {
   const commandHandlers = handlers.get(command);
   if (!commandHandlers) return false;
   const ordered = Array.from(commandHandlers);
   for (let index = ordered.length - 1; index >= 0; index -= 1) {
     const handler = ordered[index];
     if (!handler) continue;
-    if (handler(command) !== false) return true;
+    if (handler(command, press) !== false) return true;
   }
   return false;
 }
