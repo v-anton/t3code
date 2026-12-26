@@ -101,6 +101,7 @@ function ConflictRow(props: {
         sideOffset={16}
         render={
           <ThreadDetailsControl
+            multiline={expanded}
             aria-expanded={expanded}
             aria-controls={expanded ? bodyId : undefined}
             onClick={props.onToggle}
@@ -109,7 +110,13 @@ function ConflictRow(props: {
         label={title}
       >
         <TriangleAlertIcon aria-hidden className="size-4 shrink-0 text-warning-foreground" />
-        <span dir="auto" className="min-w-0 flex-1 truncate">
+        <span
+          dir="auto"
+          className={cn(
+            "min-w-0 flex-1",
+            expanded ? "whitespace-normal wrap-anywhere" : "truncate",
+          )}
+        >
           {title}
         </span>
         <span className="max-w-1/2 shrink-0 truncate text-xs font-normal tabular-nums text-muted-foreground">
