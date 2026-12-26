@@ -6024,6 +6024,7 @@
   "fbd3cc3c9af7e43c": ["Kunde inte lista arbetsflödena på ", ["machines"], "."],
   "550f1ed93300780d": [["count", "plural", { "one": [["count"], " till på sidan Arbetsflöden"], "other": [["count"], " till på sidan Arbetsflöden"] }]],
   "2a1adc374948a52f": "Inget behöver dig",
+  "e9d0fa961ad23ba9": [["count", "plural", { "one": [["count"], " sak behöver dig"], "other": [["count"], " saker behöver dig"] }]],
   "b5e771b5fb488950": "Godkännanden, frågor, pausade arbetsflöden och gästmeddelanden visas här.",
   "a2ba193e74ee5e1b": "den här datorn",
   "999fb3bbb4b1a835": ["Du kan svara när ", ["machine"], " är ansluten igen."],

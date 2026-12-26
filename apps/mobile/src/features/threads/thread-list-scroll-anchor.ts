@@ -1,10 +1,12 @@
 import { useRef } from "react";
+import type { NeedsYouListItem } from "../needsYou/NeedsYouEntryRow";
 import type { ThreadListRowItem } from "./threadList";
 import type { ThreadListShelfSpacerItem } from "./thread-list-shelf-anchor";
 
-type ScrollAnchorItem =
+export type ScrollAnchorItem =
   | ThreadListRowItem
   | ThreadListShelfSpacerItem
+  | NeedsYouListItem
   | { readonly type: "list-show-more"; readonly key: string };
 
 interface AnchorSnapshot<ItemT extends ScrollAnchorItem> {
@@ -80,8 +82,24 @@ export function isSimpleActiveInsertion<ItemT extends ScrollAnchorItem>(
   return i === prev.length;
 }
 
+const threadRows = <ItemT extends ScrollAnchorItem>(items: ReadonlyArray<ItemT>) =>
+  items[0]?.type === "list-needs-you" ? items.slice(1) : items;
+
+/** Whether the rows of `prev` can stay in place: `next` only adds or drops something above them. */
+export function keepsReaderPlace<ItemT extends ScrollAnchorItem>(
+  prev: ReadonlyArray<ItemT>,
+  next: ReadonlyArray<ItemT>,
+): boolean {
+  const before = threadRows(prev);
+  const after = threadRows(next);
+  const sameRows =
+    before.length === after.length && before.every((item, index) => item.key === after[index]?.key);
+  return sameRows ? prev.length !== next.length : isSimpleActiveInsertion(before, after);
+}
+
 /**
- * Keeps a scrolled reader's rows in place when new active chats arrive above them. Put
+ * Keeps a scrolled reader's rows in place when new active chats arrive above them, and when the
+ * row that leads to the Needs you page comes or goes. Put
  * `bindContainer` on the view that wraps the list.
  */
 export function useThreadListScrollAnchor<ItemT extends ScrollAnchorItem>(
@@ -113,7 +131,7 @@ export function useThreadListScrollAnchor<ItemT extends ScrollAnchorItem>(
       state !== undefined &&
       !state.isAtStart &&
       state.scroll > 0 &&
-      isSimpleActiveInsertion(prev.items, items);
+      keepsReaderPlace(prev.items, items);
     cachedRef.current = { next, allowed };
     return allowed;
   };

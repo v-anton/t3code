@@ -18,7 +18,11 @@ import {
   buildThreadListRowItems,
   threadListRowsAreEqual,
 } from "@t3tools/client-runtime/state/thread-list";
-import { isSimpleActiveInsertion } from "./thread-list-scroll-anchor";
+import {
+  isSimpleActiveInsertion,
+  keepsReaderPlace,
+  type ScrollAnchorItem,
+} from "./thread-list-scroll-anchor";
 import { useThreadList, useThreadListSnoozePresets } from "./useThreadList";
 
 vi.mock("../../state/threads", () => ({
@@ -736,4 +740,11 @@ it("anchors a scrolled thread list only when new active chats are inserted", () 
     isSimpleActiveInsertion(base, list([pinned, row("p2", "card", true), a1, a2, settled])),
   ).toBe(false);
   expect(isSimpleActiveInsertion(base, list([pinned, row("n1"), a2, a1, settled]))).toBe(false);
+
+  const needsYou = { type: "list-needs-you", key: "list-needs-you" } as const;
+  const reordered = list([pinned, a2, a1, settled]);
+  expect(keepsReaderPlace<ScrollAnchorItem>(base, [needsYou, ...base])).toBe(true);
+  expect(keepsReaderPlace<ScrollAnchorItem>([needsYou, ...base], base)).toBe(true);
+  expect(keepsReaderPlace<ScrollAnchorItem>(base, [needsYou, ...reordered])).toBe(false);
+  expect(keepsReaderPlace(base, reordered)).toBe(false);
 });

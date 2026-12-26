@@ -118,6 +118,12 @@ import {
   type ThreadListShelfSpacerItem,
 } from "../threads/thread-list-shelf-anchor";
 import { useThreadListScrollAnchor } from "../threads/thread-list-scroll-anchor";
+import {
+  NEEDS_YOU_LIST_ITEM,
+  NeedsYouEntryRow,
+  type NeedsYouListItem,
+  useNeedsYouEntry,
+} from "../needsYou/NeedsYouEntryRow";
 import { useThreadListShelfPreferences } from "../threads/use-thread-list-shelf-preferences";
 import type { HomeListFilterMenuEnvironment } from "./home-list-filter-menu";
 import {
@@ -206,7 +212,7 @@ interface HomeScreenProps {
 
 const ESTIMATED_THREAD_LIST_ROW_HEIGHT = 72;
 
-type HomeListItem = ThreadListRowItem | ThreadListShelfSpacerItem;
+type HomeListItem = ThreadListRowItem | ThreadListShelfSpacerItem | NeedsYouListItem;
 // Rows away from the viewport skip their swipe actions (see
 // swipe-row-activation), so render further ahead: a fast fling then reaches
 // rows that are already built instead of rows still being rebuilt.
@@ -391,17 +397,21 @@ export function HomeScreen(props: HomeScreenProps) {
       200,
     );
   };
+  const { swipeEnabled, scrollGateHandlers } = useSwipeableScrollGate({
+    onScroll: handleListScroll,
+    onScrollBeginDrag: handleScrollBeginDrag,
+  });
+
+  const needsYouEntry = useNeedsYouEntry(!swipeEnabled);
+  const showsNeedsYou = needsYouEntry.shown && !hasSearchQuery;
   const trackListTouches = (event: GestureResponderEvent, started: boolean) => {
+    needsYouEntry.trackTouches(event);
     const { changedTouches, touches } = event.nativeEvent;
     swipeRowActivation.trackTouches(
       started ? changedTouches.map((touch) => String(touch.identifier)) : [],
       touches.map((touch) => String(touch.identifier)),
     );
   };
-  const { swipeEnabled, scrollGateHandlers } = useSwipeableScrollGate({
-    onScroll: handleListScroll,
-    onScrollBeginDrag: handleScrollBeginDrag,
-  });
 
   const { projects, selectedEnvironmentId, projectGroupingMode } = props;
   const projectScopes = useMemo(
@@ -623,7 +633,12 @@ export function HomeScreen(props: HomeScreenProps) {
     actions: props.bulkActions,
     onBeforeEnterSelection: () => openSwipeableRef.current?.close(),
   });
-  const homeListItems = insertThreadListShelfSpacer(threadListItems);
+  const spacedListItems = insertThreadListShelfSpacer(threadListItems);
+  // Without threads the empty state shows, with the row above it.
+  const homeListItems: ReadonlyArray<HomeListItem> =
+    showsNeedsYou && threadListItems.length > 0
+      ? [NEEDS_YOU_LIST_ITEM, ...spacedListItems]
+      : spacedListItems;
   const hasAnyThreads =
     props.threads.some((thread) => thread.archivedAt === null) ||
     props.pendingTasks.length > 0 ||
@@ -659,7 +674,7 @@ export function HomeScreen(props: HomeScreenProps) {
     estimatedItemSize: ESTIMATED_THREAD_LIST_ROW_HEIGHT,
     nativeTopInset: Platform.OS === "ios" ? contentTopInset : 0,
     paddingBottom: listPaddingBottom,
-    hasShelves: homeListItems !== threadListItems,
+    hasShelves: spacedListItems !== threadListItems,
   });
   const { bindContainer, maintainVisibleContentPosition } = useThreadListScrollAnchor(
     homeListItems,
@@ -685,8 +700,8 @@ export function HomeScreen(props: HomeScreenProps) {
   }, [activateVisibleRows, homeListItems, swipeEnabled]);
 
   const homeItemsAreEqual = (previous: HomeListItem, item: HomeListItem): boolean => {
-    if (previous.type === "list-shelf-spacer" && item.type === "list-shelf-spacer") {
-      return true;
+    if (previous.type === "list-shelf-spacer" || previous.type === "list-needs-you") {
+      return previous.type === item.type;
     }
     if (isThreadListRowItem(previous) && isThreadListRowItem(item)) {
       return threadListRowsAreEqual(previous, item);
@@ -705,10 +720,12 @@ export function HomeScreen(props: HomeScreenProps) {
       </>
     );
   };
+  const needsYouRow = <NeedsYouEntryRow pane={sidebarSurface ? "sidebar" : "screen"} />;
   const renderRow = (item: HomeListItem) => {
     if (item.type === "list-shelf-spacer") {
       return <ThreadListShelfSpacer store={shelfAnchor.store} />;
     }
+    if (item.type === "list-needs-you") return needsYouRow;
     if (item.type === "list-pending") {
       const pendingScopeKey = scopedProjectKey(
         item.pendingTask.environmentId,
@@ -1000,6 +1017,17 @@ export function HomeScreen(props: HomeScreenProps) {
       <View className={containerClassName}>
         <ScreenContent surface={sidebarSurface ? "drawer" : "screen"}>
           <View className="flex-1">
+            {showsNeedsYou ? (
+              <View
+                style={{
+                  paddingTop: emptyTopInset,
+                  paddingLeft: contentSideInsets?.left ?? 0,
+                  paddingRight: contentSideInsets?.right ?? 0,
+                }}
+              >
+                {needsYouRow}
+              </View>
+            ) : null}
             <View
               className={cn(
                 "flex-1 items-center justify-center px-8",
@@ -1008,7 +1036,7 @@ export function HomeScreen(props: HomeScreenProps) {
               style={{
                 paddingBottom:
                   Platform.OS === "ios" ? iosBottomClearance : Math.max(insets.bottom, 24),
-                paddingTop: emptyTopInset,
+                paddingTop: showsNeedsYou ? 0 : emptyTopInset,
                 paddingLeft: 32 + (contentSideInsets?.left ?? 0),
                 paddingRight: 32 + (contentSideInsets?.right ?? 0),
               }}
@@ -1126,6 +1154,12 @@ export function HomeScreen(props: HomeScreenProps) {
       <View className={containerClassName}>
         <ScreenContent surface="screen">
           <View className="flex-1">
+            {showsNeedsYou ? (
+              <>
+                <HomeTopContentSpacer />
+                {needsYouRow}
+              </>
+            ) : null}
             <View
               className="flex-1 items-center justify-center px-4"
               style={{ paddingBottom: insets.bottom }}
@@ -1195,7 +1229,10 @@ export function HomeScreen(props: HomeScreenProps) {
                 }
                 // Rows inset their own content, so the card needs the same inset to clear the edges.
                 ListEmptyComponent={
-                  <View className={sidebarSurface ? "px-3" : "px-5"}>{listEmpty}</View>
+                  <>
+                    {showsNeedsYou ? needsYouRow : null}
+                    <View className={sidebarSurface ? "px-3" : "px-5"}>{listEmpty}</View>
+                  </>
                 }
                 style={{ flex: 1 }}
                 automaticallyAdjustsScrollIndicatorInsets={Platform.OS === "ios"}

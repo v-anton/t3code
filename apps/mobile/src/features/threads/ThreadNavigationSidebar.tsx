@@ -118,6 +118,12 @@ import {
   type ThreadListShelfSpacerItem,
 } from "./thread-list-shelf-anchor";
 import { useThreadListScrollAnchor } from "./thread-list-scroll-anchor";
+import {
+  NEEDS_YOU_LIST_ITEM,
+  NeedsYouEntryRow,
+  type NeedsYouListItem,
+  useNeedsYouEntry,
+} from "../needsYou/NeedsYouEntryRow";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { RecentSearchList } from "../home/RecentSearchList";
@@ -128,6 +134,7 @@ import { useThreadListSelection } from "./ThreadListSelectionBar";
 type SidebarListItem =
   | ThreadListRowItem
   | ThreadListShelfSpacerItem
+  | NeedsYouListItem
   | {
       readonly type: "list-show-more";
       readonly key: string;
@@ -455,7 +462,19 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           },
         ]
       : threadListItems;
-  const listItems: readonly SidebarListItem[] = insertThreadListShelfSpacer(baseListItems);
+  const spacedListItems = insertThreadListShelfSpacer(baseListItems);
+  const onFabScroll = useFabScroll();
+  const { swipeEnabled, scrollGateHandlers } = useSwipeableScrollGate({
+    onScroll: onFabScroll,
+    onScrollBeginDrag: () => openSwipeableRef.current?.close(),
+  });
+  const needsYouEntry = useNeedsYouEntry(!swipeEnabled);
+  const showsNeedsYou = needsYouEntry.shown && !searching;
+  // Without threads the empty state shows, with the row above it.
+  const listItems: readonly SidebarListItem[] =
+    showsNeedsYou && baseListItems.length > 0
+      ? [NEEDS_YOU_LIST_ITEM, ...spacedListItems]
+      : spacedListItems;
   const iosListPaddingBottom = Math.max(noticeClearance, Math.max(insets.bottom, 16) + 16);
   const androidListPaddingBottom = Math.max(
     // The list ends this inset above the bottom the notice measures from.
@@ -471,7 +490,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     estimatedItemSize: 64,
     nativeTopInset: Platform.OS === "ios" ? barInset : 0,
     paddingBottom: Platform.OS === "ios" ? iosListPaddingBottom : androidListPaddingBottom,
-    hasShelves: listItems !== baseListItems,
+    hasShelves: spacedListItems !== baseListItems,
   });
   const { bindContainer, maintainVisibleContentPosition } = useThreadListScrollAnchor(
     listItems,
@@ -520,14 +539,6 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     onOpenThreadPullRequests(thread, pr);
     openSwipeableRef.current?.close();
   };
-  const handleScrollBeginDrag = () => {
-    openSwipeableRef.current?.close();
-  };
-  const onFabScroll = useFabScroll();
-  const { swipeEnabled, scrollGateHandlers } = useSwipeableScrollGate({
-    onScroll: onFabScroll,
-    onScrollBeginDrag: handleScrollBeginDrag,
-  });
   const jumpHintByKey = useThreadJumpShortcuts(
     threadListItems,
     listActive,
@@ -563,8 +574,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     listedThreadGroups,
   };
   const sidebarItemsAreEqual = (previous: SidebarListItem, item: SidebarListItem): boolean => {
-    if (previous.type === "list-shelf-spacer" && item.type === "list-shelf-spacer") {
-      return true;
+    if (previous.type === "list-shelf-spacer" || previous.type === "list-needs-you") {
+      return previous.type === item.type;
     }
     if (isThreadListRowItem(previous) && isThreadListRowItem(item)) {
       return threadListRowsAreEqual(previous, item);
@@ -589,6 +600,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     switch (item.type) {
       case "list-shelf-spacer":
         return <ThreadListShelfSpacer store={shelfAnchor.store} />;
+      case "list-needs-you":
+        return <NeedsYouEntryRow pane="sidebar" />;
       case "list-pending": {
         const pendingScopeKey = scopedProjectKey(
           item.pendingTask.environmentId,
@@ -928,11 +941,19 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 keyboardDismissMode="on-drag"
                 keyboardShouldPersistTaps="handled"
                 {...scrollGateHandlers}
+                onTouchStart={needsYouEntry.trackTouches}
+                onTouchEnd={needsYouEntry.trackTouches}
+                onTouchCancel={needsYouEntry.trackTouches}
                 recycleItems
                 scrollEventThrottle={16}
                 showsVerticalScrollIndicator={false}
                 style={styles.threadList}
-                ListEmptyComponent={listEmpty}
+                ListEmptyComponent={
+                  <>
+                    {showsNeedsYou ? <NeedsYouEntryRow pane="sidebar" /> : null}
+                    {listEmpty}
+                  </>
+                }
               />
             </GestureDetector>
           </SwipeableScrollGateProvider>
@@ -964,7 +985,14 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
         }}
       >
         {listItems.length === 0 ? (
-          <View className="flex-1 items-center justify-center">{listEmpty}</View>
+          <>
+            {showsNeedsYou ? (
+              <View className="pt-1.5">
+                <NeedsYouEntryRow pane="sidebar" />
+              </View>
+            ) : null}
+            <View className="flex-1 items-center justify-center">{listEmpty}</View>
+          </>
         ) : (
           <SwipeableScrollGateProvider enabled={swipeEnabled}>
             <GestureDetector gesture={sidebarScrollGesture}>
@@ -992,6 +1020,9 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 keyboardDismissMode="on-drag"
                 keyboardShouldPersistTaps="handled"
                 {...scrollGateHandlers}
+                onTouchStart={needsYouEntry.trackTouches}
+                onTouchEnd={needsYouEntry.trackTouches}
+                onTouchCancel={needsYouEntry.trackTouches}
                 recycleItems
                 scrollEventThrottle={16}
                 showsVerticalScrollIndicator={false}

@@ -6684,6 +6684,7 @@
   "fbd3cc3c9af7e43c": ["Nie udało się wczytać listy przepływów pracy z ", ["machines"], "."],
   "550f1ed93300780d": [["count", "plural", { "few": ["Jeszcze ", ["count"], " na stronie Przepływy pracy"], "many": ["Jeszcze ", ["count"], " na stronie Przepływy pracy"], "one": ["Jeszcze ", ["count"], " na stronie Przepływy pracy"], "other": ["Jeszcze ", ["count"], " na stronie Przepływy pracy"] }]],
   "2a1adc374948a52f": "Nic na Ciebie nie czeka",
+  "e9d0fa961ad23ba9": [["count", "plural", { "few": [["count"], " sprawy czekają na Ciebie"], "many": [["count"], " spraw czeka na Ciebie"], "one": [["count"], " sprawa czeka na Ciebie"], "other": [["count"], " spraw czeka na Ciebie"] }]],
   "b5e771b5fb488950": "Tutaj pojawiają się zatwierdzenia, pytania, wstrzymane przepływy pracy i wiadomości od gości.",
   "a2ba193e74ee5e1b": "ten komputer",
   "999fb3bbb4b1a835": ["Odpowiesz, gdy wróci połączenie z: ", ["machine"], "."],
