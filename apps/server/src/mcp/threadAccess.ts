@@ -3,7 +3,11 @@ import type {
   ProjectionRecordFilter,
 } from "../orchestration-v2/ProjectionStore.ts";
 import { CommandId, EnvironmentId, ThreadId, type ProjectId } from "@t3tools/contracts/baseSchemas";
-import { type CapabilityProfile, CapabilityToolkit } from "@t3tools/contracts/capabilityProfile";
+import {
+  type CapabilityProfile,
+  type CapabilityProfiles,
+  CapabilityToolkit,
+} from "@t3tools/contracts/capabilityProfile";
 import {
   isProviderNativeSubagentThread,
   type OrchestrationV2ThreadShell,
@@ -12,6 +16,7 @@ import {
   OrchestratorMcpFailure,
   orchestratorMcpReadOnlySubagentSend,
 } from "@t3tools/contracts/orchestratorMcp";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   isRuntimeModeAbove,
@@ -38,12 +43,19 @@ import * as Option from "effect/Option";
 
 import type { OrchestratorV2Error } from "../orchestration-v2/Orchestrator.ts";
 import {
+  startedThreadProfiles,
   targetCapabilityRefusal,
   targetOutsideWorkspace,
 } from "../orchestration-v2/CapabilityLimit.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
-import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import {
+  providerOptionDescriptors,
+  refuseAgentModePick,
+  resolveInteractionMode,
+  resolveRuntimeMode,
+} from "./delegatedTaskModes.ts";
 import { fencingLinkOrigin } from "./linkOrigin.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as ToolFailures from "./ToolFailures.ts";
@@ -316,6 +328,33 @@ export const requestedProfiles = Effect.fnUntraced(function* (
     });
   }
   return { capabilityProfiles: [profile] };
+});
+
+/** Starting a thread refuses this under its lock, too late for a dry run to hear of it. */
+export const assertStartedProfiles = Effect.fnUntraced(function* (
+  { profiled }: McpInvocationContext.McpInvocationScope,
+  own: CapabilityProfiles = [],
+) {
+  if (profiled === undefined) return;
+  const started = startedThreadProfiles(profiled, own);
+  if ("refusal" in started) return yield* ToolFailures.profileRefusal(started.refusal);
+});
+
+/** `refuseAgentModePick` for the model a call picks, against the one that thread or caller has. */
+export const refuseModePickOf = Effect.fnUntraced(function* (
+  { limits }: Pick<Caller, "limits">,
+  picked: ModelSelection,
+  current: ModelSelection | undefined,
+) {
+  const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
+  yield* refuseAgentModePick({
+    callerRuntimeMode: limits.runtimeMode,
+    picked: picked.options,
+    descriptors: providerOptionDescriptors(
+      providers.find(({ instanceId }) => instanceId === picked.instanceId),
+    ),
+    held: current?.instanceId === picked.instanceId ? current.options : undefined,
+  });
 });
 
 /** Sends refuse provider-run subagents before any dispatch or claim, so the refusal can name the parent. */

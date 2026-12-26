@@ -502,9 +502,9 @@ export const withFacts = <P, A, E, R, RF>(
   facts: (params: P) => Effect.Effect<CallFacts, FactsFailure, RF>,
 ) =>
   merged(
-    checkedHandler(declaration),
+    checkedHandler(declaration) as (params: P) => Effect.Effect<A, E, R | RF>,
     remoteCheckOf(declaration) as RemoteCheck<P> | undefined,
-    forwardedOf(declaration) as Forwarded<P, A, E, R> | undefined,
+    forwardedOf(declaration) as Forwarded<P, A, E, R | RF> | undefined,
     {
       ...inspectedOf(declaration),
       facts: facts as (params: P) => Effect.Effect<CallFacts, FactsFailure>,

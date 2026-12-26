@@ -23,16 +23,16 @@ import { pathLimit } from "@t3tools/shared/capabilityProfile";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
+  assertStartedProfiles,
   assertTargetUnderProfile,
   dispatchFailure,
   newCommandId,
   readCaller,
   readThread,
+  refuseModePickOf,
   unavailable,
 } from "../../threadAccess.ts";
-import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedTaskModes.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
-import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
@@ -210,9 +210,10 @@ const sideChatsUnderProfile = Effect.fnUntraced(function* (threadId: ThreadId | 
 });
 
 const forksHere = Effect.fnUntraced(function* (threadId: ThreadId | undefined) {
-  const { profiled } = yield* McpInvocationContext.McpInvocationContext;
+  const { scope, projection } = yield* readThread(threadId);
+  yield* assertStartedProfiles(scope, projection.thread.capabilityProfiles);
+  const { profiled } = scope;
   if (profiled?.workspace === undefined || pathLimit(profiled.ceiling) === undefined) return {};
-  const { projection } = yield* readThread(threadId);
   return projection.thread.worktreePath === profiled.workspace.worktreePath
     ? {}
     : yield* ToolFailures.profileRefusal(ELSEWHERE, "workspace_paths");
@@ -361,18 +362,7 @@ export const layer = McpToolAccess.toLayer("orchestration", ThreadToolkit, {
             threads,
             projection: { thread },
           } = yield* readThread(input.threadId);
-          const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
-          yield* refuseAgentModePick({
-            callerRuntimeMode: (yield* readCaller()).limits.runtimeMode,
-            picked: modelSelection.options,
-            descriptors: providerOptionDescriptors(
-              providers.find((provider) => provider.instanceId === modelSelection.instanceId),
-            ),
-            held:
-              thread.modelSelection.instanceId === modelSelection.instanceId
-                ? thread.modelSelection.options
-                : undefined,
-          });
+          yield* refuseModePickOf(yield* readCaller(), modelSelection, thread.modelSelection);
           const type = modelSelectionCommandType(thread.providerInstanceId, modelSelection);
           const result = yield* threads
             .dispatch({
@@ -390,8 +380,10 @@ export const layer = McpToolAccess.toLayer("orchestration", ThreadToolkit, {
       Effect.gen(function* () {
         if (modelSelection === undefined) return {};
         const context = yield* readThread(threadId);
+        const { thread } = context.projection;
+        yield* refuseModePickOf(yield* readCaller(), modelSelection, thread.modelSelection);
         yield* assertTargetUnderProfile(context, {
-          ...context.projection.thread,
+          ...thread,
           providerInstanceId: modelSelection.instanceId,
         });
         return {};

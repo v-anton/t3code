@@ -163,6 +163,19 @@ type ThreadStateEvent = Extract<
 const isThreadState = (event: OrchestrationV2DomainEvent): event is ThreadStateEvent =>
   "lineage" in event.payload;
 
+/** The profiles a thread gets when this caller starts it, given the ones it has of its own. */
+export const startedThreadProfiles = (
+  caller: ProfiledCaller,
+  own: CapabilityProfiles,
+): { readonly profiles: CapabilityProfiles } | { readonly refusal: string } => {
+  const profiles = mergeCapabilityProfiles(own, inheritedProfiles(caller));
+  return profiles.length > CAPABILITY_PROFILES_MAX
+    ? {
+        refusal: `A thread can be under at most ${CAPABILITY_PROFILES_MAX} T3 tool profiles, and this one would be under ${profiles.length}. A thread you start already has every limit you have, so leave out capabilityProfile or ask the user to remove a limit of yours.`,
+      }
+    : { profiles: [...profiles] };
+};
+
 /** Judges the planned events, not the command, so every command that creates a thread is covered. */
 export const underCapabilityLimit = (
   caller: ProfiledCaller,
@@ -170,7 +183,6 @@ export const underCapabilityLimit = (
 ):
   | { readonly events: ReadonlyArray<OrchestrationV2DomainEvent> }
   | { readonly refusal: string } => {
-  const inherited = inheritedProfiles(caller);
   const staysInWorkspace = pathLimit(caller.ceiling) !== undefined;
   const stamped: Array<OrchestrationV2DomainEvent> = [];
   const created = new Map<ThreadId, CapabilityProfiles>();
@@ -201,14 +213,10 @@ export const underCapabilityLimit = (
         return { refusal: ELSEWHERE };
       }
     }
-    const profiles = mergeCapabilityProfiles(thread.capabilityProfiles ?? [], inherited);
-    if (profiles.length > CAPABILITY_PROFILES_MAX) {
-      return {
-        refusal: `A thread can be under at most ${CAPABILITY_PROFILES_MAX} T3 tool profiles, and this one would be under ${profiles.length}. Leave out capabilityProfile: a thread you start already has every limit you have.`,
-      };
-    }
-    created.set(event.threadId, [...profiles]);
-    stamped.push({ ...event, payload: { ...thread, capabilityProfiles: [...profiles] } });
+    const started = startedThreadProfiles(caller, thread.capabilityProfiles ?? []);
+    if ("refusal" in started) return started;
+    created.set(event.threadId, started.profiles);
+    stamped.push({ ...event, payload: { ...thread, capabilityProfiles: started.profiles } });
   }
   return { events: stamped };
 };
