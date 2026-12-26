@@ -102,6 +102,7 @@ public final class T3HardwareKeyboardManager {
     guard listener != nil, let command = sender as? UIKeyCommand,
       let id = command.propertyList as? String
     else { return false }
+    guard id == Self.needsYou || enabledCommands.contains(id) else { return false }
     if id == Self.needsYou || id == Self.queueKey {
       let input = activeFirstResponder() as? UITextInput
       // The palette is a sheet too, and the chord works from it.
@@ -110,7 +111,6 @@ public final class T3HardwareKeyboardManager {
       if id == Self.needsYou || command.modifierFlags == .command { return true }
       return (command.input == UIKeyCommand.inputEscape) == (input != nil)
     }
-    guard enabledCommands.contains(id) else { return false }
     if id == "commandPalette" || id == "paletteNext" || id == "palettePrevious"
       || id == "paletteSubmit" || id == "paletteDismiss",
       let input = activeFirstResponder() as? UITextInput,
@@ -123,8 +123,8 @@ public final class T3HardwareKeyboardManager {
 
   public func handle(_ command: UIKeyCommand) {
     guard let id = command.propertyList as? String else { return }
-    if id == Self.queueKey { return handleQueueCommand(command) }
     guard id == Self.needsYou || enabledCommands.contains(id) else { return }
+    if id == Self.queueKey { return handleQueueCommand(command) }
     listener?.callAndForget(id, nil)
   }
 

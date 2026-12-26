@@ -118,6 +118,7 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
 
   override fun onActivityDetached() {
     AndroidHitchMonitor.detach()
+    keySink = null
   }
   override fun dismiss() {
     mainHandler.post {
