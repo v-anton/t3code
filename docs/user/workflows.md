@@ -104,12 +104,37 @@ The page check runs on the server and is signed in nowhere. It can open anything
 ## Triggers
 
 - **Schedules**: `every` runs on an interval; `daily` runs at a local time of day (skipped if missed by >10 minutes while offline).
-- **Webhooks**: Run `t3 workflow hooks` to get each hook's secret path (prepend your server URL). Deduplicates retries by delivery header (e.g. `X-GitHub-Delivery`), rejects bodies >1 MiB, and rate-limits to 60 runs/min (`429`). Blocked if managed policy disables webhooks.
+- **Webhooks**: Each request to a hook's URL starts a run. See [Webhooks](#webhooks).
 - **Events in T3 Code**: `on` starts a run when an agent's turn ends, a turn's files are saved, a thread needs your input, a watched pull request wakes its agent, or another workflow's run ends. A run can also wait for one of these.
   - Events about one thread that arrive while a run is going start one run together after it.
   - A workflow is never started by its own work, and a chain of different workflows stops after four runs. Refused starts are in the run list under **Show … skipped**. A message you send yourself always counts as new.
   - If workflows were off for more than about a day, the run list says which workflow missed events.
 - **Issues & PRs**: Triggers automatically on new issues or PRs via **Settings → Source control & issues** (polled ~every minute; only items opened after the workflow first loads).
+
+### Webhooks
+
+Run `t3 workflow hooks` to list each hook's path, and its public URL if this environment uses a [T3 Connect](./remote-access.md) tunnel. Anyone who has either one can start runs, so keep them as you would a password.
+
+To accept only requests from the service you expect, have the trigger check its signature. This one is for GitHub:
+
+```ts
+webhook("push", {
+  signature: {
+    header: "x-hub-signature-256",
+    encoding: "hex",
+    prefix: "sha256=",
+    secretName: "github",
+  },
+  maxAge: "1 hour",
+});
+```
+
+- **Signing secret**: The file holds only the secret's name. Store the secret itself with `t3 workflow secret set github < secret.txt`; the server never shows it again. Until then the hook refuses every request, and you have to send those again from the service. `t3 workflow secret remove github` deletes it.
+- **Held requests**: With **Settings → Sharing & access → Hold webhooks while offline** on, T3 Connect keeps requests for up to 24 hours while the environment is offline. `maxAge` refuses the ones that waited longer than that. A request sent straight to your server never waited, so `maxAge` does not apply to it.
+- **Repeated requests**: A delivery the service sends again (same `X-GitHub-Delivery`, for example) stays one run. For a service without such a header, name the run from the request with `key`.
+- **Limits**: A body can be up to 1 MiB, and a hook starts up to 60 runs a minute before it answers `429`. The same limit holds for a workflow that calls its own hook, so give such a loop an end.
+- **Deliveries**: `t3 workflow deliveries` lists the latest requests to your hooks, what became of each, and the run it started. Add a delivery's id to see its headers and body. The list leaves out credentials in headers and the query, but keeps the body as it was sent.
+- **Off**: While workflows are off, or a hook's file is not loaded, its URL answers `404` and nothing is listed. Managed policy can turn webhooks off for everyone.
 
 ## Follow runs, agent threads, and failures
 

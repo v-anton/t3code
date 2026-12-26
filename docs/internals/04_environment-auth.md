@@ -62,16 +62,18 @@ model.
   registration so unauthenticated callers cannot grow server state. Users grant read-only access or
   a runtime-mode ceiling rather than raw scopes. Every non-`/mcp` HTTP and WebSocket route rejects
   `mcp-client` sessions (except the read-only thread relay and client-pairing routes restricted to
-  [peer links](./05_remote.md#peer-links)). Every MCP tool must statically declare its access level in
-  [`McpToolAccess.ts`](../../apps/server/src/mcp/McpToolAccess.ts), and thread-only tools must still
-  refuse outside callers in handlers—hiding from tool listings is only discovery. A workflow run
-  picks its own modes, so only a caller at the broadest mode a thread may run in here (full access,
-  or an administrator's ceiling below it) can start or change runs, change what workflows store, or
-  read webhook paths. Narrower callers can still read runs. An agent acting for a thread never
-  answers or withdraws a question a run asks a person, ends no wait the server ends itself, and
-  starts no workflow that is already behind its turn. The workflow engine refuses these, so every
-  caller that names the thread gets the same rule. The CLI names it from the agent's environment,
-  which that agent can change: this guides an agent in good faith and is not a security boundary.
+  [peer links](./05_remote.md#peer-links)). Every MCP tool must statically declare its access level
+  in [`McpToolAccess.ts`](../../apps/server/src/mcp/McpToolAccess.ts), and thread-only tools must
+  still refuse outside callers in handlers—hiding from tool listings is only discovery. A workflow
+  run picks its own modes, so only a caller at the broadest mode a thread may run in here (full
+  access, or an administrator's ceiling below it) can start or change runs, change what workflows
+  store, or use their hooks: read a hook's URL or its deliveries, and set or remove a signing
+  secret. No answer holds a secret. Narrower callers can still read runs. An agent acting for a
+  thread never answers or withdraws a question a run asks a person, ends no wait the server ends
+  itself, and starts no workflow that is already behind its turn. The workflow engine refuses these,
+  so every caller that names the thread gets the same rule. The CLI names it from the agent's
+  environment, which that agent can change: this guides an agent in good faith and is not a security
+  boundary.
 - **Local MCP commands belong to one provider session.** Only its current credential can use its
   gateway routes. Worktrees of the same project share discovery replies on disk. Keep credentials,
   command arguments and environment settings out of those files.

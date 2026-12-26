@@ -407,12 +407,12 @@ A workflow's `payload` schema must match what its `triggers` emit.
 | ------------------------------------------------ | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `every("1 hour")`                                | `Tick`           | `{ scheduledAt }`. Minimum 1 minute. The first run comes one interval after the file loads, not at load. Downtime collapses into one run, not one per missed interval.                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `daily("09:00", { weekdays?: [1, 2, 3, 4, 5] })` | `Tick`           | Server local time; `0` is Sunday. Missed by more than 10 minutes is skipped.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `webhook("name", { key? })`                      | `WebhookRequest` | `{ method, headers, query, body }` (lowercase header names, text `query`/`body`). Set `payload: WebhookRequest`, taken from `T3`; never write its shape out yourself. Read the workflow definition for trigger names. Use `t3 workflow hooks` to get paths for sender setup. Each path includes its hook’s secret. A retry that repeats a delivery header (`X-GitHub-Delivery`, `Idempotency-Key`, `webhook-id`, and the Gitea, GitLab and Linear ones) starts no second run; for other senders, `key: (r) => …` names the run from the request. Bodies over 1 MiB are refused. |
+| `webhook("name", { key?, signature?, maxAge? })` | `WebhookRequest` | `{ method, headers, query, body }` (lowercase header names, text `query`/`body`). Set `payload: WebhookRequest`, taken from `T3`; never write its shape out yourself. Read the workflow definition for trigger names. Use `t3 workflow hooks` to get paths for sender setup. Each path includes its hook’s secret. A retry that repeats a delivery header (`X-GitHub-Delivery`, `Idempotency-Key`, `webhook-id`, and the Gitea, GitLab and Linear ones) starts no second run; for other senders, `key: (r) => …` names the run from the request. Bodies over 1 MiB are refused. |
 | `issues.opened({ project, labels?, query? })`    | `Issue`          | Polls ~once a minute. Only issues opened after the workflow first loaded. Issue must carry all `labels`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `pullRequests.opened({ project, query? })`       | `PullRequest`    | Polls ~once a minute. Only pull requests opened after the workflow first loaded.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `on({ types, projectIds?, … })`                  | `Event`          | Something happened in T3 Code. See [Events](#events-on).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
-Filter unwanted deliveries in the body with `skip("not a push to main")` so they stay out of run lists. Verify webhook signatures inside a `step`.
+Filter unwanted deliveries in the body with `skip("not a push to main")` so they stay out of run lists.
 
 Start any workflow manually with `t3 workflow start <name> --input '<json>' --key <key>`. A `key` identifies one run of that workflow across all versions.
 
@@ -457,6 +457,29 @@ workflow(
 - **An event wait looks back to the start of its run**, or to the event the run started on, so an event that came just before the wait opened still ends it. Each event ends one wait of a run. The guard does not cover waits: a body that loops on the events of its own agents needs its own end.
 - **Events count from when the workflow was first loaded.** They are kept for about a day. If workflows were off for longer, the history gets a stopped run named `<workflow> missed events`.
 
+### Signed webhooks
+
+When the sender signs its requests, have the trigger check it. An unsigned or altered request is then refused before `key` or a run sees it:
+
+```ts
+webhook("push", {
+  // GitHub's scheme: HMAC-SHA256 over the raw body.
+  signature: {
+    header: "x-hub-signature-256",
+    encoding: "hex",
+    prefix: "sha256=",
+    secretName: "github",
+  },
+  maxAge: "1 hour",
+});
+```
+
+- `encoding` is `"hex"` or `"base64"`; `prefix` is the text before the digest, `""` for none. A scheme that signs more than the body (a timestamp, the URL) does not fit: check that one in a `step`.
+- `secretName` is a name you choose. Get the secret with `request_secret` and `delivery: "file"`, then run `t3 workflow secret set github < "$file"`. Until it is set, the hook refuses every request and the sender has to send it again. `t3 workflow hooks` shows whether it is set.
+- `maxAge` (1 minute to 24 hours) refuses requests T3 Connect held for longer while the server was offline. It does nothing for a request sent straight to the server.
+- When a sender gets no run, read `t3 workflow deliveries`: the latest requests that had the right URL, each with its outcome.
+- A run that posts to its own hook is bounded only by the hook's 60 runs a minute. Give the loop an end in the body.
+
 ## Rules you must not break
 
 1. **The body is replayed from the top.** After every wait or restart, the body runs again and completed primitives return their stored values. Put all side effects, I/O, clock reads, randomness, and `store`/API reads inside `step` or `agent`. Code between calls must be deterministic given `payload` and earlier results.
@@ -480,6 +503,9 @@ t3 workflow questions [--kind <kind>]
 t3 workflow signal '<json>' --run <run> --wait <name>
 t3 workflow signal '<json>' --workflow <name> --channel <channel>
 t3 workflow hooks
+t3 workflow deliveries [<delivery>] [--workflow <name>] [--hook <hook>]
+t3 workflow secret set <secret name> < <file>
+t3 workflow secret remove <secret name>
 t3 workflow store list [prefix]
 t3 workflow store set <key> '<json>'
 t3 workflow store delete <key>
