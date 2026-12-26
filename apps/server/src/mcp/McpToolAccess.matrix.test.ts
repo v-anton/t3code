@@ -115,12 +115,30 @@ const PROFILES = {
   }
 >;
 
+/**
+ * Tools a reviewer may call although they do not tell clients they are read-only. The hint only
+ * advises a client whether to ask, so the declaration decides. The other way round has no entries.
+ */
+const ALLOWED_TO_REVIEWER_BUT_NOT_READ_ONLY = {
+  preview_snapshot: "save=true writes a PNG to T3's own folder; the page is only read",
+  task_status: "marks the caller's own task result as delivered",
+  request_secret: "asks the user, who can decline",
+  t3_thread_read: "marks a child's result as delivered to the caller",
+  t3_thread_handoff: "asks the user to move the calling thread, which keeps its profile",
+  t3_attachment_prepare_upload: "holds a file for the caller's own next message",
+  t3_attachment_discard: "drops a file the caller prepared",
+};
+
 const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const encodeJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 interface Reply {
   readonly result?: {
-    readonly tools?: ReadonlyArray<{ readonly name: string; readonly inputSchema: JsonSchema }>;
+    readonly tools?: ReadonlyArray<{
+      readonly name: string;
+      readonly inputSchema: JsonSchema;
+      readonly annotations?: { readonly readOnlyHint?: boolean };
+    }>;
     readonly structuredContent?: Record<string, unknown>;
     readonly content?: ReadonlyArray<{ readonly text?: string }>;
   };
@@ -252,9 +270,10 @@ it.live("a profile decides the same in lists, search, calls, tool_call and dry r
     const { listed: everyTool } = yield* sessionUnder("no profile", []);
     expect(everyTool.size).toBeGreaterThan(80);
     const disagreements: Array<string> = [];
+    const reviewerDiffersFromHint: Array<string> = [];
     for (const [label, { profiles, ...expected }] of Object.entries(PROFILES)) {
       const { threadId, direct, proxying, listed } = yield* sessionUnder(label, profiles);
-      for (const [name, { inputSchema }] of everyTool) {
+      for (const [name, { annotations, inputSchema }] of everyTool) {
         const note = (what: string) => disagreements.push(`${label} / ${name}: ${what}`);
         const offered = listed.has(name);
         const found = textOf(yield* proxying.call("tool_search", { query: name }));
@@ -285,6 +304,11 @@ it.live("a profile decides the same in lists, search, calls, tool_call and dry r
           : refusals.includes(false)
             ? "some"
             : "none";
+        if (label === "reviewer") {
+          if ((annotations?.readOnlyHint === true) !== (passed === "all")) {
+            reviewerDiffersFromHint.push(name);
+          }
+        }
         for (const [amount, names] of Object.entries(expected)) {
           if ((names as ReadonlyArray<string>).includes(name) && amount !== passed) {
             note(`lets ${passed} calls through, not ${amount}`);
@@ -293,6 +317,7 @@ it.live("a profile decides the same in lists, search, calls, tool_call and dry r
       }
     }
     expect(disagreements).toEqual([]);
+    expect(reviewerDiffersFromHint).toEqual(Object.keys(ALLOWED_TO_REVIEWER_BUT_NOT_READ_ONLY));
   }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
 );
 
