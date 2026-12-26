@@ -4,9 +4,11 @@ import {
   ChartNoAxesColumnIcon,
   SettingsIcon,
   GiftIcon,
+  InboxIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
-import { T, useGT } from "gt-react";
+import { needsYouBadge, needsYouLabel } from "@t3tools/client-runtime/state/needs-you-copy";
+import { T, useGT, useMessages } from "gt-react";
 import { memo } from "react";
 import { Link, useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 
@@ -20,6 +22,7 @@ import {
   useCanNavigateHistory,
   type HistoryDirection,
 } from "../../navigationHistory";
+import { needsYou } from "../../state/needsYou";
 import { hasMcpFailuresAtom } from "../../state/presentation";
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import { cn } from "../../lib/utils";
@@ -242,6 +245,32 @@ function SidebarUtilityItem({
   );
 }
 
+/** Reads the count itself, so a new request renders one icon and not the footer. */
+function SidebarNeedsYouItem({ onClick }: { readonly onClick: () => void }) {
+  const m = useMessages();
+  const count = useAtomValue(needsYou.countAtom);
+  const badge = needsYouBadge(count);
+  return (
+    <SidebarUtilityItem
+      icon={
+        <>
+          <InboxIcon />
+          {badge ? (
+            <span
+              aria-hidden
+              className="absolute top-0 right-0 flex h-3 min-w-3 items-center justify-center rounded-full bg-primary px-0.5 text-3xs font-semibold tracking-tight tabular-nums text-primary-foreground"
+            >
+              {badge}
+            </span>
+          ) : null}
+        </>
+      }
+      label={needsYouLabel(count, m)}
+      onClick={onClick}
+    />
+  );
+}
+
 const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const navigate = useNavigate();
   const navigateToMainApp = useNavigateToMainApp();
@@ -273,6 +302,11 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const handleSettingsClick = () => {
     closeMobileSidebar();
     void navigate({ to: "/settings" });
+  };
+
+  const handleNeedsYouClick = () => {
+    closeMobileSidebar();
+    void navigate({ to: "/needs-you" });
   };
 
   const handleUsageClick = () => {
@@ -321,6 +355,9 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
             label={gt`Settings`}
             onClick={handleSettingsClick}
           />
+          {!hiddenEntries.includes("needsYou") ? (
+            <SidebarNeedsYouItem onClick={handleNeedsYouClick} />
+          ) : null}
           {pullRequestsSupported && !hiddenEntries.includes("pullRequests") ? (
             <SidebarUtilityItem
               icon={<PullRequestGlyph.pullRequest />}

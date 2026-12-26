@@ -261,6 +261,8 @@ export interface FakeThread {
   readonly runs: ReadonlyArray<OrchestrationV2Run>;
   readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
   readonly runtimeRequests?: OrchestrationV2ThreadProjection["runtimeRequests"];
+  /** What the thread asks the user, as its list row says it. */
+  readonly pendingRuntimeRequest?: OrchestrationV2ThreadShell["pendingRuntimeRequest"];
 }
 
 /** A thread of `turns` user prompts, each answered in markdown with a list and inline code. */
@@ -323,7 +325,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     activeRunId: null,
     // Idle reads as waiting on the user, which shows a per-second duration in the sidebar.
     status: latest ? "completed" : "idle",
-    pendingRuntimeRequest: null,
+    pendingRuntimeRequest: thread.pendingRuntimeRequest ?? null,
     latestVisibleMessage: null,
     latestUserMessageAt: AT,
     hasActionableProposedPlan: false,
@@ -528,6 +530,10 @@ const handlers: Record<string, RpcHandler> = {
       },
     );
   },
+  [ORCHESTRATION_V2_WS_METHODS.getThreadProjection]: (input: { readonly threadId: ThreadId }) => {
+    const thread = threads.find((candidate) => candidate.id === input.threadId);
+    return thread ? Effect.succeed(projectionOf(thread)) : Effect.never;
+  },
   [ORCHESTRATION_V2_WS_METHODS.getThreadFamily]: (input: { readonly threadId: ThreadId }) => {
     const rootOf = (thread: FakeThread) => parentOf(thread) ?? thread.id;
     const requested = threads.find((candidate) => candidate.id === input.threadId);
@@ -681,6 +687,12 @@ export function installFakeEnvironment(
       publishSnapshots();
     },
   };
+}
+
+/** Replaces the threads, as other clients and agents change them on the server. */
+export function publishThreads(next: ReadonlyArray<FakeThread>): void {
+  threads = next;
+  publishSnapshots();
 }
 
 /** Answers the oldest unanswered command with the server's rejection. */
