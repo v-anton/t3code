@@ -612,6 +612,9 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     threadWorktreeConflictsAtom(threadRef),
     (view) => view?.conflicts.length ?? 0,
   );
+  // The Git button carries this: one more button would leave no room for the title.
+  const conflictsLabel =
+    conflictCount === 0 ? null : worktreeConflictsMarkerLabel(conflictCount, m);
 
   const { cwd } = useThreadWorkspace(threadRef);
   const activeInspectorMode: ThreadInspectorMode = (() => {
@@ -1163,16 +1166,6 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
             systemImage: "exclamationmark.triangle",
           },
         ]),
-    ...(conflictCount > 0 && inspectorPreview === undefined
-      ? [
-          {
-            id: "conflicts",
-            title: worktreeConflictsMarkerLabel(conflictCount, m),
-            // The warning triangle is the host pressure's, which can stand beside this one.
-            systemImage: "arrow.triangle.merge",
-          },
-        ]
-      : []),
     ...(devicePreviewCount > 0 && inspectorPreview === undefined
       ? [
           {
@@ -1203,8 +1196,9 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
             ? [
                 {
                   id: "git",
-                  title: m(msg({ context: "screen title" })`Git`),
-                  systemImage: "arrow.triangle.branch",
+                  title: conflictsLabel ?? m(msg({ context: "screen title" })`Git`),
+                  systemImage:
+                    conflictsLabel === null ? "arrow.triangle.branch" : "exclamationmark.triangle",
                 },
                 {
                   id: "terminal",
@@ -1409,8 +1403,27 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
                   {
                     id: "git",
                     title: gitMenu.title,
-                    icon: "point.topleft.down.curvedto.point.bottomright.up",
-                    items: [...gitMenu.items, ...threadMenuItems],
+                    icon:
+                      conflictsLabel === null
+                        ? "point.topleft.down.curvedto.point.bottomright.up"
+                        : "exclamationmark.triangle",
+                    items: [
+                      ...(conflictsLabel === null
+                        ? []
+                        : [
+                            {
+                              id: "conflicts",
+                              title: conflictsLabel,
+                              icon: "exclamationmark.triangle",
+                              onPress: () => {
+                                if (canUseInspector) openInspectorMode("git");
+                                else navigation.push("GitOverview", { environmentId, threadId });
+                              },
+                            },
+                          ]),
+                      ...gitMenu.items,
+                      ...threadMenuItems,
+                    ],
                   },
                   ...(terminalMenuItems.length === 0
                     ? []
@@ -1436,9 +1449,6 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
                       inspectorPreview?.onMaximize();
                     } else if (id === "host-pressure" && hostPressure !== null) {
                       showThreadHostPressureNote(hostPressure);
-                    } else if (id === "conflicts") {
-                      if (canUseInspector) openInspectorMode("git");
-                      else navigation.push("GitOverview", { environmentId, threadId });
                     } else if (id === "devices") {
                       openDevicePreview();
                     } else if (id === "browser") {

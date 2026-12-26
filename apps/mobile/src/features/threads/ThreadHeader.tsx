@@ -134,15 +134,6 @@ export function ThreadHeader(props: {
   const filesVisible = props.inspectorMode === "files" && panes.auxiliaryPaneVisible;
   const conflictCount = useThreadWorktreeConflicts(props.threadRef ?? null)?.conflicts.length ?? 0;
   const actions: AppBarAction[] = [];
-  // First, because a narrow Android bar keeps only the first of three out of its overflow menu.
-  if (conflictCount > 0 && props.gitControls.onOpenGitInspector) {
-    actions.push({
-      accessibilityLabel: worktreeConflictsMarkerLabel(conflictCount, m),
-      icon: "exclamationmark.triangle",
-      separateBackground: false,
-      onPress: props.gitControls.onOpenGitInspector,
-    });
-  }
   if (props.hasThreadCwd) {
     actions.push({
       accessibilityLabel: filesVisible ? gt`Close files` : gt`Open files`,
@@ -177,7 +168,25 @@ export function ThreadHeader(props: {
     gitMenu && props.activityMenu
       ? { ...gitMenu, items: [...props.activityMenu.items, ...gitMenu.items] }
       : (gitMenu ?? props.activityMenu);
-  const menus = [threadMenu, terminalMenu].filter((menu): menu is AppBarMenu => menu != null);
+  const openConflicts = props.gitControls.onOpenGitInspector;
+  // The Git button carries this: one more button would leave no room for the title.
+  const markedMenu: AppBarMenu | null | undefined =
+    threadMenu && openConflicts && conflictCount > 0
+      ? {
+          ...threadMenu,
+          icon: "exclamationmark.triangle",
+          items: [
+            {
+              id: "conflicts",
+              title: worktreeConflictsMarkerLabel(conflictCount, m),
+              icon: "exclamationmark.triangle",
+              onPress: openConflicts,
+            },
+            ...threadMenu.items,
+          ],
+        }
+      : threadMenu;
+  const menus = [markedMenu, terminalMenu].filter((menu): menu is AppBarMenu => menu != null);
 
   const bar = (
     <AppBar

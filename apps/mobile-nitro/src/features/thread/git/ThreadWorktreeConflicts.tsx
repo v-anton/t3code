@@ -82,7 +82,7 @@ function ConflictRow(props: {
   return (
     <View>
       <GroupedRow
-        icon="arrow.triangle.merge"
+        icon="exclamationmark.triangle"
         title={worktreeConflictTitle(conflict, m)}
         {...(detail === "" ? {} : { subtitle: detail })}
         accessory={
