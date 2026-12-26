@@ -86,6 +86,10 @@ t3 workflow store set <key> '<json>'
 
 - **Schedules**: `every` runs on an interval; `daily` runs at a local time of day (skipped if missed by >10 minutes while offline).
 - **Webhooks**: Run `t3 workflow hooks` to get each hook's secret path (prepend your server URL). Deduplicates retries by delivery header (e.g. `X-GitHub-Delivery`), rejects bodies >1 MiB, and rate-limits to 60 runs/min (`429`). Blocked if managed policy disables webhooks.
+- **Events in T3 Code**: `on` starts a run when an agent's turn ends, a turn's files are saved, a thread needs your input, a watched pull request wakes its agent, or another workflow's run ends. A run can also wait for one of these.
+  - Events about one thread that arrive while a run is going start one run together after it.
+  - A workflow is never started by its own work, and a chain of different workflows stops after four runs. Refused starts are in the run list under **Show … skipped**. A message you send yourself always counts as new.
+  - If workflows were off for more than about a day, the run list says which workflow missed events.
 - **Issues & PRs**: Triggers automatically on new issues or PRs via **Settings → Source control & issues** (polled ~every minute; only items opened after the workflow first loads).
 
 ## Follow runs, agent threads, and failures

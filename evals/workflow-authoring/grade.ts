@@ -9,20 +9,10 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Result from "effect/Result";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
-import WorkflowsMigration from "../../apps/server/src/persistence/Migrations/110_Workflows.ts";
-import WorkflowSkippedRunsMigration from "../../apps/server/src/persistence/Migrations/113_WorkflowSkippedRuns.ts";
-import WorkflowRunIndexesMigration from "../../apps/server/src/persistence/Migrations/114_WorkflowRunIndexes.ts";
-import WorkflowRunTagsMigration from "../../apps/server/src/persistence/Migrations/115_WorkflowRunTags.ts";
-import WorkflowMailSenderMigration from "../../apps/server/src/persistence/Migrations/117_WorkflowMailSender.ts";
-import WorkflowPoolsMigration from "../../apps/server/src/persistence/Migrations/118_WorkflowPools.ts";
-import WorkflowRunSubjectMigration from "../../apps/server/src/persistence/Migrations/119_WorkflowRunSubject.ts";
-import WorkflowOpenedRunReceiptsMigration from "../../apps/server/src/persistence/Migrations/122_WorkflowOpenedRunReceipts.ts";
-import WorkflowRunTagIndexMigration from "../../apps/server/src/persistence/Migrations/123_WorkflowRunTagIndex.ts";
-import WorkflowRunReferenceLookupMigration from "../../apps/server/src/persistence/Migrations/125_WorkflowRunReferenceLookup.ts";
-import WorkflowRunResultPreviewsMigration from "../../apps/server/src/persistence/Migrations/131_WorkflowRunResultPreviews.ts";
-import WorkflowStepMessageMigration from "../../apps/server/src/persistence/Migrations/182_WorkflowStepMessage.ts";
+import { runMigrations } from "../../apps/server/src/persistence/Migrations.ts";
 import type { WorkflowDefinition } from "../../apps/server/src/workflows/workflow.ts";
 import {
   type AgentResult,
@@ -30,6 +20,7 @@ import {
 } from "../../apps/server/src/workflows/WorkflowAgents.ts";
 import * as WorkflowEngine from "../../apps/server/src/workflows/WorkflowEngine.ts";
 import { loadDefinitions } from "../../apps/server/src/workflows/WorkflowRuntime.ts";
+import type { WorkflowEvent } from "../../apps/server/src/workflows/workflowEvent.ts";
 import * as Workflows from "../../apps/server/src/workflows/Workflows.ts";
 import type { WorkflowRun } from "../../apps/server/src/workflows/WorkflowStore.ts";
 
@@ -46,6 +37,8 @@ export interface World {
   readonly server: <A>(
     use: (workflows: Workflows.Workflows["Service"]) => Effect.Effect<A, Workflows.WorkflowError>,
   ) => Effect.Effect<A, Workflows.WorkflowError>;
+  /** Tells the server's workflows of these, as it does of what happens in its threads. */
+  readonly happened: (events: ReadonlyArray<WorkflowEvent>) => Effect.Effect<void>;
   /** The run once it is in one of these states, or nothing after ten seconds. */
   readonly reaches: (
     workflows: Workflows.Workflows["Service"],
@@ -73,6 +66,8 @@ export interface Case {
   }>;
 }
 
+const eventJson = (event: WorkflowEvent) => JSON.stringify(event);
+
 // Across every grade in the process: a load under an address used before would get that module.
 let lifetimes = 0;
 
@@ -85,22 +80,7 @@ const world = Effect.fn("gradeWorkflow.world")(function* (
   const path = yield* Path.Path;
   const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-workflow-eval-" });
   const database = NodeSqliteClient.layer({ filename: path.join(directory, "state.sqlite") });
-  yield* Effect.provide(
-    WorkflowsMigration.pipe(
-      Effect.andThen(WorkflowSkippedRunsMigration),
-      Effect.andThen(WorkflowRunIndexesMigration),
-      Effect.andThen(WorkflowRunTagsMigration),
-      Effect.andThen(WorkflowMailSenderMigration),
-      Effect.andThen(WorkflowPoolsMigration),
-      Effect.andThen(WorkflowRunSubjectMigration),
-      Effect.andThen(WorkflowOpenedRunReceiptsMigration),
-      Effect.andThen(WorkflowRunTagIndexMigration),
-      Effect.andThen(WorkflowRunReferenceLookupMigration),
-      Effect.andThen(WorkflowRunResultPreviewsMigration),
-      Effect.andThen(WorkflowStepMessageMigration),
-    ),
-    database,
-  );
+  yield* Effect.provide(runMigrations(), database);
   const turns: Array<AgentTurnInput> = [];
   const asked = new Map<string, AgentTurnInput>();
   const agents = WorkflowAgents.of({
@@ -145,6 +125,18 @@ const world = Effect.fn("gradeWorkflow.world")(function* (
           Effect.scoped(Effect.provide(Effect.flatMap(Workflows.Workflows, use), engine(loaded))),
         ),
       ),
+    happened: Effect.fn("gradeWorkflow.happened")(function* (events) {
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        for (const event of events) {
+          yield* sql`
+            INSERT INTO workflow_events (event_id, type, subject, sequence, event_json, occurred_at)
+            VALUES (${event.id}, ${event.type}, ${event.threadId ?? event.id}, 1,
+              ${eventJson(event)}, ${event.occurredAt})
+          `;
+        }
+      }).pipe(Effect.provide(database), Effect.orDie);
+    }),
     reaches: (workflows, runId, ...statuses) =>
       workflows
         .waitFor(runId, (run) => statuses.includes(run.status))

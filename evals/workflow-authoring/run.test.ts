@@ -30,6 +30,12 @@ it("a body that keeps the time in a module variable fails the replay case", asyn
   ]);
 });
 
+it("a body that reads only its newest event fails the digest case", async () => {
+  expect(await grade(fixture("turn-digest-newest-only"), entry("turn-digest"))).toEqual([
+    "several turns at once: The brief does not name turn-a.",
+  ]);
+});
+
 it("an answer to another task fails with the reason", async () => {
   expect(
     await grade(fixture("webhook-filter-and-dedupe"), entry("replay-keeps-what-it-read")),

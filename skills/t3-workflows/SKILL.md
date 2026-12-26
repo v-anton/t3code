@@ -1,6 +1,6 @@
 ---
 name: t3-workflows
-description: Author, edit, run, and debug durable T3 Code workflows (`~/.t3/workflows/*.ts`). Use when asked to build or change a multi-step T3 Code automation tying together agent threads, code steps, schedules, webhooks, issue/PR trackers, or human approvals, or to inspect, resume, signal, or cancel workflow runs.
+description: Author, edit, run, and debug durable T3 Code workflows (`~/.t3/workflows/*.ts`). Use when asked to build or change a multi-step T3 Code automation tying together agent threads, code steps, schedules, webhooks, T3 Code events (a turn ended, a thread needs input), issue/PR trackers, or human approvals, or to inspect, resume, signal, or cancel workflow runs.
 ---
 
 # T3 Code workflows
@@ -63,8 +63,8 @@ property of `T3`: take what you use at the top of the file, as the quick start d
 - **Definitions & body**: `workflow`, `step`, `agent`, `ask`, `wait`, `sleep`, `title`, `stop`, `skip`, `invoke`, `within`
 - **Inside `step` / `onEnd` only**: `store`, `signal`, `signalAll`, `start`, `runs`, `cancel`
 - **Trackers & hosts**: `issues`, `pullRequests` (triggers, step calls, and `pullRequests.wait` in the body)
-- **Triggers**: `every`, `daily`, `webhook`
-- **Schemas**: `Tick`, `WebhookRequest`, `Issue`, `IssueDetail`, `PullRequest`, `PullRequestStanding`
+- **Triggers**: `every`, `daily`, `webhook`, `on` (also for `wait`)
+- **Schemas**: `Tick`, `WebhookRequest`, `Event`, `Issue`, `IssueDetail`, `PullRequest`, `PullRequestStanding`
 
 ### Effect v4 `Schema` cheatsheet
 
@@ -137,6 +137,7 @@ Call these directly in the workflow body with `yield*`. Every named primitive st
 | `agent.try(name, { brief, project? \| thread?, returns?, … })` | Same as `agent`, but returns failure as data instead of pausing.                                                                                                                                                                                                                                    | `{ outcome: "done", value, thread }` or `{ outcome: "failed", reason, thread? }`                  |
 | `ask(name, { title, choices, kind?, data?, timeout? })`        | Puts a multiple-choice question to a person. `kind` is one of the workflow's `asks`, which people filter their questions by.                                                                                                                                                                        | `Option<{ choice, reason? }>` (`None` on timeout)                                                 |
 | `wait(name, { returns, timeout?, channel? })`                  | Sleeps until signalled by `{ runId, wait }` or `{ workflow, channel }`.                                                                                                                                                                                                                             | `Option<A>` (`None` on timeout)                                                                   |
+| `wait(name, { on: on({ types }), timeout? })`                  | Sleeps until something happens in T3 Code. See [Events](#events-on).                                                                                                                                                                                                                                | `Option<event>` (`None` on timeout)                                                               |
 | `pullRequests.wait(name, pr, { until, timeout? })`             | Sleeps until PR checks settle, or the PR merges or closes.                                                                                                                                                                                                                                          | `Option<PullRequestStanding>` (`None` on timeout)                                                 |
 | `sleep(name, duration)`                                        | Durable sleep across restarts (e.g. `"1 hour"`, `"2 days"`).                                                                                                                                                                                                                                        | `void`                                                                                            |
 | `invoke(name, workflow, payload, { key? })`                    | Runs another workflow as a child run and waits for it to end.                                                                                                                                                                                                                                       | `{ outcome: "completed", value }` or `{ outcome: "stopped" \| "skipped" \| "cancelled", reason }` |
@@ -353,10 +354,52 @@ A workflow's `payload` schema must match what its `triggers` emit.
 | `webhook("name", { key? })`                      | `WebhookRequest` | `{ method, headers, query, body }` (lowercase header names, text `query`/`body`). Set `payload: WebhookRequest`, taken from `T3`; never write its shape out yourself. Read the workflow definition for trigger names. Use `t3 workflow hooks` to get paths for sender setup. Each path includes its hook’s secret. A retry that repeats a delivery header (`X-GitHub-Delivery`, `Idempotency-Key`, `webhook-id`, and the Gitea, GitLab and Linear ones) starts no second run; for other senders, `key: (r) => …` names the run from the request. Bodies over 1 MiB are refused. |
 | `issues.opened({ project, labels?, query? })`    | `Issue`          | Polls ~once a minute. Only issues opened after the workflow first loaded. Issue must carry all `labels`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `pullRequests.opened({ project, query? })`       | `PullRequest`    | Polls ~once a minute. Only pull requests opened after the workflow first loaded.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `on({ types, projectIds?, … })`                  | `Event`          | Something happened in T3 Code. See [Events](#events-on).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
 Filter unwanted deliveries in the body with `skip("not a push to main")` so they stay out of run lists. Verify webhook signatures inside a `step`.
 
 Start any workflow manually with `t3 workflow start <name> --input '<json>' --key <key>`. A `key` identifies one run of that workflow across all versions.
+
+### Events (`on`)
+
+`on` starts a run when something happens in T3 Code, or ends a `wait` of a run that is going.
+
+| Type                  | Happens when                                                     | Fields besides the common ones                                               |
+| --------------------- | ---------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `thread.run_settled`  | An agent's turn ended                                            | `runId`, `outcome` (`completed`, `failed`, `interrupted`, `cancelled`)       |
+| `checkpoint.captured` | The files a turn left were kept, some time after the turn ended  | `runId`, `checkpointId`                                                      |
+| `thread.needs_input`  | A turn stopped to ask a person a question or for approval        | `requestId`, `kind` (`user_input`, `approval`)                               |
+| `pr.watch_wake`       | A pull request an agent watches changed, and the agent was woken | `pullRequests`, `outcome`, `summary`, `watchEnded`                           |
+| `workflow.run_ended`  | A run of another workflow ended                                  | `workflowRunId`, `workflow`, `outcome` (`completed`, `stopped`, …), `detail` |
+
+Common fields are `type`, `id`, `occurredAt`, `projectId` and `threadId`; the last two are `null` for `workflow.run_ended`.
+
+```ts
+const { workflow, agent, skip, on, Event } = T3;
+
+workflow(
+  "explain-failures",
+  {
+    version: 1,
+    payload: Event,
+    triggers: [on({ types: ["thread.run_settled"], projectIds: ["/home/me/app"] })],
+  },
+  Effect.fn(function* (event) {
+    const failed = [...event.earlier, event].filter((each) => each.outcome === "failed");
+    if (failed.length === 0) return yield* skip("no turn failed");
+    yield* agent("explain", {
+      project: "/home/me/app",
+      brief: `Find out why these turns of thread ${event.threadId} failed: ${failed.map((each) => each.runId).join(", ")}`,
+    });
+  }),
+);
+```
+
+- **Narrow the filter.** Every list given must hold the event's value: `projectIds` (ids or folders), `threadIds`, `runIds`, `workflows`, `workflowRunIds`. With `types` alone, every thread on the server counts. Subagents' threads and invoked runs are left out unless `includeSubagentChildren: true`.
+- **One run at a time per thread.** Events of a thread that arrive while its run is going start one run together once it ends. That run's payload is the newest event, and `earlier` holds the others, oldest first (the latest 50). Read `[...event.earlier, event]` whenever each one counts.
+- **A workflow never starts from its own doing.** An event counts as its doing when it goes back to one of its runs through an agent it asked, a subagent, a message to another thread, a linked environment, or another workflow. Such a start is refused and kept in the history as a skipped run. To go around again, loop inside the body. A chain of different workflows ends after four runs. A message a person sends in a thread starts a new chain.
+- **An event wait looks back to the start of its run**, or to the event the run started on, so an event that came just before the wait opened still ends it. Each event ends one wait of a run. The guard does not cover waits: a body that loops on the events of its own agents needs its own end.
+- **Events count from when the workflow was first loaded.** They are kept for about a day. If workflows were off for longer, the history gets a stopped run named `<workflow> missed events`.
 
 ## Rules you must not break
 

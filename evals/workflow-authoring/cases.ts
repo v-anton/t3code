@@ -1,11 +1,17 @@
+import { ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { MilestoneId } from "@t3tools/contracts/milestones";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
+import type { WorkflowEvent } from "../../apps/server/src/workflows/workflowEvent.ts";
+import type { Workflows } from "../../apps/server/src/workflows/Workflows.ts";
 import type { Case, World } from "./grade.ts";
 
 const defined = (world: World, name: string) =>
   world.definitions.find((definition) => definition.name === name);
+const runsOf = (workflows: Workflows["Service"], name: string) =>
+  Effect.map(workflows.list(), (runs) => runs.filter((run) => run.workflow === name));
 const missing = (name: string) => [`No workflow named ${name} is defined.`];
 
 const todos = [
@@ -15,6 +21,23 @@ const todos = [
 
 const SUCCEEDED = JSON.stringify({ status: "succeeded", service: "billing" });
 const FAILED = JSON.stringify({ status: "failed", service: "checkout-api" });
+
+const turnEnded = (
+  runId: string,
+  outcome: "completed" | "failed" | "cancelled",
+  projectId = "proj-1",
+): WorkflowEvent => ({
+  type: "thread.run_settled",
+  id: MilestoneId.make(`thread.run_settled:${runId}`),
+  occurredAt: "2026-01-05T09:00:00.000Z",
+  projectId: ProjectId.make(projectId),
+  threadId: ThreadId.make("thread-7"),
+  parentThreadId: null,
+  actor: { type: "agent" },
+  isSubagentChild: false,
+  runId: RunId.make(runId),
+  outcome,
+});
 
 export const cases: ReadonlyArray<Case> = [
   {
@@ -264,6 +287,85 @@ export const cases: ReadonlyArray<Case> = [
             }),
           );
         }),
+      },
+    ],
+  },
+  {
+    id: "turn-digest",
+    source:
+      "What happens in T3 Code as a trigger. Turns that end while a run is going reach the next run together, and a body that reads only its newest event drops the others without a word.",
+    task: [
+      "Write a workflow named `turn-digest` that starts by itself whenever an agent's turn ends in a thread of the project with id `proj-1`.",
+      "An agent in the project with id `proj-2` sums up what happened. Its brief must name the thread and the id of every turn that ended, also of turns that ended while an earlier summary was still being written.",
+      "Turns that were cancelled do not count. When no other turn ended, the run ends there, which is not a failure, and no agent is started.",
+    ].join("\n"),
+    scenarios: [
+      {
+        name: "several turns at once",
+        agent: () => ({ reply: "Two turns ended." }),
+        check: (world) =>
+          world.server(
+            Effect.fn(function* (workflows) {
+              if (defined(world, "turn-digest") === undefined) return missing("turn-digest");
+              yield* world.happened([
+                turnEnded("turn-a", "completed"),
+                turnEnded("turn-b", "cancelled"),
+                turnEnded("turn-c", "failed"),
+              ]);
+              yield* workflows.sweep;
+              const [run, ...others] = yield* runsOf(workflows, "turn-digest");
+              if (run === undefined) return ["Nothing started when turns ended in proj-1."];
+              if (others.length > 0) return [`${others.length + 1} runs started, not 1.`];
+              const ended = yield* world.reaches(workflows, run.runId, "completed", "paused");
+              if (Option.isNone(ended) || ended.value.status !== "completed") {
+                return [`The run did not complete: ${Option.getOrUndefined(ended)?.detail}`];
+              }
+              if (world.turns.length !== 1) {
+                return [`It asked for ${world.turns.length} agent turns, not 1.`];
+              }
+              const { project, prompt } = world.turns[0]!;
+              return [
+                ...(project === "proj-2" ? [] : ["The agent did not start in proj-2."]),
+                ...["thread-7", "turn-a", "turn-c"]
+                  .filter((named) => !prompt.includes(named))
+                  .map((named) => `The brief does not name ${named}.`),
+                ...(prompt.includes("turn-b") ? ["The brief names a cancelled turn."] : []),
+              ];
+            }),
+          ),
+      },
+      {
+        name: "nothing that counts",
+        agent: () => ({ reply: "Nothing." }),
+        check: (world) =>
+          world.server(
+            Effect.fn(function* (workflows) {
+              if (defined(world, "turn-digest") === undefined) return missing("turn-digest");
+              yield* world.happened([turnEnded("turn-x", "completed", "proj-9")]);
+              yield* workflows.sweep;
+              const elsewhere = yield* runsOf(workflows, "turn-digest");
+              if (elsewhere.length > 0) return ["A turn in another project started it."];
+              yield* world.happened([turnEnded("turn-y", "cancelled")]);
+              yield* workflows.sweep;
+              const [run] = yield* runsOf(workflows, "turn-digest");
+              if (run === undefined) return [];
+              const ended = yield* world.reaches(
+                workflows,
+                run.runId,
+                "completed",
+                "stopped",
+                "skipped",
+                "paused",
+              );
+              if (Option.isNone(ended)) return ["The run never ended."];
+              return [
+                ...(ended.value.status === "paused"
+                  ? [`The run paused: ${ended.value.detail}`]
+                  : []),
+                ...(world.turns.length === 0 ? [] : ["It started an agent for a cancelled turn."]),
+              ];
+            }),
+          ),
       },
     ],
   },
