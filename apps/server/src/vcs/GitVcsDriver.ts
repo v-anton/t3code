@@ -55,12 +55,14 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { quoteGitPatchPath, unquoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import { parseGitfileTarget } from "../project/worktreeContainer.ts";
 import {
+  gitVersionAtLeast,
   makeGitVcsDriverCore,
   PATCH_RENDER_PREFIX_ARGS,
   splitNullSeparatedGitStdoutPaths,
 } from "./GitVcsDriverCore.ts";
 import * as CheckoutCloner from "./CheckoutCloner.ts";
 import * as CheckpointCaptureIndex from "./checkpointCaptureIndex.ts";
+import * as CheckpointConflicts from "./checkpointConflicts.ts";
 import {
   IN_PROCESS_INDEX_DIFF_MAX_BYTES,
   IN_PROCESS_INDEX_MAX_BYTES,
@@ -829,14 +831,6 @@ const HEAD_MOVES_SCAN_LIMIT = 512;
 const HEAD_MARK_TRAILER = "T3-Head-Moved-At";
 const HEAD_MARK_TRAILER_PATTERN = new RegExp(`^${HEAD_MARK_TRAILER}: (\\d+) (\\d+)$`, "m");
 
-// Parses "git version 2.34.1" or "git version 2.45.1.windows.1".
-const gitSupportsRemergeDiff = (versionOutput: string): boolean => {
-  const match = /^git version (\d+)\.(\d+)/.exec(versionOutput);
-  if (match === null) return false;
-  const major = Number(match[1]);
-  return major > 2 || (major === 2 && Number(match[2]) >= 36);
-};
-
 export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -898,22 +892,20 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         : {}),
     });
 
-  // --diff-merges=remerge needs Git 2.36.
-  let remergeDiffSupported: boolean | undefined;
-  const supportsRemergeDiff = Effect.fn("GitVcsDriver.supportsRemergeDiff")(function* (
-    cwd: string,
-  ) {
-    if (remergeDiffSupported === undefined) {
-      const version = yield* execute({
-        operation: "GitVcsDriver.version",
-        cwd,
-        args: ["version"],
-      }).pipe(Effect.option);
-      if (Option.isNone(version)) return false;
-      remergeDiffSupported = gitSupportsRemergeDiff(version.value.stdout);
-    }
-    return remergeDiffSupported;
+  let gitVersionOutput: string | undefined;
+  const gitVersion = Effect.fn("GitVcsDriver.gitVersion")(function* (cwd: string) {
+    return (gitVersionOutput ??= (yield* execute({
+      operation: "GitVcsDriver.version",
+      cwd,
+      args: ["version"],
+    })).stdout);
   });
+  // --diff-merges=remerge needs Git 2.36.
+  const supportsRemergeDiff = (cwd: string) =>
+    gitVersion(cwd).pipe(
+      Effect.map((version) => gitVersionAtLeast(version, 36)),
+      Effect.orElseSucceed(() => false),
+    );
 
   const detectRepository: VcsDriver.VcsDriver["Service"]["detectRepository"] = Effect.fn(
     "detectRepository",
@@ -4079,6 +4071,14 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           : yield* listCommitPaths(["--no-walk=unsorted", "--stdin"], `${ownCommits.join("\n")}\n`);
       return new Set([...pathLists.flat(), ...ownCommitPaths].filter((path) => path.length > 0));
     }),
+
+    checkConflicts: CheckpointConflicts.make(
+      execute,
+      gitVersion,
+      fileSystem,
+      path,
+      checkpointIdentity,
+    ),
 
     deleteCheckpointRefs: Effect.fn("GitVcsDriver.checkpoints.deleteCheckpointRefs")(
       function* (input) {

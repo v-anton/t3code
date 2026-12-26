@@ -164,6 +164,7 @@ export function checkpointStoreTestLayer(
     saveIndex: unused("CheckpointStore.saveIndex"),
     diffCheckpoints: unused("CheckpointStore.diffCheckpoints"),
     listAuthoredPaths: () => Effect.succeed(null),
+    checkConflicts: unused("CheckpointStore.checkConflicts"),
     deleteCheckpointRefs: () => Effect.void,
     ...overrides,
   });
