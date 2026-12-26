@@ -47,6 +47,21 @@ The event log retains only a bounded replay window, so projections cannot be reb
 from the log. Retained events must remain decodable across upgrades: schema changes affect stored
 history at startup, not just live RPC traffic.
 
+Workflows that react to events (`T3.on`) read the event log, not the live milestones, which are
+memory-only and restart with the server. The
+[workflow event log](../../apps/server/src/workflows/WorkflowEventLog.ts) copies what they may want
+out of the log before it is pruned and records one outcome per event and trigger. When a trigger's
+batch of events closes, the key of the run it starts is written in that same transaction: a key
+worked out at start time would change if one more event arrived after a crash, and start a second
+run. Something a workflow should react to but the event log does not hold, such as a run's end, needs
+a row written in the transaction that makes it true.
+
+A workflow must not set itself off, so everything that lets one act (a message, a fork, a new
+thread, a signal, a linked environment) carries the
+[workflows behind it](../../apps/server/src/workflows/workflowCause.ts). A new way to act that does
+not pass this on opens a loop the guard cannot see. The cause belongs to a message or run and not to
+the thread, because a person can write in a thread a workflow started.
+
 Projected steps (tool calls, their output, reasoning) are not permanent either. Where the Labs
 setting `deleteOldToolCalls` is on,
 [step retention](../../apps/server/src/orchestration-v2/StepRetention.ts) deletes them in the

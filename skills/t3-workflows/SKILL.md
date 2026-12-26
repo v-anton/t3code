@@ -366,7 +366,7 @@ Start any workflow manually with `t3 workflow start <name> --input '<json>' --ke
 
 | Type                  | Happens when                                                     | Fields besides the common ones                                               |
 | --------------------- | ---------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| `thread.run_settled`  | An agent's turn ended                                            | `runId`, `outcome` (`completed`, `failed`, `interrupted`, `cancelled`)       |
+| `thread.run_settled`  | An agent's turn ended, unless cancelled before it started        | `runId`, `outcome` (`completed`, `failed`, `interrupted`, `cancelled`)       |
 | `checkpoint.captured` | The files a turn left were kept, some time after the turn ended  | `runId`, `checkpointId`                                                      |
 | `thread.needs_input`  | A turn stopped to ask a person a question or for approval        | `requestId`, `kind` (`user_input`, `approval`)                               |
 | `pr.watch_wake`       | A pull request an agent watches changed, and the agent was woken | `pullRequests`, `outcome`, `summary`, `watchEnded`                           |
