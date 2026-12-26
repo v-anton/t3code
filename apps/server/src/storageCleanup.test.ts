@@ -20,6 +20,7 @@ import * as Sqlite from "./persistence/Sqlite.ts";
 import {
   checkpointRefForScopeOrdinal,
   forkPointCheckpointRef,
+  mergeBackCheckpointRefs,
 } from "./orchestration-v2/CheckpointService.ts";
 import {
   CheckpointScopeId,
@@ -898,6 +899,29 @@ describe("checkpoint ref cleanup", () => {
         yield* service.runNow;
         expect(yield* listRefs()).toEqual([...root, ...intermediate, ...child].sort());
         yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at = 'deleted' WHERE thread_id = 'child'`;
+        yield* service.runNow;
+        expect(yield* listRefs()).toEqual([]);
+      }).pipe(Effect.provide(Sqlite.layerMemory)),
+    ),
+  );
+
+  it.live("a merge-back's file changes outlive the fork and go with their target", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, sql, command, repo, addThread, listRefs } =
+          yield* checkpointCleanupFixture();
+        const target = yield* addThread("target");
+        yield* addThread("fork", { deleted: true });
+        const { fromRef, toRef } = yield* mergeBackCheckpointRefs(
+          CheckpointScopeId.make("scope:target"),
+          "merge-back",
+        );
+        yield* command(repo, ["update-ref", fromRef, "HEAD"]);
+        yield* command(repo, ["update-ref", toRef, "HEAD"]);
+        yield* service.runNow;
+        expect(yield* listRefs()).toEqual([...target, fromRef, toRef].sort());
+
+        yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at = 'deleted' WHERE thread_id = 'target'`;
         yield* service.runNow;
         expect(yield* listRefs()).toEqual([]);
       }).pipe(Effect.provide(Sqlite.layerMemory)),
