@@ -800,15 +800,24 @@ describe("the queue's focus and answers", () => {
 
     // An older server dates nothing, and a new message hides that one was handled.
     const undated = apply(open(guest(2, null), b), sending("guest"), answered("guest", 1_000));
-    const body: NeedsYouBody = {
+    const holding = (...minutes: ReadonlyArray<number>): NeedsYouBody => ({
       kind: "guest",
       threadId: ThreadId.make("guest"),
-      share: {} as Extract<NeedsYouBody, { kind: "guest" }>["share"],
-    };
+      share: {
+        messages: minutes.map((minute) => ({ status: "pending", submittedAt: iso(minute) })),
+      } as unknown as Extract<NeedsYouBody, { kind: "guest" }>["share"],
+    });
+    const body = holding(9, 10);
     expect(needsYouTakesAnswer(undated, body, 1_499)).toBe(false);
     expect(needsYouTakesAnswer(undated, body, 1_500)).toBe(true);
     const other = { ...body, threadId: ThreadId.make("other") };
     expect(needsYouTakesAnswer(undated, other, 1_500)).toBe(false);
+
+    // One handled elsewhere: until the rest is read again, the screen holds what came before.
+    const fewer = apply(open(guest(2), b), focus("guest"), list(1_000, b, guest(1, iso(10))));
+    expect(needsYouTakesAnswer(fewer, body, 9_000)).toBe(false);
+    expect(needsYouTakesAnswer(fewer, holding(9), 9_000)).toBe(false);
+    expect(needsYouTakesAnswer(fewer, holding(10), 9_000)).toBe(true);
 
     // Nor can it say that another device handled one, or that this is a message sent since.
     const undone = apply(open(guest(2, null), b), sending("guest"), failed("guest", 900));

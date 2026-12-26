@@ -1,3 +1,4 @@
+import { guestMessagesSince, pendingGuestMessageCount } from "@t3tools/contracts/guestShare";
 import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
 
@@ -344,7 +345,12 @@ function isBodyOf(entry: NeedsYouEntry, body: NeedsYouBody): boolean {
     case "link":
       return entry.kind === "card" && String(entry.requestId) === String(body.item.id);
     case "guest":
-      return entry.kind === "guest" && entry.threadId === body.threadId;
+      return (
+        entry.kind === "guest" &&
+        entry.threadId === body.threadId &&
+        entry.count === pendingGuestMessageCount(body.share) &&
+        (entry.since === null || entry.since === guestMessagesSince(body.share))
+      );
   }
 }
 
