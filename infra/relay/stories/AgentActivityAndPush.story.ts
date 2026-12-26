@@ -334,6 +334,105 @@ describe("Spec: Agent Activity, Mobile Devices, APNs, FCM, and Pruning", () => {
     );
   });
 
+  it.effect("rings each phone once for an alert the host held while its owner was present", () => {
+    const alice = Story.User.ref("user_held");
+    const box = Story.Host.ref("env-held");
+    const withCard = Story.Device.ios("ios-card", { label: "iPhone", pushToken: "push-card" });
+    const pushOnly = Story.Device.ios("ios-push", {
+      label: "iPhone without a card",
+      pushToken: "push-only",
+      preferences: { liveActivitiesEnabled: false },
+    });
+    const pixel = Story.Device.android("android-held", { label: "Pixel", pushToken: "fcm-held" });
+    const expectAlerts = (label: string, title: string, count: 0 | 1) => [
+      Story.drainApns(),
+      Story.drainFcm(),
+      Story.expect(`${label}: ${count} per phone`, ({ ctx }) => {
+        const apns = ctx.http.apnsRequests.filter((request) => {
+          const { alert } = decodeJson(request.bodyText).aps as {
+            readonly alert?: { readonly title: string };
+          };
+          return alert?.title === title;
+        });
+        const fcm = ctx.http.fcmRequests.filter((request) => {
+          const { data } = decodeJson(request.bodyText).message as {
+            readonly data: Record<string, string>;
+          };
+          return data.alert_title === title;
+        });
+        expect({
+          card: apns.filter((request) => request.url.endsWith("/la-held")).length,
+          pushOnly: apns.filter((request) => request.url.endsWith("/push-only")).length,
+          android: fcm.length,
+        }).toEqual({ card: count, pushOnly: count, android: count });
+      }),
+    ];
+    const at = (seconds: number) =>
+      DateTime.formatIso(DateTime.makeUnsafe(Story.DEFAULT_START_TIME + seconds * 1_000));
+
+    return story(
+      Story.User.link(alice, box, { managedTunnelsEnabled: false }),
+      Story.User.registerDevice(alice, withCard),
+      Story.ok(),
+      Story.User.registerDevice(alice, pushOnly),
+      Story.ok(),
+      Story.User.registerDevice(alice, pixel),
+      Story.ok(),
+      Story.User.registerLiveActivity(alice, withCard, "la-held"),
+      Story.ok(),
+      ...["answered", "asked", "read", "finished", "stale"].flatMap((threadTitle) => [
+        Story.Host.publishActivity(box, threadTitle, { threadTitle }),
+        Story.ok(),
+      ]),
+
+      Story.drainApns(),
+      Story.drainFcm(),
+
+      // Held for ten minutes. An answer renews the card, and reading a result removes it.
+      Story.advance("10 minutes"),
+      Story.Host.publishActivity(box, "answered", { threadTitle: "answered" }),
+      Story.ok(),
+      Story.Host.publishActivity(box, "read", { removed: true }),
+      Story.ok(),
+      ...expectAlerts("a request answered at the computer", "answered", 0),
+      ...expectAlerts("a result read at the computer", "read", 0),
+
+      // The owner left. A request keeps the time it was asked, and a result takes the current one.
+      Story.Host.publishActivity(box, "asked", {
+        threadTitle: "asked",
+        phase: "waiting_for_approval",
+        updatedAt: at(5),
+        captureAs: "asked",
+      }),
+      Story.ok(),
+      ...expectAlerts("a request left unanswered", "asked", 1),
+      Story.Host.publishActivity(box, "finished", {
+        threadTitle: "finished",
+        phase: "completed",
+        captureAs: "finished",
+      }),
+      Story.ok(),
+      ...expectAlerts("a result left unread", "finished", 1),
+
+      // The answer was lost, so the host sends the same proof again.
+      Story.Host.replayActivity("asked"),
+      Story.status(401, { reason: "replayed_nonce" }),
+      Story.Host.replayActivity("finished"),
+      Story.status(401, { reason: "replayed_nonce" }),
+      ...expectAlerts("a retried request", "asked", 1),
+      ...expectAlerts("a retried result", "finished", 1),
+
+      // Why the host dates a held result anew: with its own time, the relay lets it pass silently.
+      Story.Host.publishActivity(box, "stale", {
+        threadTitle: "stale",
+        phase: "completed",
+        updatedAt: at(5),
+      }),
+      Story.ok(),
+      ...expectAlerts("a held result with its old time", "stale", 0),
+    );
+  });
+
   it.effect(
     "applies each publish proof once whatever the host clock does, still delivers retried states, and keeps guarding through window changes, removal, and pruning",
     () => {
