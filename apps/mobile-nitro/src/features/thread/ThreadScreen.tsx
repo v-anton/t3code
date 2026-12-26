@@ -48,6 +48,7 @@ import {
   threadErrorText,
 } from "@t3tools/client-runtime/state/threads";
 import { workspacePreparationRetryRunIds } from "@t3tools/client-runtime/state/turn-item-presentation";
+import { worktreeConflictsMarkerLabel } from "@t3tools/client-runtime/state/worktree-conflicts";
 import {
   buildThreadFeed,
   createThreadFeedCache,
@@ -138,6 +139,7 @@ import {
 } from "../../state/threads.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import { vcsEnvironment } from "../../state/vcs.ts";
+import { threadWorktreeConflictsAtom } from "../../state/worktreeConflicts.ts";
 import { notifyClipboardWriteStart, subscribeClipboardWriteStart } from "../../platform/native.ts";
 import { useIOSChromePosture } from "../../ui/chromePosture.ts";
 import { appearanceTypographyAtom } from "../../ui/fonts.ts";
@@ -596,6 +598,10 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     shell.archivedAt === null &&
     threadCanChangeProject(shell);
   const hostPressure = useThreadHostPressureNote(environmentId, threadId);
+  const conflictCount = useAtomValue(
+    threadWorktreeConflictsAtom(threadRef),
+    (view) => view?.conflicts.length ?? 0,
+  );
 
   const { cwd } = useThreadWorkspace(threadRef);
   const activeInspectorMode: ThreadInspectorMode = (() => {
@@ -1147,6 +1153,16 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
             systemImage: "exclamationmark.triangle",
           },
         ]),
+    ...(conflictCount > 0 && inspectorPreview === undefined
+      ? [
+          {
+            id: "conflicts",
+            title: worktreeConflictsMarkerLabel(conflictCount, m),
+            // The warning triangle is the host pressure's, which can stand beside this one.
+            systemImage: "arrow.triangle.merge",
+          },
+        ]
+      : []),
     ...(devicePreviewCount > 0 && inspectorPreview === undefined
       ? [
           {
@@ -1410,6 +1426,9 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
                       inspectorPreview?.onMaximize();
                     } else if (id === "host-pressure" && hostPressure !== null) {
                       showThreadHostPressureNote(hostPressure);
+                    } else if (id === "conflicts") {
+                      if (canUseInspector) openInspectorMode("git");
+                      else navigation.push("GitOverview", { environmentId, threadId });
                     } else if (id === "devices") {
                       openDevicePreview();
                     } else if (id === "browser") {

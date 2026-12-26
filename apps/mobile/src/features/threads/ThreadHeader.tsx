@@ -9,8 +9,10 @@ import {
   threadTitleActions,
   threadTitleDeadline,
 } from "@t3tools/client-runtime/state/thread-list";
+import { worktreeConflictsMarkerLabel } from "@t3tools/client-runtime/state/worktree-conflicts";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 import * as Dialog from "../../components/ui/Dialog";
@@ -21,6 +23,7 @@ import {
   useEnvironmentScope,
   useEnvironmentScopeDenied,
 } from "../../state/session";
+import { useThreadWorktreeConflicts } from "../../state/worktree-conflicts";
 import { useNowAfter } from "../../lib/clock";
 import { useThreadListActions } from "../home/useThreadListActions";
 import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
@@ -43,6 +46,8 @@ import {
 
 export function ThreadHeader(props: {
   readonly thread?: EnvironmentThreadShell;
+  /** Null until the server has the thread. */
+  readonly threadRef?: ScopedThreadRef | null;
   readonly title: string;
   readonly subtitle: string;
   readonly subtitleAccent?: boolean;
@@ -127,7 +132,17 @@ export function ThreadHeader(props: {
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const openInEditor = useAtomCommand(shellEnvironment.openInEditor, { reportFailure: false });
   const filesVisible = props.inspectorMode === "files" && panes.auxiliaryPaneVisible;
+  const conflictCount = useThreadWorktreeConflicts(props.threadRef ?? null)?.conflicts.length ?? 0;
   const actions: AppBarAction[] = [];
+  // First, because a narrow Android bar keeps only the first of three out of its overflow menu.
+  if (conflictCount > 0 && props.gitControls.onOpenGitInspector) {
+    actions.push({
+      accessibilityLabel: worktreeConflictsMarkerLabel(conflictCount, m),
+      icon: "exclamationmark.triangle",
+      separateBackground: false,
+      onPress: props.gitControls.onOpenGitInspector,
+    });
+  }
   if (props.hasThreadCwd) {
     actions.push({
       accessibilityLabel: filesVisible ? gt`Close files` : gt`Open files`,

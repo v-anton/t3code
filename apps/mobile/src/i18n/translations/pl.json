@@ -4630,6 +4630,49 @@
   "78ae0b1006dcefe8": "Nie znaleziono projektów",
   "f5fc4bc69775b43d": "Połączone środowisko nie zgłosiło żadnych projektów.",
   "7c2012f984145017": "Utwórz zadanie, aby rozpocząć nową sesję kodowania w jednym z Twoich połączonych projektów.",
+  "ffb49876915f383e": "Porównuje pliki z chwili zakończenia ostatniej tury każdego wątku.",
+  "7cfb9982e3153d74": [["count", "plural", { "few": ["Konflikty z ", ["count"], " innymi worktree"], "many": ["Konflikty z ", ["count"], " innymi worktree"], "one": "Konflikt z innym worktree", "other": ["Konflikty z ", ["count"], " innymi worktree"] }]],
+  "b4d3948db736c07d": ["Konflikt z ", ["name"]],
+  "aaaf18a49ae22b81": "Przeniesiony folder powoduje konflikt. Git nie podaje jego plików.",
+  "f056f9364712378b": [["count", "plural", { "few": ["I jeszcze ", ["count"], " pliki"], "many": ["I jeszcze ", ["count"], " plików"], "one": ["I jeszcze ", ["count"], " plik"], "other": ["I jeszcze ", ["count"], " pliku"] }]],
+  "f444f51e3c42f36c": "Nie można sprawdzić konfliktów z innymi worktree.",
+  "526e24b218091ebf": ["Nie można sprawdzić konfliktów z innymi worktree. Wymaga to Gita w wersji ", ["version"], " lub nowszej."],
+  "cb910cf4fa234ac6": [
+    [
+      "count",
+      "plural",
+      {
+        "few": ["Nie porównano z ", ["count"], " innymi worktree. Porównywane są tylko najnowsze."],
+        "many": ["Nie porównano z ", ["count"], " innymi worktree. Porównywane są tylko najnowsze."],
+        "one": ["Nie porównano z ", ["count"], " innym worktree. Porównywane są tylko najnowsze."],
+        "other": ["Nie porównano z ", ["count"], " innymi worktree. Porównywane są tylko najnowsze."]
+      }
+    ]
+  ],
+  "0afa9e248ce52c9e": [
+    [
+      "count",
+      "plural",
+      {
+        "few": ["Nie porównano z ", ["count"], " innymi worktree. Ten zostanie porównany po zakończeniu następnej tury."],
+        "many": ["Nie porównano z ", ["count"], " innymi worktree. Ten zostanie porównany po zakończeniu następnej tury."],
+        "one": ["Nie porównano z ", ["count"], " innym worktree. Ten zostanie porównany po zakończeniu następnej tury."],
+        "other": ["Nie porównano z ", ["count"], " innymi worktree. Ten zostanie porównany po zakończeniu następnej tury."]
+      }
+    ]
+  ],
+  "afb292ef82398092": [
+    [
+      "count",
+      "plural",
+      {
+        "few": ["Nie porównano z ", ["count"], " innymi worktree. Sprawdzanie nie powiodło się."],
+        "many": ["Nie porównano z ", ["count"], " innymi worktree. Sprawdzanie nie powiodło się."],
+        "one": ["Nie porównano z ", ["count"], " innym worktree. Sprawdzanie nie powiodło się."],
+        "other": ["Nie porównano z ", ["count"], " innymi worktree. Sprawdzanie nie powiodło się."]
+      }
+    ]
+  ],
   "693b52d94887fcc3": "Do wprowadzania głosowego wymagany jest dostęp do mikrofonu. Zezwól na dostęp w ustawieniach przeglądarki lub systemu i spróbuj ponownie.",
   "32797e6594b78e39": "Transkrypcja głosowa jeszcze się kończy. Spróbuj ponownie za chwilę.",
   "e0296e22375fb2af": "Transkrypcja głosowa jest niedostępna dla tego języka.",
