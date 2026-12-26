@@ -5,12 +5,15 @@ import {
 import {
   createEnvironmentShellAtoms,
   createEnvironmentSnapshotAtom,
+  createReachableShellsLiveAtom,
   createShellEnvironmentAtoms,
   type EnvironmentShellState,
   type EnvironmentShellStatus,
 } from "@t3tools/client-runtime/state/shell";
 import {
   type EnvironmentCatalogState,
+  catalogHasExpectedPrimary,
+  catalogIsComplete,
   enabledEnvironmentIds,
 } from "@t3tools/client-runtime/state/connections";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -95,27 +98,6 @@ export const allEnvironmentShellsBootstrappedAtom = Atom.make((get) => {
   return true;
 }).pipe(Atom.withLabel("web-all-environment-shells-bootstrapped"));
 
-// Catalog can precede primary discovery; an empty or incomplete catalog cannot prove absence.
-function catalogIsComplete(
-  catalog: EnvironmentCatalogState,
-  requiresPrimaryEnvironment: boolean,
-): boolean {
-  if (!catalog.isReady || catalog.entries.size === 0) return false;
-  return catalogHasExpectedPrimary(catalog, requiresPrimaryEnvironment);
-}
-
-function catalogHasExpectedPrimary(
-  catalog: EnvironmentCatalogState,
-  requiresPrimaryEnvironment: boolean,
-): boolean {
-  return (
-    !requiresPrimaryEnvironment ||
-    Array.from(catalog.entries.values()).some(
-      (entry) => entry.target._tag === "PrimaryConnectionTarget",
-    )
-  );
-}
-
 export function createAllEnvironmentProjectSnapshotsReadyAtom(input: {
   readonly catalogValueAtom: Atom.Atom<EnvironmentCatalogState>;
   readonly shellStateValueAtom: (environmentId: EnvironmentId) => Atom.Atom<EnvironmentShellState>;
@@ -144,20 +126,9 @@ export function expectsPrimaryEnvironment(): boolean {
   return !isHostedStaticApp() && !isLocalEnvironmentDisabled();
 }
 
-export const allReachableShellsLiveAtom = Atom.make((get) => {
-  const catalog = get(environmentCatalog.catalogValueAtom);
-  if (!catalogIsComplete(catalog, expectsPrimaryEnvironment())) return false;
-  for (const environmentId of enabledEnvironmentIds(catalog)) {
-    const shell = get(environmentShell.stateValueAtom(environmentId));
-    if (shell.status === "live" && Option.isSome(shell.snapshot)) continue;
-    const state = AsyncResult.value(get(environmentCatalog.stateAtom(environmentId)));
-    if (Option.isNone(state)) return false;
-    const connection = state.value;
-    const settledOffline =
-      connection.phase === "offline" ||
-      connection.phase === "blocked" ||
-      (connection.phase === "backoff" && connection.attempt > 2);
-    if (!settledOffline) return false;
-  }
-  return true;
-}).pipe(Atom.withLabel("web-all-reachable-shells-live"));
+export const allReachableShellsLiveAtom = createReachableShellsLiveAtom({
+  catalogValueAtom: environmentCatalog.catalogValueAtom,
+  connectionStateAtom: environmentCatalog.stateAtom,
+  shellStateValueAtom: environmentShell.stateValueAtom,
+  requiresPrimaryEnvironment: expectsPrimaryEnvironment,
+});

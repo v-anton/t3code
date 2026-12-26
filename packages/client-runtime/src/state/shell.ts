@@ -6,7 +6,12 @@ import * as Stream from "effect/Stream";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 
-import { type EnvironmentCatalogState, enabledEnvironmentIds } from "./connections.ts";
+import type { SupervisorConnectionState } from "../connection/model.ts";
+import {
+  type EnvironmentCatalogState,
+  catalogIsComplete,
+  enabledEnvironmentIds,
+} from "./connections.ts";
 import * as EnvironmentShells from "./environmentShells.ts";
 import { EMPTY_SHELL_STATE, type EnvironmentShellState } from "./environmentShells.ts";
 
@@ -161,6 +166,34 @@ export function createEnvironmentShellAtoms<R, E>(
     statusAtom,
     hasSnapshotAtom,
   };
+}
+
+/** True once every machine's threads are current, or its connection has given up for now. */
+export function createReachableShellsLiveAtom(input: {
+  readonly catalogValueAtom: Atom.Atom<EnvironmentCatalogState>;
+  readonly connectionStateAtom: (
+    environmentId: EnvironmentId,
+  ) => Atom.Atom<AsyncResult.AsyncResult<SupervisorConnectionState, unknown>>;
+  readonly shellStateValueAtom: (environmentId: EnvironmentId) => Atom.Atom<EnvironmentShellState>;
+  readonly requiresPrimaryEnvironment: () => boolean;
+}) {
+  return Atom.make((get) => {
+    const catalog = get(input.catalogValueAtom);
+    if (!catalogIsComplete(catalog, input.requiresPrimaryEnvironment())) return false;
+    for (const environmentId of enabledEnvironmentIds(catalog)) {
+      const shell = get(input.shellStateValueAtom(environmentId));
+      if (shell.status === "live" && Option.isSome(shell.snapshot)) continue;
+      const state = AsyncResult.value(get(input.connectionStateAtom(environmentId)));
+      if (Option.isNone(state)) return false;
+      const connection = state.value;
+      const settledOffline =
+        connection.phase === "offline" ||
+        connection.phase === "blocked" ||
+        (connection.phase === "backoff" && connection.attempt > 2);
+      if (!settledOffline) return false;
+    }
+    return true;
+  }).pipe(Atom.withLabel("reachable-shells-live"));
 }
 
 export {

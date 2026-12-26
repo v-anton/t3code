@@ -36,6 +36,27 @@ export function* enabledEnvironmentIds(
   }
 }
 
+// Catalog can precede primary discovery; an empty or incomplete catalog cannot prove absence.
+export function catalogIsComplete(
+  catalog: EnvironmentCatalogState,
+  requiresPrimaryEnvironment: boolean,
+): boolean {
+  if (!catalog.isReady || catalog.entries.size === 0) return false;
+  return catalogHasExpectedPrimary(catalog, requiresPrimaryEnvironment);
+}
+
+export function catalogHasExpectedPrimary(
+  catalog: EnvironmentCatalogState,
+  requiresPrimaryEnvironment: boolean,
+): boolean {
+  return (
+    !requiresPrimaryEnvironment ||
+    Array.from(catalog.entries.values()).some(
+      (entry) => entry.target._tag === "PrimaryConnectionTarget",
+    )
+  );
+}
+
 /** The user switched this environment off; an environment the catalog lacks is not off. */
 export function environmentTurnedOff(
   catalog: EnvironmentCatalogState,
