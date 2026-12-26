@@ -577,7 +577,7 @@ describe("a queue that is open", () => {
       queue.setThreadsLoading(false);
       expect([found.focused(), over.focused()]).toEqual(["linked", null]);
 
-      queue.registry.set(over.session, { type: "move", step: 1 });
+      queue.registry.set(over.session, move(0));
       expect(over.focused()).toBe("first");
       queue.setThreads(home, [asks("linked", 2)]);
       expect(needsYouFocusStatus(queue.registry.get(over.session))).toBe("gone");
@@ -647,7 +647,8 @@ const list = (now: number, ...entries: ReadonlyArray<NeedsYouEntry>): NeedsYouEv
   loading: false,
   now,
 });
-const focus = (id: string | null): NeedsYouEvent => ({ type: "focus", id });
+const focus = (id: string | null, now = 0): NeedsYouEvent => ({ type: "focus", id, now });
+const move = (now: number): NeedsYouEvent => ({ type: "move", step: 1, now });
 const sending = (id: string): NeedsYouEvent => ({ type: "sending", id });
 const failed = (id: string, now: number): NeedsYouEvent => ({
   type: "failed",
@@ -699,7 +700,7 @@ describe("the queue's focus and answers", () => {
 
     const back = apply(open(a), focus(null));
     expect(apply(back, list(1, a, b)).focused).toBeNull();
-    const moved = apply(back, { type: "move", step: 1 }, sending("a"), answered("a", 1), list(2));
+    const moved = apply(back, move(0), sending("a"), answered("a", 1), list(2));
     expect(apply(moved, list(3, b)).focused).toBe(b);
 
     // The window grew, so the request now has room beside the list.
@@ -708,13 +709,31 @@ describe("the queue's focus and answers", () => {
     expect(needsYouTakesAnswer(grown, approvalBody(), 1_499)).toBe(false);
   });
 
+  it("takes no answer in the first moment an entry is on screen, however it came there", () => {
+    const start = open(a, b);
+    for (const events of [
+      [move(5_000)],
+      [focus("b", 5_000)],
+      // Looked at before, and left for the list or for another entry.
+      [focus("b", 1_000), focus(null, 2_000), focus("b", 5_000)],
+      [move(1_000), focus("a", 2_000), move(5_000)],
+    ]) {
+      const shown = apply(start, ...events);
+      expect(shown.focused).toBe(b);
+      expect(needsYouTakesAnswer(shown, approvalBody("b"), 5_499)).toBe(false);
+      expect(needsYouTakesAnswer(shown, approvalBody("b"), 5_500)).toBe(true);
+    }
+    // A tap on the entry already shown puts nothing new on screen.
+    expect(needsYouTakesAnswer(apply(start, focus("a", 5_000)), approvalBody(), 5_001)).toBe(true);
+  });
+
   it("keeps a failed answer on its entry until the next try", () => {
     const start = apply(open(a, b), sending("a"));
     const stayed = apply(start, failed("a", 1));
     expect(stayed.focused).toBe(a);
     expect(stayed.errors.get("a")).toBe("No route");
     expect(needsYouTakesAnswer(stayed, approvalBody(), 1_000)).toBe(true);
-    expect(apply(stayed, { type: "move", step: 1 }).errors.get("a")).toBe("No route");
+    expect(apply(stayed, move(2)).errors.get("a")).toBe("No route");
     expect(apply(stayed, sending("a")).errors.size).toBe(0);
 
     // Both answers were on their way, so the one that landed left nothing to go to.
@@ -724,6 +743,13 @@ describe("the queue's focus and answers", () => {
     expect(returned.focused).toBe(a);
     expect(needsYouTakesAnswer(returned, approvalBody(), 2_499)).toBe(false);
     expect(needsYouTakesAnswer(returned, approvalBody(), 2_500)).toBe(true);
+
+    // It left the list on the way, so "Next" takes the place of the answer that was pressed.
+    const left = apply(start, list(1_000, b), failed("a", 5_000));
+    expect([needsYouFocusStatus(left), left.errors.get("a")]).toEqual(["gone", "No route"]);
+    const enter = { key: "Enter", modifier: "none", repeat: false, target: "queue" } as const;
+    expect(needsYouKeyAction(left, enter, approvalBody(), 5_499)).toBeNull();
+    expect(needsYouKeyAction(left, enter, approvalBody(), 5_500)).toEqual({ type: "next" });
   });
 
   it("keeps showing an entry answered elsewhere, with what was typed", () => {
@@ -828,6 +854,13 @@ describe("the queue's focus and answers", () => {
     expect(needsYouTakesAnswer(undated, body, 1_500)).toBe(true);
     const other = { ...body, threadId: ThreadId.make("other") };
     expect(needsYouTakesAnswer(undated, other, 1_500)).toBe(false);
+
+    // A server that dates them says when one is handled. Until then it is still on screen.
+    const slow = apply(open(guest(2), b), focus("guest"), sending("guest"), answered("guest", 1));
+    expect(needsYouTakesAnswer(slow, body, 9_000)).toBe(false);
+    const caughtUp = apply(slow, list(9_000, b, guest(1, iso(10))));
+    expect(needsYouTakesAnswer(caughtUp, holding(10), 9_499)).toBe(false);
+    expect(needsYouTakesAnswer(caughtUp, holding(10), 9_500)).toBe(true);
 
     // One handled elsewhere: until the rest is read again, the screen holds what came before.
     const fewer = apply(open(guest(2), b), focus("guest"), list(1_000, b, guest(1, iso(10))));

@@ -170,7 +170,7 @@ export function NeedsYouPage() {
     openedFrom.current = router.state.location.state.__TSR_index;
     void navigate({ to: "/needs-you", search: { entry: opened.id } });
   };
-  useAddress(session, linked, (id) => show(() => send({ type: "focus", id })));
+  useAddress(session, linked, (id) => show(() => send({ type: "focus", id, now: Date.now() })));
 
   const back = () => {
     if (wide || focused === null) return void navigateToMainApp();
@@ -179,7 +179,7 @@ export function NeedsYouPage() {
     if (from !== null && router.state.location.state.__TSR_index === from + 1) {
       return router.history.back();
     }
-    go({ type: "focus", id: null });
+    go({ type: "focus", id: null, now: Date.now() });
   };
 
   /** Leaves for `open`, with the address naming the entry for the way back. */
@@ -295,7 +295,7 @@ export function NeedsYouPage() {
     event.preventDefault();
     switch (action.type) {
       case "move":
-        go(action);
+        go({ ...action, now: Date.now() });
         break;
       case "next":
         actions.next();
@@ -368,7 +368,7 @@ export function NeedsYouPage() {
               ref={list}
               session={session}
               readCards={new Set(kept.map((entry) => entry.id))}
-              onPick={(id) => go({ type: "focus", id })}
+              onPick={(id) => go({ type: "focus", id, now: Date.now() })}
             />
           </div>
           {focused === null ? (

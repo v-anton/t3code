@@ -48,8 +48,8 @@ export type NeedsYouEvent =
   /** The room changed: with the request beside the list, one is always open. */
   | { readonly type: "picksFirst"; readonly picksFirst: boolean; readonly now: number }
   /** The user picked an entry, or null to go back to the list. */
-  | { readonly type: "focus"; readonly id: string | null }
-  | { readonly type: "move"; readonly step: 1 | -1 }
+  | { readonly type: "focus"; readonly id: string | null; readonly now: number }
+  | { readonly type: "move"; readonly step: 1 | -1; readonly now: number }
   /** Leave an entry that is no longer waiting. */
   | { readonly type: "next"; readonly now: number }
   | { readonly type: "sending"; readonly id: string }
@@ -128,11 +128,17 @@ const keeping = <A>(
   return next.size === held.size ? held : next;
 };
 
-const focusOn = (session: NeedsYouSession, id: string | null): NeedsYouSession => ({
+/** What is on screen now has to be read before an answer to it counts. */
+const rest = (session: NeedsYouSession, now: number): NeedsYouSession => ({
   ...session,
-  focused: needsYouRows(session).find((entry) => entry.id === id) ?? null,
-  linked: null,
+  answersFrom: Math.max(session.answersFrom, now + NEEDS_YOU_SETTLE_MS),
 });
+
+function focusOn(session: NeedsYouSession, id: string | null, now: number): NeedsYouSession {
+  const focused = needsYouRows(session).find((entry) => entry.id === id) ?? null;
+  const next = { ...session, focused, linked: null };
+  return focused === null || focused.id === session.focused?.id ? next : rest(next, now);
+}
 
 /** Focus leaves `id` for the next entry that can be answered. */
 function moveOn(session: NeedsYouSession, id: string, now: number): NeedsYouSession {
@@ -145,7 +151,7 @@ function moveOn(session: NeedsYouSession, id: string, now: number): NeedsYouSess
     id,
     (key) => open.has(key),
   );
-  return { ...focusOn(session, next), answersFrom: now + NEEDS_YOU_SETTLE_MS };
+  return focusOn(session, next, now);
 }
 
 /** Where the session picks, an entry takes the focus that nothing has. */
@@ -153,18 +159,13 @@ function pickFirst(session: NeedsYouSession, now: number): NeedsYouSession {
   const { focused, picksFirst, wentBack, linked } = session;
   if (focused !== null || !picksFirst || wentBack || linked !== null) return session;
   const first = needsYouRows(session).find((entry) => takesFocus(session, entry));
-  return first === undefined
-    ? session
-    : { ...session, focused: first, answersFrom: now + NEEDS_YOU_SETTLE_MS };
+  return first === undefined ? session : focusOn(session, first.id, now);
 }
 
 /** The entry a link named takes the focus. One that no longer waits leaves the user the list. */
 function openLinked(session: NeedsYouSession, loading: boolean, now: number): NeedsYouSession {
   if (session.linked === null) return pickFirst(session, now);
-  const focused = session.listed.find((entry) => entry.id === session.linked);
-  if (focused !== undefined) {
-    return { ...session, focused, linked: null, answersFrom: now + NEEDS_YOU_SETTLE_MS };
-  }
+  if (isListed(session, session.linked)) return focusOn(session, session.linked, now);
   return loading ? session : { ...session, linked: null, wentBack: true };
 }
 
@@ -193,9 +194,7 @@ function answered(session: NeedsYouSession, sent: NeedsYouEntry, now: number): N
     : landed;
   if (shown && entry.kind !== "guest") return finish(kept, sent.id, now);
   // The entry stays: a guest can have more messages, and a run can pause again before the reply.
-  return session.focused?.id === sent.id
-    ? { ...kept, answersFrom: now + NEEDS_YOU_SETTLE_MS }
-    : pickFirst(kept, now);
+  return session.focused?.id === sent.id ? rest(kept, now) : pickFirst(kept, now);
 }
 
 function failed(
@@ -207,12 +206,11 @@ function failed(
   const settled = { ...session, sending: without(session.sending, sent.id) };
   const entry = needsYouRows(session).find((candidate) => candidate.id === sent.id);
   if (entry === undefined) return settled;
-  if (asksTheSame(entry, sent)) {
-    return pickFirst({ ...settled, errors: new Map(session.errors).set(sent.id, error) }, now);
-  }
-  return session.focused?.id === sent.id
-    ? { ...settled, answersFrom: now + NEEDS_YOU_SETTLE_MS }
-    : pickFirst(settled, now);
+  const same = asksTheSame(entry, sent);
+  const next = same ? { ...settled, errors: new Map(session.errors).set(sent.id, error) } : settled;
+  if (session.focused?.id !== sent.id) return pickFirst(next, now);
+  // Something else to read, or "Next" in the place of the answer that was pressed.
+  return same && isListed(session, sent.id) ? next : rest(next, now);
 }
 
 function listed(
@@ -254,9 +252,7 @@ function listed(
   if (!waits && session.answered.has(focused.id)) return finish(next, focused.id, now);
   // Gone, back on the list, or another thing to read: a press meant for what was there must not
   // answer or leave.
-  return waits === isListed(session, focused.id) && same.has(focused.id)
-    ? next
-    : { ...next, answersFrom: now + NEEDS_YOU_SETTLE_MS };
+  return waits === isListed(session, focused.id) && same.has(focused.id) ? next : rest(next, now);
 }
 
 /** The rules of the queue. Focus leaves an entry only when the user moves it or an answer lands. */
@@ -269,13 +265,13 @@ export function needsYouSession(session: NeedsYouSession, event: NeedsYouEvent):
         ? session
         : pickFirst({ ...session, picksFirst: event.picksFirst }, event.now);
     case "focus": {
-      const next = focusOn(session, event.id);
+      const next = focusOn(session, event.id, event.now);
       return { ...next, wentBack: next.focused === null };
     }
     case "move": {
       const rows = needsYouRows(session).map((entry) => entry.id);
       const next = stepFocusKey(rows, session.focused?.id ?? null, event.step, () => true);
-      return { ...focusOn(session, next), wentBack: false };
+      return { ...focusOn(session, next, event.now), wentBack: false };
     }
     case "next":
       return session.focused === null ? session : moveOn(session, session.focused.id, event.now);
@@ -425,8 +421,15 @@ export function needsYouTakesAnswer(
     case "approval":
     case "question":
     case "card":
-    case "guest":
       return body != null && isBodyOf(focused, body) && !needsYouNotResumable(body);
+    case "guest":
+      // The message handled last is on screen until the list drops it. A server that dates none
+      // cannot say when that is.
+      return (
+        body != null &&
+        isBodyOf(focused, body) &&
+        (focused.since === null || !session.answered.has(focused.id))
+      );
     case "workflow-question":
     case "workflow-paused":
       return true;
