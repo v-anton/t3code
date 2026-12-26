@@ -1770,12 +1770,17 @@ it.effect(
           ),
         );
         /** Starts a thread as the client, with `limit` as T3-Mode-Limit; the HTTP status or the outcome. */
-        const start = (limit: string | undefined, args: Record<string, string> = {}) =>
+        const start = (
+          limit: string | undefined,
+          args: Record<string, string> = {},
+          extraHeaders: Record<string, string> = {},
+        ) =>
           Effect.gen(function* () {
             const headers = {
               accept: "application/json, text/event-stream",
               authorization: `Bearer ${clientToken}`,
               ...(limit === undefined ? {} : { "t3-mode-limit": limit }),
+              ...extraHeaders,
             };
             const initialize = yield* httpClient.post("/mcp", {
               headers,
@@ -1827,6 +1832,9 @@ it.effect(
         expect(yield* start("auto")).toBe(400);
         expect(yield* start("auto/default/extra")).toBe(400);
         expect(yield* start("root/default")).toBe(400);
+        for (const profile of ["reviewer", "%5B%7B%22preset%22%3A%22root%22%7D%5D", "%E0%A4%A"]) {
+          expect(yield* start(undefined, {}, { "t3-capability-profile": profile })).toBe(400);
+        }
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

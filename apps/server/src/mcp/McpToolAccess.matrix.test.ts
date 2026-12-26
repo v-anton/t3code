@@ -2,7 +2,8 @@ import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { expect, it } from "@effect/vitest";
 import { CommandId, EventId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { CapabilityProfile } from "@t3tools/contracts/capabilityProfile";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ServerSettingsError } from "@t3tools/contracts/settings";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -174,11 +175,14 @@ const seedThread = (threadId: ThreadId, capabilityProfiles: ReadonlyArray<Capabi
 const openSession = Effect.fnUntraced(function* (
   services: Context.Context<McpSessionRegistry.McpSessionRegistry>,
   threadId: ThreadId,
-  exposure?: string,
+  {
+    exposure,
+    providerInstanceId = instanceId,
+  }: { readonly exposure?: string; readonly providerInstanceId?: ProviderInstanceId } = {},
 ) {
   const registry = Context.get(services, McpSessionRegistry.McpSessionRegistry);
   const httpClient = yield* HttpClient.HttpClient;
-  const { config } = yield* registry.issue({ threadId, providerInstanceId: instanceId });
+  const { config } = yield* registry.issue({ threadId, providerInstanceId });
   const headers: Record<string, string> = {
     accept: "application/json, text/event-stream",
     authorization: config.authorizationHeader,
@@ -226,7 +230,7 @@ const refusedByProfile = (reply: Reply) => textOf(reply).includes("T3 tool profi
 
 /** Every T3 tool on a real `/mcp`, with handlers out of reach. Returns the services behind it. */
 const serveTools = Effect.fnUntraced(function* (
-  settingsUnreadable: Effect.Effect<boolean> = Effect.succeed(false),
+  settingsUnreadable: Effect.Effect<boolean, ServerSettingsError> = Effect.succeed(false),
 ) {
   const services = yield* Layer.build(
     McpSessionRegistry.layer.pipe(Layer.provideMerge(ToolServices.layerToolServices)),
@@ -263,7 +267,7 @@ it.live("a profile decides the same in lists, search, calls, tool_call and dry r
       const threadId = ThreadId.make(`thread:${label.replaceAll(" ", "-")}`);
       yield* seedThread(threadId, profiles).pipe(Effect.provide(services));
       const direct = yield* openSession(services, threadId);
-      const proxying = yield* openSession(services, threadId, "deferred-proxy");
+      const proxying = yield* openSession(services, threadId, { exposure: "deferred-proxy" });
       return { threadId, direct, proxying, listed: yield* direct.listed };
     });
 
@@ -323,8 +327,10 @@ it.live("a profile decides the same in lists, search, calls, tool_call and dry r
 
 it.live("a change of profile holds from the next call of a session that is already open", () =>
   Effect.gen(function* () {
-    const unreadable = yield* Ref.make(false);
-    const services = yield* serveTools(Ref.get(unreadable));
+    const unreadable = yield* Ref.make<Effect.Effect<boolean, ServerSettingsError>>(
+      Effect.succeed(false),
+    );
+    const services = yield* serveTools(Effect.flatten(Ref.get(unreadable)));
     const threads = Context.get(services, ThreadManagement.ThreadManagementService);
     const threadId = ThreadId.make("thread:changing-profile");
     yield* seedThread(threadId, []).pipe(Effect.provide(services));
@@ -348,11 +354,44 @@ it.live("a change of profile holds from the next call of a session that is alrea
     yield* setProfiles("lift", []);
     expect(yield* delegates).toBe(true);
 
-    yield* Ref.set(unreadable, true);
-    expect(yield* delegates).toBe(false);
-    const reading = yield* call("t3_project_list", {});
-    expect(textOf(reading)).toContain("check that T3 Code's settings.json is valid");
-    const submitted = yield* call("t3_submit_output", { output: "{}" });
-    expect(refusedByProfile(submitted)).toBe(false);
+    const readFails = new ServerSettingsError({ settingsPath: "s.json", operation: "read-file" });
+    for (const state of [Effect.succeed(true), Effect.fail(readFails)]) {
+      yield* Ref.set(unreadable, state);
+      expect(yield* delegates).toBe(false);
+      const reading = yield* call("t3_project_list", {});
+      expect(textOf(reading)).toContain("check that T3 Code's settings.json is valid");
+      const submitted = yield* call("t3_submit_output", { output: "{}" });
+      expect(refusedByProfile(submitted)).toBe(false);
+    }
   }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.live(
+  "a session is under the profile of the provider that runs it, and needs a known thread",
+  () =>
+    Effect.gen(function* () {
+      const services = yield* serveTools();
+      const threadId = ThreadId.make("thread:switched-provider");
+      yield* seedThread(threadId, []).pipe(Effect.provide(services));
+      const providerInstanceId = ProviderInstanceId.make("claude_reviews");
+      yield* Context.get(services, ServerSettings.ServerSettingsService).updateSettings({
+        providerInstances: {
+          [providerInstanceId]: {
+            driver: ProviderDriverKind.make("claudeAgent"),
+            capabilityProfile: { preset: "reviewer" },
+          },
+        },
+      });
+      const reads = ["t3_project_list", {}] as const;
+      const delegates = ["delegate_task", { task: "Look" }] as const;
+
+      const current = yield* openSession(services, threadId);
+      expect(refusedByProfile(yield* current.call(...delegates))).toBe(false);
+      const before = yield* openSession(services, threadId, { providerInstanceId });
+      expect(refusedByProfile(yield* before.call(...reads))).toBe(false);
+      expect(refusedByProfile(yield* before.call(...delegates))).toBe(true);
+
+      const unknown = yield* openSession(services, ThreadId.make("thread:unknown"));
+      expect(refusedByProfile(yield* unknown.call(...reads))).toBe(true);
+    }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
 );

@@ -475,6 +475,21 @@ it.layer(layerWithProfiles)("CapabilityLimit", (it) => {
       const shell = yield* projections.getThreadShell(threadId);
       assert.equal(shell?.modelSelection.instanceId, reviewerInstanceId);
       assert.equal(shell?.modelSelection.model, "gpt-5-codex");
+
+      // A queued message moves the thread only when it starts, so its run is what names the provider.
+      yield* orchestrator.dispatch(sendMessage(threadId, "running"));
+      const queue = (selected: ProviderInstanceId, id: string) =>
+        orchestrator
+          .dispatch({
+            ...sendMessage(threadId, id),
+            dispatchMode: { type: "queue_after_active" },
+            modelSelection: { instanceId: selected, model: "gpt-5" },
+          })
+          .pipe(under({ preset: "reviewer" }, "provider"));
+      const queuedElsewhere = yield* queue(instanceId, "queued-other").pipe(Effect.flip);
+      assert.equal(queuedElsewhere._tag, "OrchestratorCapabilityRefusedError");
+      yield* queue(reviewerInstanceId, "queued-same");
+      assert.lengthOf((yield* orchestrator.getThreadRecords(threadId, ["runs"])).runs, 2);
     }),
   );
 

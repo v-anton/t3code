@@ -3,6 +3,7 @@ import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import type { AuthMcpClientAccess } from "@t3tools/contracts/auth";
+import type { CapabilityProfile } from "@t3tools/contracts/capabilityProfile";
 import {
   EnvironmentId,
   EventId,
@@ -918,8 +919,11 @@ it.effect("holds a call in a linked environment to the caller's T3 tool profile"
     Effect.gen(function* () {
       const { a, b, seen } = yield* setupLinked("full-access");
       const implementer = { preset: "implementer" } as const;
-      const profiled = { ceiling: [{ source: "thread", profile: implementer }] } as const;
-      const under = { profiled: { ...profiled, ceilingOf: () => profiled.ceiling } };
+      const underProfile = (profile: CapabilityProfile) => {
+        const ceiling = [{ source: "thread", profile }] as const;
+        return { profiled: { ceiling, ceilingOf: () => ceiling } };
+      };
+      const under = underProfile(implementer);
       const launchThere = {
         environmentId: box.environmentId,
         projectId: boxProject,
@@ -944,6 +948,17 @@ it.effect("holds a call in a linked environment to the caller's T3 tool profile"
         message: expect.stringContaining("T3 tool profile does not allow"),
       });
       expect((yield* Ref.get(seen)).sends).toEqual([]);
+
+      const keptToWorkspace = yield* a.call(
+        "thread:laptop-full",
+        "t3_thread_launch",
+        launchThere,
+        underProfile({ ...implementer, paths: "workspace" }),
+      );
+      expect(failureOf(keptToWorkspace)).toMatchObject({
+        code: "capability_denied",
+        message: expect.stringContaining("cannot start work in another environment"),
+      });
 
       // A version that ignores the profile gets nothing, whether the caller has one or asks for one.
       yield* Ref.set(

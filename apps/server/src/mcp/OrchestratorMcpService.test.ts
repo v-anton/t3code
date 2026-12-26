@@ -3261,6 +3261,28 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           assert.equal(rejected.code, "runtime_mode_escalation_denied");
           assert.equal((yield* orchestrator.getThreadProjection(raisedId)).runs.length, 0);
 
+          // As for modes: the retry still asks for the profile the user has lifted since.
+          const profiled = {
+            ...withPrompt.threads[0]!,
+            capabilityProfile: { preset: "reviewer" as const },
+          };
+          const lifted = yield* service.createThreads(scope, {
+            threads: [{ ...profiled, prompt: undefined }],
+            clientRequestId: "lifted",
+          });
+          const liftedId = lifted.threads[0]!.threadId;
+          yield* orchestrator.dispatch({
+            type: "thread.capability-profiles.set",
+            commandId: CommandId.make("lift-created-thread"),
+            threadId: liftedId,
+            capabilityProfiles: [],
+          });
+          const outside = yield* service
+            .createThreads(scope, { threads: [profiled], clientRequestId: "lifted" })
+            .pipe(Effect.flip);
+          assert.include(outside.message, "T3 tool profile does not allow");
+          assert.equal((yield* orchestrator.getThreadProjection(liftedId)).runs.length, 0);
+
           if (parentEnabled) {
             const emojiAtLimit = yield* service.createThreads(scope, {
               threads: [{ ...request.threads[0]!, prompt: `${"a".repeat(76)}😀 and more work.` }],
