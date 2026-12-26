@@ -1,22 +1,35 @@
 import {
+  type WorkflowCause,
   type WorkflowCounts,
   type WorkflowHook,
   type WorkflowRunReference,
   type WorkflowRunsAboutInput,
   type WorkflowRunsSnapshot,
   type WorkflowRunsUpdate,
+  type WorkflowSummary,
   WorkflowQuestion,
   applyWorkflowRunsUpdate,
 } from "@t3tools/contracts/workflow";
 import * as Context from "effect/Context";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-import type { WebhookRequest } from "./triggers.ts";
+import type {
+  WebhookIngressError,
+  WebhookTriggerRequest,
+  WebhookTriggerResult,
+} from "../scheduledTasks/WebhookIngress.ts";
+import type { SecretStoreError } from "../auth/ServerSecretStore.ts";
+import type { LookFrom } from "./WorkflowEventLog.ts";
 import type * as WorkflowStore from "./WorkflowStore.ts";
+
+/** Who acts on a run: a person, or else a run, by its `cause`, or the agent of a thread. */
+export interface ActedBy {
+  readonly cause?: WorkflowCause | null | undefined;
+  readonly fromThread?: string | undefined;
+}
 
 /** Hook ids of workflows start with this; a scheduled task's hook id never does. */
 export const HOOK_PREFIX = "wf-";
@@ -56,23 +69,12 @@ export class WorkflowInputError extends Schema.TaggedError<WorkflowInputError>()
   }
 }
 
-/** A hook that has started as many runs as it may for now. */
-export class WorkflowHookBusyError extends Schema.TaggedError<WorkflowHookBusyError>()(
-  "WorkflowHookBusyError",
-  { hook: Schema.String },
-) {
-  override get message(): string {
-    return `Hook ${this.hook} has started as many runs as it may in a minute.`;
-  }
-}
-
 export { WorkflowQuestion };
 
 export type WorkflowError =
   | WorkflowNotRegisteredError
   | WorkflowRunNotFoundError
-  | WorkflowInputError
-  | WorkflowHookBusyError;
+  | WorkflowInputError;
 
 export class Workflows extends Context.Service<
   Workflows,
@@ -89,6 +91,16 @@ export class Workflows extends Context.Service<
         readonly version?: number;
         /** What a new run is about. A start that finds its run already there leaves it be. */
         readonly subject?: WorkflowStore.ReferenceInput;
+        readonly cause?: WorkflowCause | null;
+        /**
+         * The thread whose agent starts it. Its turn is then the cause, and the loop guard may
+         * refuse the start, which the workflow's history shows.
+         */
+        readonly fromThread?: string | undefined;
+        /** The run whose step starts it, in the same way. */
+        readonly fromRun?: string | undefined;
+        readonly title?: string;
+        readonly from?: LookFrom;
       },
     ) => Effect.Effect<{ readonly runId: string }, WorkflowError>;
     /**
@@ -106,6 +118,12 @@ export class Workflows extends Context.Service<
         readonly answeredBy?: string | undefined;
         /** The client session that sent it, where one did. A name is shared; this is not. */
         readonly answeredBySession?: string | undefined;
+        readonly cause?: WorkflowCause | null | undefined;
+        /**
+         * The thread whose agent sends it. Its turn is then the cause, and it never answers a
+         * question or ends a wait the server ends itself, now or once one opens.
+         */
+        readonly fromThread?: string | undefined;
       },
     ) => Effect.Effect<"delivered" | "buffered" | "already_delivered", WorkflowInputError>;
     /**
@@ -120,16 +138,21 @@ export class Workflows extends Context.Service<
       answeredBy?: { readonly label: string; readonly sessionId?: string | undefined },
     ) => Effect.Effect<void, WorkflowInputError>;
     /** Run a paused run's failed step again. */
-    readonly resume: (runId: string) => Effect.Effect<void, WorkflowError>;
-    readonly cancel: (runId: string, reason?: string) => Effect.Effect<void, WorkflowError>;
+    readonly resume: (runId: string, by?: ActedBy) => Effect.Effect<void, WorkflowError>;
+    readonly cancel: (
+      runId: string,
+      reason?: string,
+      by?: ActedBy,
+    ) => Effect.Effect<void, WorkflowError>;
     /**
      * End a run's open question unanswered, as its timeout would: its `ask` returns `None` and the
-     * run goes on. `not_open` when the question was answered, timed out or never asked.
+     * run goes on. `not_open` when the question was answered, timed out or never asked. Refused
+     * for an agent, named by its thread.
      */
     readonly withdraw: (
       runId: string,
       name: string,
-      options: { readonly by: string; readonly reason?: string | undefined },
+      options: ActedBy & { readonly by: string; readonly reason?: string | undefined },
     ) => Effect.Effect<"withdrawn" | "not_open", WorkflowError>;
     readonly get: (runId: string) => Effect.Effect<
       {
@@ -178,19 +201,16 @@ export class Workflows extends Context.Service<
     readonly unfinished: Effect.Effect<
       ReadonlyArray<{ readonly workflow: string; readonly version: number }>
     >;
+    readonly registered: Effect.Effect<ReadonlyArray<WorkflowSummary>, WorkflowInputError>;
     /** The hook URLs of the registered workflows. */
     readonly hooks: Effect.Effect<ReadonlyArray<WorkflowHook>, WorkflowInputError>;
     /**
-     * Start the run a request to a hook asks for. Nothing, for a hook or token that is not known.
-     * `deliveryId` names the delivery when its carrier vouches for one, so its retry is one run.
-     * A hook starts a bounded number of new runs a minute and is busy past that.
+     * Start the run a request to a hook asks for, once it has passed the checks scheduled tasks'
+     * hooks have too. The answer is given once the run and the delivery's log row are stored.
      */
-    readonly deliver: (delivery: {
-      readonly hookId: string;
-      readonly token: string;
-      readonly request: WebhookRequest;
-      readonly deliveryId?: string;
-    }) => Effect.Effect<Option.Option<{ readonly runId: string }>, WorkflowError>;
+    readonly deliver: (
+      request: WebhookTriggerRequest,
+    ) => Effect.Effect<WebhookTriggerResult, WebhookIngressError | SecretStoreError>;
     /** What workflows keep in the store under keys starting with `prefix`, for a person to see. */
     readonly stored: (
       prefix: string,
@@ -242,9 +262,10 @@ export const disabled = Workflows.of({
   }),
   questions: Effect.succeed([]),
   unfinished: Effect.succeed([]),
+  registered: Effect.succeed([]),
   hooks: Effect.succeed([]),
   deliver: Effect.fn("Workflows.deliver")(function* () {
-    return yield* Effect.succeed(Option.none<{ readonly runId: string }>());
+    return yield* Effect.succeed<WebhookTriggerResult>({ _tag: "not_found" });
   }),
   stored: Effect.fn("Workflows.stored")(function* () {
     return yield* Effect.succeed<ReadonlyArray<{ key: string; value: Schema.Json }>>([]);
@@ -291,6 +312,7 @@ export const off = Workflows.of({
   list: refuseOff,
   about: refuseOff,
   questions: refuseOff(),
+  registered: refuseOff(),
   hooks: refuseOff(),
   stored: refuseOff,
   storeSet: refuseOff,

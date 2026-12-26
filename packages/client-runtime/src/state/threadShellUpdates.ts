@@ -29,6 +29,12 @@ export function applyOnce(update: object, source: Row, apply: (source: Row) => R
   return row;
 }
 
+const AWAKE = {
+  snoozedUntil: null,
+  snoozedAt: null,
+  snoozedUntilPullRequest: undefined,
+} satisfies Partial<Row>;
+
 /** What each thread command does to the thread's shell row, shown before the server answers. */
 
 // Until accepted, a thread with work or a question in progress stays: the server may refuse it.
@@ -47,8 +53,7 @@ export const settle: ThreadShellUpdate = (thread, now, accepted) =>
         activeOrderAt: null,
         pinnedAt: null,
         pinOrderKey: null,
-        snoozedAt: null,
-        snoozedUntil: null,
+        ...AWAKE,
       };
 
 export const unsettle =
@@ -68,7 +73,7 @@ export const unsettle =
   });
 
 export const snooze =
-  (input: Pick<SnoozeThreadInput, "snoozedUntil">): ThreadShellUpdate =>
+  (input: Pick<SnoozeThreadInput, "snoozedUntil" | "untilPullRequestChanges">): ThreadShellUpdate =>
   (thread, now, accepted) =>
     (!accepted &&
       ((thread.pendingRuntimeRequest !== null &&
@@ -80,13 +85,10 @@ export const snooze =
           ...thread,
           snoozedUntil: DateTime.makeUnsafe(input.snoozedUntil),
           snoozedAt: now,
+          snoozedUntilPullRequest: input.untilPullRequestChanges,
         };
 
-export const unsnooze: ThreadShellUpdate = (thread) => ({
-  ...thread,
-  snoozedUntil: null,
-  snoozedAt: null,
-});
+export const unsnooze: ThreadShellUpdate = (thread) => ({ ...thread, ...AWAKE });
 
 export const setAutoSettle =
   (input: Pick<SetThreadAutoSettleInput, "enabled">): ThreadShellUpdate =>
@@ -104,8 +106,7 @@ export const pin =
     ...(thread.settledOverride === "settled"
       ? { settledOverride: "active" as const, settledAt: null, unsettledAt: now }
       : {}),
-    snoozedUntil: null,
-    snoozedAt: null,
+    ...AWAKE,
   });
 
 export const unpin: ThreadShellUpdate = (thread) => ({
@@ -141,7 +142,7 @@ export const markUnread: ThreadShellUpdate = (thread, now) =>
         ...thread,
         lastVisitedAt: DateTime.subtract(thread.latestRunCompletedAt, { milliseconds: 1 }),
         ...(thread.snoozedUntil != null && DateTime.isLessThanOrEqualTo(thread.snoozedUntil, now)
-          ? { snoozedUntil: null, snoozedAt: null }
+          ? AWAKE
           : {}),
       };
 

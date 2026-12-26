@@ -26,6 +26,7 @@ import * as CheckpointCaptureService from "./CheckpointCaptureService.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
 import * as CommandPolicy from "./CommandPolicy.ts";
+import * as CheckpointDiffQuery from "../checkpointing/CheckpointDiffQuery.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -63,6 +64,7 @@ import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
+import * as WorkflowHooks from "../workflows/WorkflowHooks.ts";
 import * as WorkflowRuntime from "../workflows/WorkflowRuntime.ts";
 import * as ThreadIssueService from "./ThreadIssueService.ts";
 import * as ThreadImportService from "./ThreadImportService.ts";
@@ -70,6 +72,7 @@ import * as ThreadLaunchService from "./ThreadLaunchService.ts";
 import * as ThreadForkService from "./ThreadForkService.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
+import * as WebhookIngress from "../scheduledTasks/WebhookIngress.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as FeedbackStore from "../feedback/FeedbackStore.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
@@ -314,9 +317,12 @@ const layerWorkflowsProvided = WorkflowRuntime.layer.pipe(
     Layer.mergeAll(
       layerThreadLaunchProvided,
       layerThreadManagementProvided,
+      layerCommandReceiptStoreProvided,
+      CheckpointDiffQuery.layer.pipe(Layer.provide(layerThreadManagementProvided)),
       ThreadIssueService.layer.pipe(Layer.provide(layerOrchestratorProvided)),
     ).pipe(Layer.provideMerge(layerProjectService)),
   ),
+  Layer.provide(Layer.merge(WebhookIngress.layer, WorkflowHooks.layer)),
   // Layers memoize by reference, so these are the links Settings and agents use.
   Layer.provide(PeerMcpClient.layer.pipe(Layer.provideMerge(PeerLinks.layer))),
 );
@@ -335,6 +341,7 @@ const layerScheduledTaskProvided = ScheduledTaskService.layer.pipe(
       layerManagedProjectFoldersProvided,
       layerSecretRequestsProvided,
       ProcessRunner.layer,
+      WebhookIngress.layer,
     ),
   ),
 );
@@ -454,6 +461,7 @@ export const layerProduction = Layer.mergeAll(
   layerThreadImportProvided,
   layerScheduledTaskProvided,
   layerWorkflowsProvided,
+  WorkflowHooks.layer,
   layerThreadWorkspaceServiceProvided,
   layerSecretRequestsProvided,
   layerFeedbackStoreProvided,

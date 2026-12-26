@@ -299,7 +299,10 @@ const ProbeToolkit = Toolkit.make(
     }),
   }),
   Tool.make("writes_environment", probe),
-  Tool.make("writes_owner_work", probe),
+  Tool.make("writes_owner_work", {
+    ...probe,
+    parameters: Schema.Struct({ threadId: Schema.optional(ThreadId) }),
+  }),
 );
 const ran = Effect.succeed({ ran: "ran" });
 const probeHandlers: McpToolAccess.Handlers<typeof ProbeToolkit.tools> = {
@@ -503,6 +506,8 @@ it.layer(probeServer())("local tool access", (it) => {
     ["writes_owner_work", readOnlyClient, {}, "capability_denied"],
     ["writes_owner_work", linkedClient, {}, "capability_denied"],
     ["writes_owner_work", atCeilingClient, {}, "ran"],
+    ["writes_owner_work", fullAccessClient, { threadId: supervisedThreadId }, "capability_denied"],
+    ["writes_owner_work", fullAccessClient, { threadId: fullAccessThreadId }, "ran"],
     ["writes_environment", atCeilingClient, {}, "capability_denied"],
   ] as const)("%s from %o with %o: %s", ([tool, scope, args, expected]) =>
     call(tool, scope, args).pipe(Effect.map((outcome) => expect(outcome).toBe(expected))),

@@ -1,4 +1,4 @@
-import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { type EnvironmentId, type RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2LinkOrigin } from "@t3tools/contracts/orchestrationV2";
 import {
   OrchestratorMcpEnvironmentTarget,
@@ -228,18 +228,31 @@ export const writes = <P, A, E, R>(
 
 /**
  * Drives work that runs for this environment's owner in modes its definition picks, such as a
- * workflow run. `what` names it in a refusal, after "can" or "cannot".
+ * workflow run. `what` names it in a refusal, after "can" or "cannot". A client whose call names a
+ * thread, as the CLI in an agent's shell does, is held to that thread's modes too.
  */
 export const writesOwnerWork = <P, A, E, R>(
   what: string,
-  handle: (params: P) => Effect.Effect<A, E, R>,
+  handle: (params: P, caller: Caller) => Effect.Effect<A, E, R>,
 ) => {
   const check = orchestratingCaller.pipe(
     Effect.tap((caller) => assertNotLinked(caller, what)),
     Effect.tap((caller) => assertBroadestAccess(caller, what)),
   );
+  const checkNamed = Effect.fn("McpToolAccess.checkNamed")(function* (caller: Caller, params: P) {
+    if (!Predicate.hasProperty(params, "threadId") || !Predicate.isString(params.threadId)) return;
+    const named = yield* caller.threads
+      .getThreadShell(ThreadId.make(params.threadId))
+      .pipe(Effect.mapError(unavailable));
+    // One of another server's threads has no modes here to read.
+    if (named !== null) yield* assertBroadestAccess({ ...caller, limits: named }, what);
+  });
   return declare(
-    (params: P) => check.pipe(Effect.flatMap(() => handle(params))),
+    (params: P) =>
+      check.pipe(
+        Effect.tap((caller) => checkNamed(caller, params)),
+        Effect.flatMap((caller) => handle(params, caller)),
+      ),
     () => check,
   );
 };

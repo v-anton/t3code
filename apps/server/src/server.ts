@@ -268,6 +268,7 @@ import * as WrappedService from "./wrapped/WrappedService.ts";
 import * as CodexUsageHistory from "./usage/CodexUsageHistory.ts";
 import * as RuntimeLayer from "./orchestration-v2/runtimeLayer.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
+import { WorkflowPreview } from "./workflows/previewApi.ts";
 import * as WorkflowForge from "./workflows/WorkflowForge.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
@@ -708,7 +709,19 @@ const layerTaskFolders = TaskFolders.layer.pipe(
   Layer.provide(layerGitWorkflow),
 );
 
+// One reference for every user: a second browser would take this one's place as the preview host.
+const layerServerBrowser = ServerBrowser.layer.pipe(
+  Layer.provide(Layer.merge(DesktopBrowserChannel.layer, PreviewAgentActivity.layer)),
+  Layer.provide(Layer.merge(PreviewBrowser.layer, PreviewManager.layer)),
+  Layer.provide(PreviewAutomationBroker.layer),
+);
+const layerWorkflowPreview = Layer.effect(
+  WorkflowPreview,
+  Effect.map(ServerBrowser.ServerBrowser, ({ verify }) => WorkflowPreview.of({ verify })),
+).pipe(Layer.provide(layerServerBrowser));
+
 const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
+  Layer.provide(layerWorkflowPreview),
   Layer.provide(
     WorkflowForge.layer.pipe(
       Layer.provide(layerIssueService),
@@ -1112,11 +1125,7 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.provide(layerThreadIssueService),
   Layer.provide(layerIssueService),
   // The same activity instance RunExecutionService reports to, by layer memoization.
-  Layer.provide(
-    ServerBrowser.layer.pipe(
-      Layer.provide(Layer.merge(DesktopBrowserChannel.layer, PreviewAgentActivity.layer)),
-    ),
-  ),
+  Layer.provide(layerServerBrowser),
   Layer.provide(PreviewBrowser.layer),
   // Links to other environments, shared by clients (WebSocket) and agents (/mcp).
   Layer.provide(

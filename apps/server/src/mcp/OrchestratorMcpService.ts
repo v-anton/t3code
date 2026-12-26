@@ -123,6 +123,7 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../config.ts";
 import * as ContextHandoffService from "../orchestration-v2/ContextHandoffService.ts";
@@ -197,6 +198,7 @@ import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlTo
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
+import { messageCaused } from "../workflows/workflowCause.ts";
 
 const DEFAULT_SECRET_REQUEST_TIMEOUT_MS = 10 * 60 * 1_000;
 const MAX_SECRET_REQUEST_TIMEOUT_MS = 60 * 60 * 1_000;
@@ -1091,14 +1093,16 @@ function threadSettlement(
 }
 
 function threadSnooze(
-  thread: Parameters<typeof isSnoozed>[0],
+  thread: Parameters<typeof isSnoozed>[0] &
+    Pick<OrchestrationV2ThreadShell, "snoozedUntilPullRequest">,
   nowMs: number,
-): Pick<OrchestratorMcpThreadListItem, "snoozed" | "snoozedUntil"> {
+): Pick<OrchestratorMcpThreadListItem, "snoozed" | "snoozedUntil" | "snoozedUntilPullRequest"> {
   const snoozed = isSnoozed(thread, nowMs);
   return {
     snoozed,
     snoozedUntil:
       snoozed && thread.snoozedUntil != null ? DateTime.formatIso(thread.snoozedUntil) : null,
+    ...(snoozed && thread.snoozedUntilPullRequest && { snoozedUntilPullRequest: true }),
   };
 }
 
@@ -1778,6 +1782,7 @@ const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const digest = yield* Digest.Digest;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+  const sql = yield* SqlClient.SqlClient;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const providerAdapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
@@ -4563,6 +4568,9 @@ const make = Effect.gen(function* () {
         requestKey: key,
         operation: "thread-send",
       });
+      yield* messageCaused(messageId, scope.client?.workflowCause).pipe(
+        Effect.provideService(SqlClient.SqlClient, sql),
+      );
       const result = yield* threadManagement
         .sendToThread({
           projectId: target.thread.projectId,
@@ -4875,4 +4883,5 @@ export const layer: Layer.Layer<
   | SecretRequests.SecretRequests
   | ServerSettings.ServerSettingsService
   | RemoteDelegation.RemoteDelegation
+  | SqlClient.SqlClient
 > = Layer.effect(OrchestratorMcpService, make);

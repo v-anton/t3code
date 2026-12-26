@@ -12,6 +12,7 @@ import { extractedTextPath } from "../attachmentPaths.ts";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import { rpcAuthorizationError } from "../auth/RpcAuthorization.ts";
 import * as ServerConfig from "../config.ts";
+import { writtenByPerson } from "../workflows/workflowCause.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 
 import * as AttachmentClaims from "./AttachmentClaims.ts";
@@ -138,7 +139,7 @@ export const withQueuedAttachmentsOnSignOutText = Effect.fn(
  * has already checked every command whose payload shows a provider sign-out; a queued edit
  * that keeps its attachments is the one case decided here.
  */
-export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(function* (
+const dispatchClaimed = Effect.fn("ThreadMessageIntake.dispatchClaimed")(function* (
   incoming: OrchestrationV2Command,
   sender: { readonly managesProviders: boolean },
 ) {
@@ -303,6 +304,17 @@ export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(
           : Effect.void,
       ),
     );
+});
+
+/** A person's command. A queued message they rewrote, or a question they answered, is theirs. */
+export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(function* (
+  command: OrchestrationV2Command,
+  sender: { readonly managesProviders: boolean },
+) {
+  const dispatched = dispatchClaimed(command, sender);
+  return yield* command.type === "queued-run.edit" || command.type === "runtime-request.respond"
+    ? dispatched.pipe(yield* writtenByPerson(command.commandId))
+    : dispatched;
 });
 
 class AttachmentSendConflictError extends Schema.TaggedError<AttachmentSendConflictError>()(

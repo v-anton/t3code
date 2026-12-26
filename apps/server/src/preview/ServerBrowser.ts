@@ -66,6 +66,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 import * as Context from "effect/Context";
+import type * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Function from "effect/Function";
@@ -93,6 +94,8 @@ import * as PreviewManager from "./Manager.ts";
 import * as ServerBrowserPage from "./ServerBrowserPage.ts";
 import * as PreviewBrowser from "./PreviewBrowser.ts";
 import * as PreviewBrowserHost from "./PreviewBrowserHost.ts";
+import { saveScreenshot } from "./previewScreenshot.ts";
+import * as PreviewVerify from "./PreviewVerify.ts";
 import {
   grantPreviewPermissions,
   pagePainting,
@@ -197,6 +200,7 @@ const GUARD_SELECT_AT_POINT_SCRIPT = rawAsset("preview/guardSelectAtPoint.raw.js
 const OFFER_SELECT_MENU_SCRIPT = rawAsset("preview/offerSelectMenu.raw.js");
 const CHOOSE_SELECT_OPTION_SCRIPT = rawAsset("preview/chooseSelectOption.raw.js");
 const UNATTACHED_FILL_VIEWPORT = { width: 1280, height: 800 } as const;
+const VERIFIES_AT_ONCE = 4;
 const NAVIGATION_TIMEOUT_MS = 15_000;
 // Status reads run in the renderer; a busy page must not hold a status past the broker's grace.
 const STATUS_READ_MS = 250;
@@ -349,6 +353,11 @@ export class ServerBrowser extends Context.Service<
     readonly clearProfile: (profileId: string) => Effect.Effect<void, PreviewClearProfileError>;
 
     readonly profileReporter: Effect.Effect<ProfileReporter, never, Scope.Scope>;
+
+    /** Checks a page in a context of its own, which is no tab and shares nothing with one. */
+    readonly verify: (
+      input: PreviewVerify.PreviewVerifyInput,
+    ) => Effect.Effect<PreviewVerify.PreviewResult, PreviewVerify.PreviewVerifyError>;
   }
 >()("t3/preview/ServerBrowser") {}
 
@@ -2219,7 +2228,9 @@ const make = Effect.gen(function* () {
     "server-browser",
     "reported-profiles.json",
   );
-  const fileServices = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
+  const fileServices = yield* Effect.context<
+    FileSystem.FileSystem | Path.Path | SecureRandom.SecureRandom | ServerConfig.ServerConfig
+  >();
   const saveProfilesLock = yield* Semaphore.make(1);
   let savedProfiles = yield* (yield* FileSystem.FileSystem).readFileString(savedProfilesPath).pipe(
     Effect.tapError((cause) =>
@@ -4377,7 +4388,49 @@ const make = Effect.gen(function* () {
       catch: (cause) => new PreviewClearProfileError({ profileId, cause }),
     });
 
+  const verifyPlaces = yield* Semaphore.make(VERIFIES_AT_ONCE);
+  const verifyFailed = (cause: unknown) => new PreviewVerify.PreviewVerifyError({ cause });
+  const verify = Effect.fn("ServerBrowser.verify")(
+    function* (input: PreviewVerify.PreviewVerifyInput) {
+      // Waited for here, where it can be interrupted. Opening the page cannot.
+      yield* previewBrowser.executable.pipe(Effect.mapError(verifyFailed));
+      const { result, png } = yield* Effect.acquireUseRelease(
+        Effect.tryPromise({
+          try: () =>
+            contexts.scratchPage({
+              viewport: input.viewport ?? UNATTACHED_FILL_VIEWPORT,
+              acceptDownloads: false,
+            }),
+          catch: verifyFailed,
+        }),
+        (page) =>
+          Effect.tryPromise({
+            try: async () => {
+              const cdp = await page.context().newCDPSession(page);
+              await contextsProvider.presentAsChrome(cdp, host);
+              return PreviewVerify.verifyPage(page, input);
+            },
+            catch: verifyFailed,
+          }),
+        (page) => Effect.promise(() => page.context().close().catch(Function.constVoid)),
+      );
+      const screenshotPath =
+        png === undefined
+          ? null
+          : yield* saveScreenshot(result.url, png).pipe(
+              Effect.provideContext(fileServices),
+              Effect.catch((cause) =>
+                Effect.as(Effect.logWarning("Could not keep the picture of a page", cause), null),
+              ),
+            );
+      return { ...result, screenshotPath };
+    },
+    // Each page open costs about 80 MB.
+    verifyPlaces.withPermit,
+  );
+
   return ServerBrowser.of({
+    verify,
     attachViewer,
     clearProfile,
     profileReporter,

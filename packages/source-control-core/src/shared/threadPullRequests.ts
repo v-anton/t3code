@@ -443,6 +443,25 @@ export function makeThreadPullRequests(
     );
   }
 
+  /** What a snooze can wait for: every open link, or the branch's pull request while none is linked. */
+  function awaitablePullRequests(thread: {
+    readonly pullRequests?: ReadonlyArray<ThreadPullRequestLink> | undefined;
+    readonly linkedPullRequest?: ThreadLinkedPullRequest | null | undefined;
+    readonly branchPullRequest?: ThreadLinkedPullRequest | null | undefined;
+  }): ReadonlyArray<ThreadPullRequestKey> {
+    const links = threadPullRequestsOf(thread);
+    const visible = visibleThreadPullRequests(links);
+    if (visible.length > 0) {
+      return visible
+        .filter(isOpen)
+        .map(({ host, repository, number }) => ({ host, repository, number }));
+    }
+    const branch = thread.branchPullRequest;
+    return branch == null || isThreadPullRequestDismissed(links, branch.url)
+      ? []
+      : [legacyThreadPullRequestKey(branch)];
+  }
+
   function applyThreadPullRequestLinkUpdate(
     thread: OrchestrationV2AppThread,
     updated: ThreadPullRequestLink,
@@ -472,6 +491,7 @@ export function makeThreadPullRequests(
     resolveThreadPullRequestBadge,
     threadPullRequestsOf,
     isThreadPullRequestDismissed,
+    awaitablePullRequests,
     applyThreadPullRequestLinkUpdate,
   };
 }

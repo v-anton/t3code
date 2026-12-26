@@ -33,7 +33,7 @@ revocation and ceilings hold, not what a full-scope session can do once issued.
 | Agent run by T3                                                                                  | Thread's runtime mode and thread credential                              | Within its runtime mode, managed policy, and the MCP access declared per tool.                                                                                                                                           |
 | Guest link                                                                                       | HMAC token for one share                                                 | Read one thread and propose messages. Never a session; no RPC, WebSocket, or MCP path accepts it.                                                                                                                        |
 | Signed asset URL                                                                                 | Minted with `filesystem:read`                                            | One file, by device and inode identity, until it expires.                                                                                                                                                                |
-| Webhook sender                                                                                   | A task's webhook URL, plus its signing secret when the task requires one | Start that one task's run with content of its choosing. Nothing in the request is trusted beyond the signature check.                                                                                                    |
+| Webhook sender                                                                                   | A task's or workflow's hook URL, plus its signing secret if it needs one | Start runs of that one task or workflow with content of its choosing. Nothing in the request is trusted beyond the signature check.                                                                                      |
 | T3 Connect relay                                                                                 | Environment link                                                         | Trusted broker for mint requests. It never sees environment session tokens. With `requireConnectDeviceApproval` on, a new device key also needs approval from someone with `access:write`.                               |
 | Machine asking to join (host request)                                                            | `t3 connect --for`, proofs signed by its environment key                 | File, poll and cancel its own request. It becomes a linked environment only after someone signed in with the addressed, verified email approves its exact key. It never receives an account credential.                  |
 | Managed policy                                                                                   | Admin-deployed or signed remote file, read at startup                    | Ceilings and locks the server enforces for every client.                                                                                                                                                                 |
@@ -113,12 +113,13 @@ revocation and ceilings hold, not what a full-scope session can do once issued.
   relink leaves keys from the earlier link trusted.
 - `T3CODE_DEV_AUTH_TOKEN` and dev startup URLs are administrative by design and
   ignored outside development servers.
-- A webhook URL is a credential for one task. Unless the task requires a
-  signature, whoever holds the URL can start that task's run, and the request's
-  content, within the route's limits, is theirs to choose. It is a finding when
-  a request starts a different task, runs without a signature the task
-  requires, or has its values treated as anything but untrusted data. Tokens in
-  or around the request remain covered by 6.
+- A webhook URL is a credential for one task or one workflow's hook. Unless that
+  requires a signature, whoever holds the URL can start its run, and the
+  request's content, within the route's limits, is theirs to choose. It is a
+  finding when a request starts a different task or workflow, runs without a
+  signature that is required (a required signature with no secret set refuses
+  every request), or has its values treated as anything but untrusted data.
+  Tokens in or around the request remain covered by 6.
 - The machine owner's own configuration. Whoever sets a provider's launch
   arguments, an environment variable, a binary path, or the endpoint or file T3
   Code points at already holds the OS account, so a value weakening their own

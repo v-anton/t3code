@@ -25,7 +25,13 @@ const state = vi.hoisted(() => ({
   requests: [] as {
     action: string;
     environmentId: string;
-    input: { threadId: string; orderKey?: string; snoozedUntil?: string; reason?: string };
+    input: {
+      threadId: string;
+      orderKey?: string;
+      snoozedUntil?: string;
+      untilPullRequestChanges?: true;
+      reason?: string;
+    };
   }[],
   dialogs: [] as { onConfirm: () => void; onCancel?: () => void }[],
   alerts: [] as {
@@ -264,10 +270,9 @@ afterEach(() => {
 
 describe("thread list operation permissions", () => {
   it.each(mutationCases)("%s requires the target environment's permission", async (handler) => {
-    await useThreadListActions()[handler](
-      makeThread({ environmentId: otherEnvironmentId }),
-      "2099-01-01T00:00:00.000Z",
-    );
+    await useThreadListActions()[handler](makeThread({ environmentId: otherEnvironmentId }), {
+      snoozedUntil: "2099-01-01T00:00:00.000Z",
+    });
 
     expect(state.requests).toEqual([]);
   });
@@ -405,7 +410,11 @@ describe("thread action undo", () => {
   // regression: #21401 restore archive and thread action undo
   it("wakes a snoozed thread through the undo action", async () => {
     const thread = makeThread();
-    await useThreadListActions().snoozeThread(thread, "2099-01-01T09:00:00.000Z");
+    await useThreadListActions().snoozeThread(thread, {
+      snoozedUntil: "2099-01-01T09:00:00.000Z",
+      untilPullRequestChanges: true,
+    });
+    expect(state.requests.at(-1)?.input).toMatchObject({ untilPullRequestChanges: true });
     expect(readThreadUndoNotice()?.action).toBe("Snoozed");
     await readThreadUndoNotice()!.undo();
     expect(state.requests.at(-1)).toMatchObject({
@@ -537,7 +546,9 @@ describe("bulk thread actions", () => {
     });
 
     expect(
-      await actions.snoozeThreads([allowedA, allowedB, denied], "2099-01-01T09:00:00.000Z"),
+      await actions.snoozeThreads([allowedA, allowedB, denied], {
+        snoozedUntil: "2099-01-01T09:00:00.000Z",
+      }),
     ).toBe(2);
     expect(readThreadUndoNotice()).toMatchObject({ action: "Snoozed", count: 2 });
     expect(state.alerts).toHaveLength(1);
@@ -648,18 +659,41 @@ describe("bulk thread actions", () => {
       id: ThreadId.make("already-snoozed"),
       snoozedUntil: priorSnooze,
     });
+    const waiting = makeThread({
+      id: ThreadId.make("waits-for-pull-request"),
+      snoozedUntil: priorSnooze,
+      snoozedUntilPullRequest: true,
+    });
     const fresh = makeThread({ id: ThreadId.make("fresh") });
 
-    expect(await actions.snoozeThreads([resnoozed, fresh], "2099-01-02T09:00:00.000Z")).toBe(2);
+    expect(
+      await actions.snoozeThreads([resnoozed, waiting, fresh], {
+        snoozedUntil: "2099-01-02T09:00:00.000Z",
+        untilPullRequestChanges: true,
+      }),
+    ).toBe(3);
+    expect(state.requests.map(({ input }) => input.untilPullRequestChanges)).toEqual([
+      true,
+      true,
+      true,
+    ]);
     state.requests = [];
     await readThreadUndoNotice()!.undo();
 
-    expect(state.requests).toHaveLength(2);
+    expect(state.requests).toHaveLength(3);
     expect(state.requests).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
           action: "snooze",
           input: { threadId: resnoozed.id, snoozedUntil: priorSnooze },
+        }),
+        expect.objectContaining({
+          action: "snooze",
+          input: {
+            threadId: waiting.id,
+            snoozedUntil: priorSnooze,
+            untilPullRequestChanges: true,
+          },
         }),
         expect.objectContaining({
           action: "unsnooze",
@@ -677,7 +711,9 @@ describe("bulk thread actions", () => {
       snoozedUntil: priorSnooze,
     });
 
-    expect(await actions.snoozeThreads([resnoozed], "2099-01-02T09:00:00.000Z")).toBe(1);
+    expect(
+      await actions.snoozeThreads([resnoozed], { snoozedUntil: "2099-01-02T09:00:00.000Z" }),
+    ).toBe(1);
     state.requests = [];
     state.failedAction = "snooze";
     state.failedMessage = `Thread ${resnoozed.id} snooze wake time ${priorSnooze} is not in the future.`;
@@ -766,7 +802,9 @@ describe("bulk thread actions", () => {
       }),
     );
     const slowUnpin = actions.unpinThreads([threadA, threadB]);
-    expect(await actions.snoozeThread(threadC, "2099-01-01T09:00:00.000Z")).toBe(true);
+    expect(await actions.snoozeThread(threadC, { snoozedUntil: "2099-01-01T09:00:00.000Z" })).toBe(
+      true,
+    );
     expect(readThreadUndoNotice()?.action).toBe("Snoozed");
 
     releaseSlowUnpin!();
@@ -787,7 +825,9 @@ describe("bulk thread actions", () => {
         releaseSlowSnooze = resolve;
       }),
     );
-    const pendingSnooze = actions.snoozeThreads([threadA, threadC], "2099-01-01T09:00:00.000Z");
+    const pendingSnooze = actions.snoozeThreads([threadA, threadC], {
+      snoozedUntil: "2099-01-01T09:00:00.000Z",
+    });
     state.requests = [];
     await unpinNotice!.undo();
     expect(state.requests.map(({ action, input }) => `${action}:${input.threadId}`)).toEqual([

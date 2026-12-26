@@ -7,6 +7,7 @@ import {
   OrchestratorMcpThreadSendResult,
   OrchestratorMcpThreadWaitResult,
 } from "@t3tools/contracts/orchestratorMcp";
+import type { WorkflowCause } from "@t3tools/contracts/workflow";
 import {
   fileBasename,
   isWindowsDrivePath,
@@ -18,6 +19,7 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import type * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
@@ -30,6 +32,7 @@ import {
   WorkflowAgentError,
   type WorkflowAgents,
 } from "./WorkflowAgents.ts";
+import { causeOfMessage } from "./workflowCause.ts";
 
 // A run acts for whoever owns this environment, not for an agent with modes of its own, so the
 // only ceiling on what it starts there is the access the link was paired with.
@@ -57,12 +60,14 @@ type Service = WorkflowAgents["Service"];
 export const make = Effect.gen(function* () {
   const peers = yield* PeerMcpClient.PeerMcpClient;
   const links = yield* PeerLinks.PeerLinks;
+  const sql = yield* SqlClient.SqlClient;
 
   const callPeer = <S extends Schema.Decoder<unknown>>(
     environment: string,
     tool: string,
     success: S,
     args: Record<string, unknown>,
+    workflowCause: WorkflowCause | null = null,
   ) =>
     peers.call({
       environmentId: environment as EnvironmentId,
@@ -70,6 +75,7 @@ export const make = Effect.gen(function* () {
       arguments: args,
       limits: LIMITS,
       success,
+      workflowCause,
     });
 
   const refused = (environment: string, tool: string, error: OrchestratorMcpFailure) =>
@@ -80,8 +86,9 @@ export const make = Effect.gen(function* () {
     tool: string,
     success: S,
     args: Record<string, unknown>,
+    workflowCause?: WorkflowCause | null,
   ) =>
-    callPeer(environment, tool, success, args).pipe(
+    callPeer(environment, tool, success, args, workflowCause).pipe(
       Effect.retry(retried),
       Effect.mapError(
         (error) => new WorkflowAgentError({ reason: refused(environment, tool, error) }),
@@ -198,15 +205,22 @@ export const make = Effect.gen(function* () {
     }
     const outputSchema =
       input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema };
+    const cause = yield* Effect.orDie(causeOfMessage(sql, requestId));
     if (input.thread !== undefined) {
       if (input.launch !== undefined) return yield* launchOnContinue;
-      const sent = yield* call(environment, "t3_thread_send", OrchestratorMcpThreadSendResult, {
-        threadId: input.thread,
-        message: input.prompt,
-        mode: "queue",
-        ...outputSchema,
-        clientRequestId: requestId,
-      });
+      const sent = yield* call(
+        environment,
+        "t3_thread_send",
+        OrchestratorMcpThreadSendResult,
+        {
+          threadId: input.thread,
+          message: input.prompt,
+          mode: "queue",
+          ...outputSchema,
+          clientRequestId: requestId,
+        },
+        cause,
+      );
       return { threadId: sent.threadId, turnId: sent.runId, environment };
     }
     if (input.project === undefined) {
@@ -240,6 +254,7 @@ export const make = Effect.gen(function* () {
         // The thread there says which run it is a step of, and where that run lives.
         workflowRun: { environmentId: here, ...input.origin },
       },
+      cause,
     );
     if (launched.runId === null) {
       return yield* new WorkflowAgentError({

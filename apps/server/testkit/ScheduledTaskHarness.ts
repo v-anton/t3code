@@ -44,6 +44,7 @@ import * as T3ProjectFileLoader from "../src/project/T3ProjectFileLoader.ts";
 import * as WorktreeSetupTracker from "../src/project/WorktreeSetupTracker.ts";
 import * as ProviderRegistry from "../src/provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../src/scheduledTasks/ScheduledTaskService.ts";
+import * as WebhookIngress from "../src/scheduledTasks/WebhookIngress.ts";
 import * as Scheduler from "../src/scheduling/Scheduler.ts";
 import * as SecretRequests from "../src/secrets/SecretRequests.ts";
 import * as ServerSettings from "../src/serverSettings.ts";
@@ -444,5 +445,8 @@ export function makeStubLaunchResult(
 }
 
 export function makeScheduledTaskServiceLayer(options: ScheduledTaskDepsOptions = {}) {
-  return ScheduledTaskService.layer.pipe(Layer.provideMerge(makeScheduledTaskDepsLayer(options)));
+  return ScheduledTaskService.layer.pipe(
+    Layer.provide(WebhookIngress.layer),
+    Layer.provideMerge(makeScheduledTaskDepsLayer(options)),
+  );
 }

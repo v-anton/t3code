@@ -1,14 +1,22 @@
 // oxlint-disable effecttsgo/global-date -- Tests exercise local calendar snooze boundaries.
 import * as DateTime from "effect/DateTime";
-import { RunId, RuntimeRequestId, ThreadId, TurnId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  RunId,
+  RuntimeRequestId,
+  ThreadId,
+  TurnId,
+} from "@t3tools/contracts/baseSchemas";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   canSnooze,
+  canSnoozeUntilPullRequest,
   effectiveSnoozed,
   hasUnseenRunFailure,
   resolveSnoozePresets,
+  snoozeStatusLabel,
   threadWokeAt,
   isThreadWokeUnseen,
   type ThreadSnoozeShell,
@@ -260,6 +268,16 @@ describe("resolveSnoozePresets", () => {
     ).toEqual(["In 3 hours 23:00", "In 6 hours Thu 2:00", "Tomorrow 21:00", "Next week Mon 18:00"]);
   });
 
+  it("offers a pull request wait only when asked, limited to 30 days", () => {
+    const now = new Date(NOW);
+    const offered = (pullRequest: boolean) =>
+      resolveSnoozePresets(now, { pullRequest }).filter((preset) => preset.untilPullRequestChanges);
+    expect(offered(false)).toEqual([]);
+    expect(offered(true).map((preset) => Date.parse(preset.snoozedUntil) - now.getTime())).toEqual([
+      30 * 24 * 60 * 60_000,
+    ]);
+  });
+
   it("drops a today preset once its time passes and moves a weekday on that day to next week", () => {
     // Monday 18:30.
     const now = localDate(2026, 4, 13, 18, 30);
@@ -283,6 +301,50 @@ describe("resolveSnoozePresets", () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+});
+
+describe("waiting for a pull request", () => {
+  const current = EnvironmentId.make("current");
+  const older = EnvironmentId.make("older");
+  const link = {
+    host: "github.com",
+    repository: "example/repo",
+    number: 1,
+    url: "https://github.com/example/repo/pull/1",
+    source: "manual",
+    linkedAt: NOW,
+    snapshot: null,
+    stack: null,
+  } as const;
+  const merged = {
+    ...link,
+    snapshot: {
+      state: "merged",
+      title: "Done",
+      headBranch: "feature",
+      baseBranch: "main",
+      isDraft: false,
+      updatedAt: NOW,
+      syncedAt: NOW,
+    },
+  } as const;
+
+  it.each([
+    ["an open pull request", { environmentId: current, pullRequests: [link] }, true],
+    ["no pull request", { environmentId: current, pullRequests: [] }, false],
+    ["a merged pull request", { environmentId: current, pullRequests: [merged] }, false],
+    ["an older server", { environmentId: older, pullRequests: [link] }, false],
+  ])("a thread with %s: %s", (_, thread, offered) => {
+    expect(canSnoozeUntilPullRequest([thread], (id) => id === current)).toBe(offered);
+  });
+
+  it("says what an open thread waits for instead of the time limit", () => {
+    const snoozed = { snoozedUntil: "2026-04-12T12:00:00.000Z" };
+    expect(snoozeStatusLabel(snoozed, { now: NOW })).toBe("Snoozed, 2d left");
+    expect(snoozeStatusLabel({ ...snoozed, snoozedUntilPullRequest: true }, { now: NOW })).toBe(
+      "Snoozed until pull request changes",
+    );
   });
 });
 
@@ -342,6 +404,14 @@ describe("planThreadUndo snooze restoration", () => {
     });
     expect(planThreadUndo("snooze", snoozedExistingQuestion, { now: NOW })).toEqual([
       { action: "snooze", snoozedUntil: FUTURE_WAKE },
+    ]);
+
+    const waitsForPullRequest = {
+      ...makeShell({ snoozedUntil: FUTURE_WAKE, snoozedAt: SNOOZED_AT }),
+      snoozedUntilPullRequest: true as const,
+    };
+    expect(planThreadUndo("snooze", waitsForPullRequest, { now: NOW })).toEqual([
+      { action: "snooze", snoozedUntil: FUTURE_WAKE, untilPullRequestChanges: true },
     ]);
 
     const expired = makeShell({ snoozedUntil: PAST_WAKE, snoozedAt: SNOOZED_AT });

@@ -1292,6 +1292,7 @@ it.effect("gives outside clients an upload URL on the origin their request reach
             Layer.provideMerge(ServerSecretStore.layer),
             Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-upload-" })),
             Layer.provideMerge(DocumentText.layer),
+            Layer.provideMerge(Sqlite.layerMemory),
             Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
           ),
         ),

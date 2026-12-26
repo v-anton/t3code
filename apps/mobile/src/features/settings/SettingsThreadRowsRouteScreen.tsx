@@ -423,6 +423,7 @@ export function SettingsThreadRowsRouteScreen() {
                   onSetThreadAutoSettle={noop}
                   settlementSupported={false}
                   snoozeSupported={false}
+                  pullRequestSnoozeSupported={false}
                   snoozePresets={undefined}
                   pinningSupported={false}
                   autoSettleOptOutSupported={false}

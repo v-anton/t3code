@@ -2,7 +2,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
 import { threadRuntimeCanArchive } from "./models.ts";
 import type { EnvironmentThreadShell } from "./shell.ts";
-import { canSnooze, effectiveSnoozed } from "./threadSettled.ts";
+import { canSnooze, canSnoozeUntilPullRequest, effectiveSnoozed } from "./threadSettled.ts";
 
 export type ThreadSelectionState =
   | { readonly active: false }
@@ -114,6 +114,7 @@ export interface BulkThreadActionsPlan {
   readonly settle: ReadonlyArray<EnvironmentThreadShell>;
   readonly unsettle: ReadonlyArray<EnvironmentThreadShell>;
   readonly snooze: ReadonlyArray<EnvironmentThreadShell>;
+  readonly snoozeUntilPullRequest: boolean;
   readonly unsnooze: ReadonlyArray<EnvironmentThreadShell>;
   readonly pin: ReadonlyArray<EnvironmentThreadShell>;
   readonly unpin: ReadonlyArray<EnvironmentThreadShell>;
@@ -148,6 +149,7 @@ export function resolveBulkThreadActions(input: {
   readonly now: string;
   readonly settlementEnvironmentIds: ReadonlySet<EnvironmentId>;
   readonly snoozeEnvironmentIds: ReadonlySet<EnvironmentId>;
+  readonly pullRequestSnoozeEnvironmentIds: ReadonlySet<EnvironmentId>;
   readonly pinningEnvironmentIds: ReadonlySet<EnvironmentId>;
   readonly titleRegenerationEnvironmentIds: ReadonlySet<EnvironmentId>;
   readonly canOperateEnvironment: (environmentId: EnvironmentId) => boolean;
@@ -225,6 +227,9 @@ export function resolveBulkThreadActions(input: {
     settle,
     unsettle,
     snooze,
+    snoozeUntilPullRequest: canSnoozeUntilPullRequest(snooze, (environmentId) =>
+      input.pullRequestSnoozeEnvironmentIds.has(environmentId),
+    ),
     unsnooze,
     pin,
     unpin,

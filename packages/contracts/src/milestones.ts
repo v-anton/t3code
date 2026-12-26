@@ -29,7 +29,7 @@ export const MilestoneActor = Schema.Struct({
 });
 export type MilestoneActor = typeof MilestoneActor.Type;
 
-const MilestoneEnvelope = Schema.Struct({
+export const MilestoneEnvelope = Schema.Struct({
   /** Stable for one transition, so publishing it twice is one milestone. */
   id: MilestoneId,
   occurredAt: IsoDateTime,
@@ -56,19 +56,41 @@ const WorkflowRunFields = {
   parentWorkflowRunId: Schema.NullOr(TrimmedNonEmptyString),
 };
 
+export const ThreadRunSettledMilestone = Schema.Struct({
+  ...MilestoneEnvelope.fields,
+  type: Schema.Literal("thread.run_settled"),
+  runId: RunId,
+  outcome: Schema.Literals(["completed", "failed", "interrupted", "cancelled"]),
+});
+
+export const ThreadNeedsInputMilestone = Schema.Struct({
+  ...MilestoneEnvelope.fields,
+  type: Schema.Literal("thread.needs_input"),
+  requestId: RuntimeRequestId,
+  kind: MilestoneInputKind,
+});
+
+export const PullRequestWatchWakeMilestone = Schema.Struct({
+  ...MilestoneEnvelope.fields,
+  type: Schema.Literal("pr.watch_wake"),
+  pullRequests: Schema.Array(ThreadPullRequestKey),
+  outcome: Schema.Literals(["completed", "failed", "cancelled", "updated", "unknown"]),
+  summary: Schema.String,
+  /** The watch ended with this wake, as a merge, a close or a read failure ends it. */
+  watchEnded: Schema.Boolean,
+});
+
+export const WorkflowRunEndedMilestone = Schema.Struct({
+  ...MilestoneEnvelope.fields,
+  ...WorkflowRunFields,
+  type: Schema.Literal("workflow.run_ended"),
+  outcome: Schema.Literals(["completed", "stopped", "skipped", "cancelled"]),
+  detail: Schema.NullOr(Schema.String),
+});
+
 export const MilestoneEvent = Schema.Union([
-  Schema.Struct({
-    ...MilestoneEnvelope.fields,
-    type: Schema.Literal("thread.run_settled"),
-    runId: RunId,
-    outcome: Schema.Literals(["completed", "failed", "interrupted", "cancelled"]),
-  }),
-  Schema.Struct({
-    ...MilestoneEnvelope.fields,
-    type: Schema.Literal("thread.needs_input"),
-    requestId: RuntimeRequestId,
-    kind: MilestoneInputKind,
-  }),
+  ThreadRunSettledMilestone,
+  ThreadNeedsInputMilestone,
   Schema.Struct({
     ...MilestoneEnvelope.fields,
     type: Schema.Literal("thread.input_resolved"),
@@ -90,15 +112,7 @@ export const MilestoneEvent = Schema.Union([
     /** `closed` when the link was closed or replaced with the request still waiting. */
     resolution: Schema.Literals(["sent", "dismissed", "closed"]),
   }),
-  Schema.Struct({
-    ...MilestoneEnvelope.fields,
-    type: Schema.Literal("pr.watch_wake"),
-    pullRequests: Schema.Array(ThreadPullRequestKey),
-    outcome: Schema.Literals(["completed", "failed", "cancelled", "updated", "unknown"]),
-    summary: Schema.String,
-    /** The watch ended with this wake, as a merge, a close or a read failure ends it. */
-    watchEnded: Schema.Boolean,
-  }),
+  PullRequestWatchWakeMilestone,
   Schema.Struct({
     ...MilestoneEnvelope.fields,
     ...WorkflowRunFields,
@@ -134,13 +148,7 @@ export const MilestoneEvent = Schema.Union([
     ...WorkflowRunFields,
     type: Schema.Literal("workflow.run_resumed"),
   }),
-  Schema.Struct({
-    ...MilestoneEnvelope.fields,
-    ...WorkflowRunFields,
-    type: Schema.Literal("workflow.run_ended"),
-    outcome: Schema.Literals(["completed", "stopped", "skipped", "cancelled"]),
-    detail: Schema.NullOr(Schema.String),
-  }),
+  WorkflowRunEndedMilestone,
 ]);
 export type MilestoneEvent = typeof MilestoneEvent.Type;
 
@@ -174,14 +182,17 @@ export const MilestoneFilter = Schema.Struct({
 export type MilestoneFilter = typeof MilestoneFilter.Type;
 
 /** Whether `event` is one `filter` asks for. Each given list must contain the event's value. */
-export const milestoneMatches = (event: MilestoneEvent, filter: MilestoneFilter = {}): boolean =>
+export const milestoneMatches = (
+  event: typeof MilestoneEnvelope.Type & { readonly type: string; readonly workflow?: string },
+  filter: MilestoneFilter = {},
+): boolean =>
   (filter.includeSubagentChildren === true || !event.isSubagentChild) &&
-  (filter.types === undefined || filter.types.includes(event.type)) &&
+  (filter.types === undefined || filter.types.some((type) => type === event.type)) &&
   (filter.projectIds === undefined ||
     (event.projectId !== null && filter.projectIds.includes(event.projectId))) &&
   (filter.threadIds === undefined ||
     (event.threadId !== null && filter.threadIds.includes(event.threadId))) &&
   (filter.workflows === undefined ||
-    ("workflow" in event && filter.workflows.includes(event.workflow))) &&
+    (event.workflow !== undefined && filter.workflows.includes(event.workflow))) &&
   (filter.workflowRunIds === undefined ||
     (event.workflowRunId !== undefined && filter.workflowRunIds.includes(event.workflowRunId)));

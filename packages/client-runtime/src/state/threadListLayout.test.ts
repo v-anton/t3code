@@ -17,6 +17,7 @@ import {
   partitionThreadList,
   resolveThreadGroupHeadingAction,
   resolveThreadSwipeButtons,
+  threadGroupHeadingPermissions,
   threadGroupHeadingsEqual,
   threadListRowsAreEqual,
   threadTitleActions,
@@ -231,6 +232,35 @@ describe("buildThreadListItems", () => {
       "group:snoozed:group-b:true:true",
       `${settledOpen!.id}:end=true:active=true:wake=false:div=false`,
     ]);
+  });
+
+  it("lets a group wait for pull requests only when every thread under it can", () => {
+    const group = { id: "group-a", name: "Alpha" };
+    const environments = new Set([active!.environmentId, working!.environmentId]);
+    const open = pinned!.pullRequests;
+    const offered = (pullRequests: typeof open, supported = environments) => {
+      const { groupHeadings } = buildThreadListItems({
+        threads: [
+          { ...active!, group, pullRequests },
+          { ...working!, group, pullRequests: open },
+        ],
+        environmentId: null,
+        searchQuery: "",
+        now: NOW,
+      });
+      return threadGroupHeadingPermissions({
+        heading: groupHeadings![0]!.heading,
+        canOperate: () => true,
+        canTriage: () => true,
+        pinningEnvironmentIds: environments,
+        settlementEnvironmentIds: environments,
+        snoozeEnvironmentIds: environments,
+        pullRequestSnoozeEnvironmentIds: supported,
+      }).canSnoozeUntilPullRequest;
+    };
+    expect(offered(open)).toBe(true);
+    expect(offered([])).toBe(false);
+    expect(offered(open, new Set())).toBe(false);
   });
 
   it("sorts pinned and active threads once per shell update for move order and layout", () => {

@@ -42,6 +42,7 @@ import {
   toggleThreadSelection,
   type ThreadSelectionState,
 } from "@t3tools/client-runtime/state/thread-selection";
+import type { SnoozeChoice } from "@t3tools/client-runtime/state/thread-settled";
 import {
   filterSearchableThreads,
   groupProjectIdsByEnvironment,
@@ -407,6 +408,7 @@ const rowContent: NonNullable<ListDataSourceConfig<Rows>["isContentEqualByType"]
     left.data.canPin === right.data.canPin &&
     left.data.canSettle === right.data.canSettle &&
     left.data.canSnooze === right.data.canSnooze &&
+    left.data.canSnoozeUntilPullRequest === right.data.canSnoozeUntilPullRequest &&
     left.data.snoozePresetSettings === right.data.snoozePresetSettings &&
     left.data.newThreadDestinations === right.data.newThreadDestinations &&
     left.data.sidebarPane === right.data.sidebarPane,
@@ -1166,6 +1168,7 @@ function ChatsContent() {
         now,
         settlementEnvironmentIds,
         snoozeEnvironmentIds,
+        pullRequestSnoozeEnvironmentIds: listEnvironments.pullRequestSnoozeEnvironmentIds,
         pinningEnvironmentIds: listEnvironments.pinningEnvironmentIds,
         titleRegenerationEnvironmentIds: listEnvironments.titleRegenerationEnvironmentIds,
         canOperateEnvironment: (environmentId) =>
@@ -1180,6 +1183,7 @@ function ChatsContent() {
       now,
       settlementEnvironmentIds,
       snoozeEnvironmentIds,
+      listEnvironments.pullRequestSnoozeEnvironmentIds,
       listEnvironments.pinningEnvironmentIds,
       listEnvironments.titleRegenerationEnvironmentIds,
       operateScopes,
@@ -1297,6 +1301,8 @@ function ChatsContent() {
         providerInstance: resolveProviderInstance(thread),
         settlementSupported: settlementEnvironmentIds.has(environmentId),
         snoozeSupported: snoozeEnvironmentIds.has(environmentId),
+        pullRequestSnoozeSupported:
+          listEnvironments.pullRequestSnoozeEnvironmentIds.has(environmentId),
         snoozePresets: listEnvironments.snoozePresetsByEnvironmentId.get(environmentId),
         pinningSupported: listEnvironments.pinningEnvironmentIds.has(environmentId),
         autoSettleOptOutSupported:
@@ -1541,6 +1547,7 @@ function ChatsContent() {
               pinningEnvironmentIds: listEnvironments.pinningEnvironmentIds,
               settlementEnvironmentIds,
               snoozeEnvironmentIds,
+              pullRequestSnoozeEnvironmentIds: listEnvironments.pullRequestSnoozeEnvironmentIds,
             }),
             snoozePresetSettings: listEnvironments.snoozePresetsByEnvironmentId.get(
               entry.heading.environmentIds[0]!,
@@ -1792,7 +1799,7 @@ function ChatsContent() {
     void Actions.unsettleThreads(bulkPlan.unsettle);
   };
   const handleBulkSnooze = useCallback(
-    (snoozedUntil: string) => {
+    (choice: SnoozeChoice) => {
       const current = latestBulkStateRef.current;
       if (
         !current.selectionMode ||
@@ -1802,7 +1809,7 @@ function ChatsContent() {
         return;
       }
       cancelSelection();
-      void Actions.snoozeThreads(current.bulkPlan.snooze, snoozedUntil);
+      void Actions.snoozeThreads(current.bulkPlan.snooze, choice);
     },
     [cancelSelection],
   );

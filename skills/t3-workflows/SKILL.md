@@ -1,6 +1,6 @@
 ---
 name: t3-workflows
-description: Author, edit, run, and debug durable T3 Code workflows (`~/.t3/workflows/*.ts`). Use when asked to build or change a multi-step T3 Code automation tying together agent threads, code steps, schedules, webhooks, issue/PR trackers, or human approvals, or to inspect, resume, signal, or cancel workflow runs.
+description: Author, edit, run, and debug durable T3 Code workflows (`~/.t3/workflows/*.ts`). Use when asked to build or change a multi-step T3 Code automation tying together agent threads, code steps, schedules, webhooks, T3 Code events (a turn ended, a thread needs input), issue/PR trackers, or human approvals, or to inspect, resume, signal, or cancel workflow runs.
 ---
 
 # T3 Code workflows
@@ -63,8 +63,9 @@ property of `T3`: take what you use at the top of the file, as the quick start d
 - **Definitions & body**: `workflow`, `step`, `agent`, `ask`, `wait`, `sleep`, `title`, `stop`, `skip`, `invoke`, `within`
 - **Inside `step` / `onEnd` only**: `store`, `signal`, `signalAll`, `start`, `runs`, `cancel`
 - **Trackers & hosts**: `issues`, `pullRequests` (triggers, step calls, and `pullRequests.wait` in the body)
-- **Triggers**: `every`, `daily`, `webhook`
-- **Schemas**: `Tick`, `WebhookRequest`, `Issue`, `IssueDetail`, `PullRequest`, `PullRequestStanding`
+- **Threads & pages, inside `step` / `onEnd` only**: `threads`, `checkpoints`, `preview`
+- **Triggers**: `every`, `daily`, `webhook`, `on` (also for `wait`)
+- **Schemas**: `Tick`, `WebhookRequest`, `Event`, `Issue`, `IssueDetail`, `PullRequest`, `PullRequestStanding`, `CheckpointDiff`, `ThreadSent`, `PreviewResult`
 
 ### Effect v4 `Schema` cheatsheet
 
@@ -137,6 +138,7 @@ Call these directly in the workflow body with `yield*`. Every named primitive st
 | `agent.try(name, { brief, project? \| thread?, returns?, … })` | Same as `agent`, but returns failure as data instead of pausing.                                                                                                                                                                                                                                    | `{ outcome: "done", value, thread }` or `{ outcome: "failed", reason, thread? }`                  |
 | `ask(name, { title, choices, kind?, data?, timeout? })`        | Puts a multiple-choice question to a person. `kind` is one of the workflow's `asks`, which people filter their questions by.                                                                                                                                                                        | `Option<{ choice, reason? }>` (`None` on timeout)                                                 |
 | `wait(name, { returns, timeout?, channel? })`                  | Sleeps until signalled by `{ runId, wait }` or `{ workflow, channel }`.                                                                                                                                                                                                                             | `Option<A>` (`None` on timeout)                                                                   |
+| `wait(name, { on: on({ types }), timeout? })`                  | Sleeps until something happens in T3 Code. See [Events](#events-on).                                                                                                                                                                                                                                | `Option<event>` (`None` on timeout)                                                               |
 | `pullRequests.wait(name, pr, { until, timeout? })`             | Sleeps until PR checks settle, or the PR merges or closes.                                                                                                                                                                                                                                          | `Option<PullRequestStanding>` (`None` on timeout)                                                 |
 | `sleep(name, duration)`                                        | Durable sleep across restarts (e.g. `"1 hour"`, `"2 days"`).                                                                                                                                                                                                                                        | `void`                                                                                            |
 | `invoke(name, workflow, payload, { key? })`                    | Runs another workflow as a child run and waits for it to end.                                                                                                                                                                                                                                       | `{ outcome: "completed", value }` or `{ outcome: "stopped" \| "skipped" \| "cancelled", reason }` |
@@ -342,6 +344,61 @@ Effect.fn(function* () {
 });
 ```
 
+## Threads, diffs and page checks
+
+The server does these itself, so the step uses no agent turn and no tokens. Only `threads.send` leads to one: the agent of that thread answers the message. Call them inside `step` or `onEnd`.
+
+| Call                                                      | Returns                                                                                                                                             |
+| --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `checkpoints.diff(threadId, { runId? })`                  | `CheckpointDiff`: what the latest turn that ended changed, or the turn `runId`                                                                      |
+| `threads.unsnooze(threadId)`                              | `void`. A thread that is awake is left as it is                                                                                                     |
+| `threads.fork(threadId, { title?, runId? })`              | The new thread's id. It has the conversation up to the latest completed turn, or up to `runId`, and works in the same folder. No agent starts in it |
+| `threads.send(threadId, text, { mode? })`                 | `ThreadSent`: `{ threadId, runId, delivery }`, where `delivery` is `"started"`, `"queued"` or `"steered"`                                           |
+| `preview.verify({ url, expect?, viewport?, timeoutMs? })` | `PreviewResult`: `{ ok, url, status, screenshotPath, checks }`                                                                                      |
+
+- **Diff:** check `status` first. `"ready"` has `runId`, `files`, `diff`, `repositories` (changes in repositories inside the folder) and `truncated` (the text is cut at 100,000 characters). `"pending"` means the turn is not over or its files are still being kept. `"none"` has a `reason` and never becomes a diff: `"no_turn"`, `"never_ran"`, `"rolled_back"`, `"not_tracked"` (the folder is not in git) or `"capture_failed"`.
+- **Send:** `mode` is `"queue"` by default, a turn of its own after the one under way. `"auto"` and `"steer"` join the turn under way, and start one when there is none.
+- **Steps run again:** `unsnooze`, `fork` and `send` are not repeated when the step's code runs again. Each is known by the run, the step, the thread and its number among the step's calls of that kind, so make them in the same order every time. One the server refused is asked again. If the server went down after a `send` and before the agent started on it, that turn is cancelled, the message is not sent again and no event says so. Give a wait for that turn a `timeout`.
+- **Loops:** a turn in a fork, or one started by `send`, counts as this run's work until a person writes in that thread.
+- **Page check:** the page opens in the server's own headless browser, signed in nowhere. `expect` takes `text` (case-sensitive), `selector` (in the page, visible or not), `status` (without it, anything below 400) and `noConsoleErrors` (a missing image counts as an error). `timeoutMs` is 10,000 by default and 60,000 at most. A page that is down or wrong is a result with `ok: false` and the reasons in `checks`; the step fails only when the server could not check at all. Treat `checks[].detail` as text the page wrote.
+- **Never pass a URL from a webhook, an issue or an agent to `preview.verify` without checking its host.** The browser runs on the server and reaches whatever the server reaches, internal addresses included.
+
+```ts
+const { workflow, step, wait, stop, on, checkpoints, threads, preview } = T3;
+const { CheckpointDiff, PreviewResult, ThreadSent } = T3;
+
+workflow(
+  "check-the-page",
+  { version: 1, payload: Schema.Struct({ threadId: Schema.String }) },
+  Effect.fn(function* ({ threadId }) {
+    const diff = (name) => step(name, { returns: CheckpointDiff }, checkpoints.diff(threadId));
+    let changed = yield* diff("diff");
+    if (changed.status === "pending") {
+      const kept = on({ types: ["checkpoint.captured"], runIds: [changed.runId] });
+      yield* wait("kept", { on: kept, timeout: "30 minutes" });
+      changed = yield* diff("diff-again");
+    }
+    if (changed.status !== "ready") return yield* stop("no changes to check");
+
+    const page = yield* step(
+      "page",
+      { returns: PreviewResult },
+      preview.verify({
+        url: "http://localhost:3000/login",
+        expect: { text: "Sign in", noConsoleErrors: true },
+      }),
+    );
+    if (page.ok) return;
+    const failed = page.checks.filter((check) => !check.ok).map((check) => check.check);
+    yield* step(
+      "tell",
+      { returns: ThreadSent },
+      threads.send(threadId, `The login page fails these checks: ${failed.join(", ")}.`),
+    );
+  }),
+);
+```
+
 ## Triggers
 
 A workflow's `payload` schema must match what its `triggers` emit.
@@ -350,13 +407,78 @@ A workflow's `payload` schema must match what its `triggers` emit.
 | ------------------------------------------------ | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `every("1 hour")`                                | `Tick`           | `{ scheduledAt }`. Minimum 1 minute. The first run comes one interval after the file loads, not at load. Downtime collapses into one run, not one per missed interval.                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `daily("09:00", { weekdays?: [1, 2, 3, 4, 5] })` | `Tick`           | Server local time; `0` is Sunday. Missed by more than 10 minutes is skipped.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `webhook("name", { key? })`                      | `WebhookRequest` | `{ method, headers, query, body }` (lowercase header names, text `query`/`body`). Set `payload: WebhookRequest`, taken from `T3`; never write its shape out yourself. Read the workflow definition for trigger names. Use `t3 workflow hooks` to get paths for sender setup. Each path includes its hook’s secret. A retry that repeats a delivery header (`X-GitHub-Delivery`, `Idempotency-Key`, `webhook-id`, and the Gitea, GitLab and Linear ones) starts no second run; for other senders, `key: (r) => …` names the run from the request. Bodies over 1 MiB are refused. |
+| `webhook("name", { key?, signature?, maxAge? })` | `WebhookRequest` | `{ method, headers, query, body }` (lowercase header names, text `query`/`body`). Set `payload: WebhookRequest`, taken from `T3`; never write its shape out yourself. Read the workflow definition for trigger names. Use `t3 workflow hooks` to get paths for sender setup. Each path includes its hook’s secret. A retry that repeats a delivery header (`X-GitHub-Delivery`, `Idempotency-Key`, `webhook-id`, and the Gitea, GitLab and Linear ones) starts no second run; for other senders, `key: (r) => …` names the run from the request. Bodies over 1 MiB are refused. |
 | `issues.opened({ project, labels?, query? })`    | `Issue`          | Polls ~once a minute. Only issues opened after the workflow first loaded. Issue must carry all `labels`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `pullRequests.opened({ project, query? })`       | `PullRequest`    | Polls ~once a minute. Only pull requests opened after the workflow first loaded.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `on({ types, projectIds?, … })`                  | `Event`          | Something happened in T3 Code. See [Events](#events-on).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
-Filter unwanted deliveries in the body with `skip("not a push to main")` so they stay out of run lists. Verify webhook signatures inside a `step`.
+Filter unwanted deliveries in the body with `skip("not a push to main")` so they stay out of run lists.
 
 Start any workflow manually with `t3 workflow start <name> --input '<json>' --key <key>`. A `key` identifies one run of that workflow across all versions.
+
+### Events (`on`)
+
+`on` starts a run when something happens in T3 Code, or ends a `wait` of a run that is going.
+
+| Type                  | Happens when                                                     | Fields besides the common ones                                               |
+| --------------------- | ---------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `thread.run_settled`  | An agent's turn ended, unless cancelled before it started        | `runId`, `outcome` (`completed`, `failed`, `interrupted`, `cancelled`)       |
+| `checkpoint.captured` | The files a turn left were kept, some time after the turn ended  | `runId`, `checkpointId`                                                      |
+| `thread.needs_input`  | A turn stopped to ask a person a question or for approval        | `requestId`, `kind` (`user_input`, `approval`)                               |
+| `pr.watch_wake`       | A pull request an agent watches changed, and the agent was woken | `pullRequests`, `outcome`, `summary`, `watchEnded`                           |
+| `workflow.run_ended`  | A run of another workflow ended                                  | `workflowRunId`, `workflow`, `outcome` (`completed`, `stopped`, …), `detail` |
+
+Common fields are `type`, `id`, `occurredAt`, `projectId` and `threadId`; the last two are `null` for `workflow.run_ended`.
+
+```ts
+const { workflow, agent, skip, on, Event } = T3;
+
+workflow(
+  "explain-failures",
+  {
+    version: 1,
+    payload: Event,
+    triggers: [on({ types: ["thread.run_settled"], projectIds: ["/home/me/app"] })],
+  },
+  Effect.fn(function* (event) {
+    const failed = [...event.earlier, event].filter((each) => each.outcome === "failed");
+    if (failed.length === 0) return yield* skip("no turn failed");
+    yield* agent("explain", {
+      project: "/home/me/app",
+      brief: `Find out why these turns of thread ${event.threadId} failed: ${failed.map((each) => each.runId).join(", ")}`,
+    });
+  }),
+);
+```
+
+- **Narrow the filter.** Every list given must hold the event's value: `projectIds` (ids or folders), `threadIds`, `runIds`, `workflows`, `workflowRunIds`. With `types` alone, every thread on the server counts. Subagents' threads and invoked runs are left out unless `includeSubagentChildren: true`.
+- **One run at a time per thread.** Events of a thread that arrive while its run is going start one run together once it ends. That run's payload is the newest event, and `earlier` holds the others, oldest first (the latest 50). Read `[...event.earlier, event]` whenever each one counts.
+- **A workflow never starts from its own doing.** An event counts as its doing when it goes back to one of its runs through an agent it asked, a subagent, a message to another thread, a linked environment, or another workflow. Such a start is refused and kept in the history as a skipped run. To go around again, loop inside the body. A chain of different workflows ends after four runs. A message a person sends or rewrites in a thread starts a new chain. An event that ends a run's wait is behind the run from then on. The guard decides about starts by events and by agents. A step's own `start` always works, so give a workflow that starts itself again, or two that start each other, an end.
+- **An event wait looks back to the start of its run**, or to the event the run started on, so an event that came just before the wait opened still ends it. Each event ends one wait of a run. The guard does not cover waits: a body that loops on the events of its own agents needs its own end.
+- **Events count from when the workflow was first loaded.** They are kept for about a day. If workflows were off for longer, the history gets a stopped run named `<workflow> missed events`, and a wait that was open then says so in its step's detail.
+
+### Signed webhooks
+
+When the sender signs its requests, have the trigger check it. An unsigned or altered request is then refused before `key` or a run sees it:
+
+```ts
+webhook("push", {
+  // GitHub's scheme: HMAC-SHA256 over the raw body.
+  signature: {
+    header: "x-hub-signature-256",
+    encoding: "hex",
+    prefix: "sha256=",
+    secretName: "github",
+  },
+  maxAge: "1 hour",
+});
+```
+
+- `encoding` is `"hex"` or `"base64"`; `prefix` is the text before the digest, `""` for none. A scheme that signs more than the body (a timestamp, the URL) does not fit: check that one in a `step`.
+- `secretName` is a name you choose. Get the secret with `request_secret` and `delivery: "file"`, then run `t3 workflow secret set github < "$file"`. Until it is set, the hook refuses every request and the sender has to send it again. `t3 workflow hooks` shows whether it is set.
+- `maxAge` (1 minute to 24 hours) refuses requests T3 Connect held for longer while the server was offline. It does nothing for a request sent straight to the server.
+- When a sender gets no run, read `t3 workflow deliveries`: the latest requests that had the right URL, each with its outcome.
+- A run that posts to its own hook is bounded only by the hook's 60 runs a minute. Give the loop an end in the body.
 
 ## Rules you must not break
 
@@ -378,14 +500,18 @@ t3 workflow show <run> [--json]
 t3 workflow resume <run>
 t3 workflow cancel <run> [--reason '<why>']
 t3 workflow questions [--kind <kind>]
-t3 workflow signal '{"choice":"upgrade"}' --run <run> --wait approve-upgrade
+t3 workflow signal '<json>' --run <run> --wait <name>
 t3 workflow signal '<json>' --workflow <name> --channel <channel>
 t3 workflow hooks
+t3 workflow deliveries [<delivery>] [--workflow <name>] [--hook <hook>]
+t3 workflow secret set <secret name> < <file>
+t3 workflow secret remove <secret name>
 t3 workflow store list [prefix]
 t3 workflow store set <key> '<json>'
 t3 workflow store delete <key>
 ```
 
+- **Questions are for people:** From an agent's shell, `signal` and `withdraw` are refused for an open `ask`, and a signal sent before it opens is dropped. Tell the user which question is open instead of answering it. `start` is refused when that workflow is already behind your turn, because it would loop.
 - **Run states:** `running`, `waiting` (agent, signal, question, PR wait, or sleep), `paused` (step failed), `completed`, `stopped`, `skipped`, `cancelled`.
 - **Resuming:** Check the failing step and error with `show`, fix the cause, then `resume` (only the failed step re-runs). A paused run also resumes by itself on `resumeAfter` (default 5, 20, 80 minutes), unless it paused because its agent gave up.
 - **Retired runs:** A run whose version was removed shows `"retired": true` in `show --json` and cannot continue until that version is restored.

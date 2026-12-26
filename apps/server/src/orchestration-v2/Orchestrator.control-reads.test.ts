@@ -3846,7 +3846,7 @@ it.effect("queues a send behind a run whose instance was removed", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("refuses a live question answer keyed by an unknown question id", () =>
+it.effect("refuses a live answer to an unknown question id, and keeps who gave a blank one", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -3978,6 +3978,21 @@ it.effect("refuses a live question answer keyed by an unknown question id", () =
     assert.isTrue(Result.isFailure(result));
     assert.equal((yield* projections.getRuntimeRequest(threadId, requestId))?.status, "pending");
     assert.deepEqual(yield* outbox.listByCommandId(commandId), []);
+
+    yield* orchestrator.dispatch({
+      type: "runtime-request.respond",
+      commandId: CommandId.make("respond-blank"),
+      threadId,
+      requestId,
+      answers: { [questionId]: [] },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const { messages } = yield* projections.getThreadRecords(threadId, ["messages"]);
+    assert.deepEqual(
+      messages.map(({ createdBy, text }) => ({ createdBy, text })),
+      [{ createdBy: "user", text: "None selected" }],
+    );
   }).pipe(Effect.provide(layerTest)),
 );
 

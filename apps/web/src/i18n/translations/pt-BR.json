@@ -738,6 +738,7 @@
   "d3136d981487784d": "Seu DNS ou firewall pode estar bloqueando o T3 Connect. Tente outra rede, como outro Wi-Fi ou dados móveis.",
   "6fe2a1d2cdd2b639": "Ele pode estar sobrecarregado, em repouso ou fora da rede.",
   "94bf1f38fc8b649e": [["host"], " não confirmou a mensagem em 60 segundos."],
+  "4effa4bc83da6a53": "Este ambiente não consegue despertar uma thread quando o pull request dela muda. Atualize o T3 Code nele.",
   "43f8b64a91308514": "URL do Git",
   "6e7f53f8debf9323": "URL",
   "ea08b989910e23f7": "Digite o nome completo no formato proprietário/repositório.",
@@ -1192,11 +1193,14 @@
   "b5943dd2cffc2eaa": "Hoje à noite",
   "e1196451c6b504c9": "Amanhã",
   "504971142f6036b6": "Na próxima semana",
+  "f4558930bb14d881": "Até o pull request mudar",
   "cba52a6b34d8905d": "Indefinidamente",
+  "885d770fe90e6edf": "PR",
   "2f6c81d757321d23": "agora",
   "8d962e28492f3fd6": [["minutes"], " min"],
   "410d2dafa1c24692": [["hours"], "h"],
   "82e06f1c9780e8ed": [["days"], "d"],
+  "a14e7d77f271bd6a": "Adiada até o pull request mudar",
   "758efd84eae21704": [
     [
       "kind",

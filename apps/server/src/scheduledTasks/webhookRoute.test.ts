@@ -9,7 +9,6 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Etag from "effect/http/Etag";
 import * as HttpPlatform from "effect/http/HttpPlatform";
 import * as HttpRouter from "effect/http/HttpRouter";
@@ -30,11 +29,19 @@ import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { webhook, WebhookRequest } from "../workflows/triggers.ts";
+import { workflow } from "../workflows/workflow.ts";
+import { WorkflowAgents } from "../workflows/WorkflowAgents.ts";
+import * as WorkflowEngine from "../workflows/WorkflowEngine.ts";
+import * as WorkflowHooks from "../workflows/WorkflowHooks.ts";
 import * as Workflows from "../workflows/Workflows.ts";
 import { makeScheduledTaskServiceLayer } from "../../testkit/ScheduledTaskHarness.ts";
+import { layerWorkflowHooks } from "../../testkit/WorkflowHooksHarness.ts";
 import * as RelayDeliveryProof from "./RelayDeliveryProof.ts";
 import {
   ScheduledTaskService,
+  ScheduledTaskWebhookOrigin,
   type WebhookTriggerRequest,
   type WebhookTriggerResult,
 } from "./ScheduledTaskService.ts";
@@ -87,6 +94,7 @@ const makeWebhookRouteHarness = (
   trigger: (
     request: WebhookTriggerRequest,
   ) => Effect.Effect<WebhookTriggerResult, ScheduledTaskError>,
+  workflows?: Workflows.Workflows["Service"],
 ) =>
   Effect.gen(function* () {
     const clock = yield* Clock.Clock;
@@ -120,19 +128,23 @@ const makeWebhookRouteHarness = (
 
     const layerWorkflows = Layer.succeed(
       Workflows.Workflows,
-      Workflows.Workflows.of({
-        ...Workflows.off,
-        deliver: (delivery) =>
-          Effect.sync(() => {
-            workflowDeliveries.push(delivery);
-            return delivery.token === "tok" ? Option.some({ runId: "run-1" }) : Option.none();
-          }).pipe(
-            Effect.filterOrFail(
-              () => delivery.token !== "busy",
-              () => new Workflows.WorkflowHookBusyError({ hook: "push" }),
-            ),
-          ),
-      }),
+      workflows ??
+        Workflows.Workflows.of({
+          ...Workflows.off,
+          deliver: (delivery) =>
+            Effect.sync(() => {
+              workflowDeliveries.push(delivery);
+              if (delivery.token === "busy")
+                return { _tag: "rate_limited", outcome: "rate_limited" };
+              if (delivery.token !== "tok") return { _tag: "not_found" };
+              return {
+                _tag: "accepted",
+                deliveryId: ScheduledTaskWebhookDeliveryId.make("delivery:1"),
+                outcome: "accepted",
+                runId: "run-1",
+              };
+            }),
+        }),
     );
 
     const seedContext = yield* Layer.build(Layer.mergeAll(layerSecretStore, layerEnvironment)).pipe(
@@ -197,15 +209,140 @@ describe("webhook route", () => {
         expect(tasks).toBe(0);
         expect(workflowDeliveries[0]).toMatchObject({
           hookId: "wf-inbound.push",
-          request: {
-            method: "POST",
-            query: "a=1",
-            body: "hello",
-            headers: { "x-delivery": "d1" },
-          },
+          method: "POST",
+          query: "a=1",
+          bodyText: "hello",
+          headers: { "x-delivery": "d1" },
         });
       }),
     ),
+  );
+
+  // On the real clock, which the engine polls, retries and shuts down by.
+  it.live("a workflow's hook refuses what its file rules out before its key is read", () =>
+    Effect.gen(function* () {
+      const keyed: Array<string> = [];
+      const signed = workflow(
+        "signed",
+        {
+          version: 1,
+          payload: WebhookRequest,
+          triggers: [
+            webhook("push", {
+              signature: {
+                header: "X-Hub-Signature-256",
+                encoding: "hex",
+                prefix: "sha256=",
+                secretName: "github",
+              },
+              maxAge: "1 hour",
+              key: (request) => void keyed.push(request.body),
+            }),
+          ],
+        },
+        (request) => Effect.succeed(request.body),
+      );
+      const server = yield* Layer.build(
+        WorkflowEngine.layer([signed]).pipe(
+          Layer.provide(
+            Layer.succeed(WorkflowAgents, {
+              start: () => Effect.die("no step here starts an agent"),
+              result: () => Effect.never,
+              interrupt: () => Effect.succeed("ended"),
+            }),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              ScheduledTaskWebhookOrigin,
+              Effect.succeed({ relayHookBaseUrl: "https://relay.example.test/v1/hooks/key" }),
+            ),
+          ),
+          Layer.provideMerge(layerWorkflowHooks),
+          Layer.provide(SqlitePersistence.layerMemory),
+          Layer.provide(Layer.merge(NodeServices.layer, PlatformNodeCrypto.layer)),
+        ),
+      );
+      const workflows = Context.get(server, Workflows.Workflows);
+      const hooks = Context.get(server, WorkflowHooks.WorkflowHooks);
+      const { handler, environmentId } = yield* makeWebhookRouteHarness(
+        () => Effect.succeed({ _tag: "not_found" }),
+        workflows,
+      );
+      const [hook] = yield* workflows.hooks;
+      expect(hook?.signingSecret).toEqual({ name: "github", isSet: false });
+      const { path } = hook!;
+      expect(hook?.url).toBe(path.replace("/api/hooks", "https://relay.example.test/v1/hooks/key"));
+      // GitHub's published example of a signature.
+      const example = {
+        "x-hub-signature-256":
+          "sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17",
+      };
+      const send = Effect.fnUntraced(function* (
+        headers: Record<string, string> = {},
+        { body = "Hello, World!", to = path } = {},
+      ) {
+        const response = yield* Effect.promise(() =>
+          handler(post(to, body, { ...example, ...headers })),
+        );
+        return [response.status, yield* Effect.promise(() => response.json())] as const;
+      });
+      const relayed = Effect.fnUntraced(function* (deliveryId: string, hoursAgo: number) {
+        const now = yield* DateTime.now;
+        const receivedAt = DateTime.formatIso(DateTime.subtract(now, { hours: hoursAgo }));
+        const hookId = "wf-signed.push";
+        return {
+          "x-t3-relay-delivery-id": deliveryId,
+          "x-t3-relay-received-at": receivedAt,
+          "x-t3-relay-delivery": yield* relayProof({
+            environmentId,
+            deliveryId,
+            receivedAt,
+            hookId,
+          }),
+        };
+      });
+      const refused = [401, { error: "invalid_signature" }];
+      const run = [202, { runId: expect.any(String) }];
+
+      expect(yield* send()).toEqual(refused);
+      yield* hooks.setSecret("github", "It's a Secret to Everybody");
+      expect((yield* workflows.hooks)[0]?.signingSecret).toEqual({ name: "github", isSet: true });
+      expect(yield* send()).toEqual(run);
+      expect(yield* send({}, { body: "Hello, World?" })).toEqual(refused);
+
+      const { "x-t3-relay-delivery": _proof, ...forged } = yield* relayed("relay-1", 2);
+      expect(yield* send(forged)).toEqual(run);
+      expect(yield* send(yield* relayed("relay-1", 2))).toEqual([
+        410,
+        { error: "delivery_too_old" },
+      ]);
+
+      const held = yield* relayed("relay-2", 0.5);
+      expect(yield* send(held, { to: `${path}x` })).toEqual([404, { error: "hook_not_found" }]);
+      const started = yield* send(held);
+      expect(started).toEqual(run);
+      expect(yield* send(held)).toEqual(started);
+      const { "x-t3-relay-delivery": _held, ...copied } = held;
+      expect(yield* send(copied)).not.toEqual(started);
+
+      expect(keyed).toEqual(Array.from({ length: 4 }, () => "Hello, World!"));
+      const log = (yield* hooks.deliveries({ workflow: "signed" })).map(
+        ({ id, outcome, runId, error }) => [
+          outcome,
+          id.startsWith("delivery:relay:") ? id : "direct",
+          runId === null ? error : "a run",
+        ],
+      );
+      expect(log.toSorted()).toEqual([
+        ["accepted", "delivery:relay:relay-2", "a run"],
+        ["accepted", "direct", "a run"],
+        ["accepted", "direct", "a run"],
+        ["accepted", "direct", "a run"],
+        ["expired", "delivery:relay:relay-1", null],
+        ["rejected_signature", "direct", null],
+        ["rejected_signature", "direct", "The signing secret is not set."],
+      ]);
+    }).pipe(Effect.scoped),
   );
 
   it.effect("trusts the relay's delivery id and receive time only with its signed proof", () =>

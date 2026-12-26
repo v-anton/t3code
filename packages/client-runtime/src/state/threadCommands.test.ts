@@ -106,6 +106,8 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
   readonly loadEarlier?: () => Effect.Effect<ThreadHistoryController.ThreadHistoryLoadEarlierResult>;
   readonly reconcilePendingWork?: (threadId: ThreadId) => Effect.Effect<void>;
   readonly connected?: boolean;
+  /** A server from before a snooze could wait for a pull request. */
+  readonly olderServer?: boolean;
   /** Shared between harnesses to stand in for a restart. */
   readonly storage?: { value: string | null };
   /** Another tab's writes to `storage`. */
@@ -130,6 +132,11 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
       [ORCHESTRATION_V2_WS_METHODS.getThreadFamily]: (input: { threadId: ThreadId }) =>
         options?.family?.(input) ?? Effect.die("unused"),
     },
+    initialConfig: Effect.succeed({
+      environment: {
+        capabilities: options?.olderServer ? {} : { threadSnoozeUntilPullRequest: true },
+      },
+    }),
   } as unknown as RpcSession);
   const session = yield* SubscriptionRef.make(
     options?.connected === false ? Option.none<RpcSession>() : liveSession,
@@ -380,8 +387,16 @@ describe("remote thread lifecycle commands", () => {
   const actions = [
     ["settle", {}, { settledOverride: "settled", pinnedAt: null, snoozedUntil: null }],
     ["unsettle", { reason: "user" }, { settledOverride: "active", settledAt: null }],
-    ["snooze", { snoozedUntil: "2099-01-01T00:00:00.000Z" }, { snoozedUntil: FUTURE }],
-    ["unsnooze", { reason: "user" }, { snoozedUntil: null, snoozedAt: null }],
+    [
+      "snooze",
+      { snoozedUntil: "2099-01-01T00:00:00.000Z", untilPullRequestChanges: true },
+      { snoozedUntil: FUTURE, snoozedUntilPullRequest: true },
+    ],
+    [
+      "unsnooze",
+      { reason: "user" },
+      { snoozedUntil: null, snoozedAt: null, snoozedUntilPullRequest: undefined },
+    ],
     ["pin", { orderKey: "a" }, { pinnedAt: expect.any(Object), pinOrderKey: "a" }],
     ["unpin", {}, { pinnedAt: null, pinOrderKey: null }],
     ["setAutoSettle", { enabled: false }, { autoSettleDisabledAt: expect.any(Object) }],
@@ -406,7 +421,7 @@ describe("remote thread lifecycle commands", () => {
                 ? { settledOverride: "settled" as const, settledAt: NOW }
                 : {}),
               ...(action === "unsnooze" || action === "settle" || action === "pin"
-                ? { snoozedUntil: FUTURE, snoozedAt: NOW }
+                ? { snoozedUntil: FUTURE, snoozedAt: NOW, snoozedUntilPullRequest: true as const }
                 : {}),
               ...(action === "unpin" || action === "settle"
                 ? { pinnedAt: NOW, pinOrderKey: "a" }
@@ -567,7 +582,11 @@ describe("settle and snooze while the environment is offline", () => {
   const target = { environmentId: ENVIRONMENT_ID, input: { threadId: THREAD_ID } };
   const snooze = {
     environmentId: ENVIRONMENT_ID,
-    input: { threadId: THREAD_ID, snoozedUntil: "2099-01-01T00:00:00.000Z" },
+    input: {
+      threadId: THREAD_ID,
+      snoozedUntil: "2099-01-01T00:00:00.000Z",
+      untilPullRequestChanges: true as const,
+    },
   };
   const undo = {
     environmentId: ENVIRONMENT_ID,
@@ -592,9 +611,13 @@ describe("settle and snooze while the environment is offline", () => {
   });
 
   it.effect.each([
-    ["settle", { settledOverride: "settled" }],
-    ["snooze", { snoozedUntil: FUTURE }],
-  ] as const)("shows a %s at once and sends it once the shell is live", ([action, shown]) =>
+    ["settle", { settledOverride: "settled" }, {}],
+    [
+      "snooze",
+      { snoozedUntil: FUTURE, snoozedUntilPullRequest: true },
+      { untilPullRequestChanges: true },
+    ],
+  ] as const)("shows a %s at once and sends it once the shell is live", ([action, shown, sent]) =>
     Effect.gen(function* () {
       const h = yield* makeHarness({ connected: false });
       const run =
@@ -613,10 +636,27 @@ describe("settle and snooze while the environment is offline", () => {
         type: `thread.${action}`,
         threadId: THREAD_ID,
         commandId: entries[0]!.commandId,
+        ...sent,
       });
       yield* Deferred.succeed(request.reply, { sequence: 2 });
       yield* nothingPending(h);
       expect(yield* queued(h)).toEqual([]);
+      yield* expectNothingSent(h);
+    }),
+  );
+
+  // An older server drops the condition, so the thread would sleep to the 30-day limit.
+  it.effect.each([
+    ["live", true],
+    ["queued on the device", false],
+  ] as const)("does not send a pull request wait to an older server, %s", ([, connected]) =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({ connected, olderServer: true });
+      const sent = yield* Effect.exit(h.commands.snooze.run(h.registry, snooze));
+      expect(Exit.isSuccess(sent)).toBe(!connected);
+      if (!connected) yield* h.reconnect();
+      yield* nothingPending(h);
+      expect(h.registry.get(h.visibleAtom)?.threads[0]?.snoozedUntil).toBeUndefined();
       yield* expectNothingSent(h);
     }),
   );

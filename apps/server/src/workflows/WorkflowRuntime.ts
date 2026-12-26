@@ -34,10 +34,12 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { watchDirectoryPath } from "../watchDirectoryReplacements.ts";
+import { WorkflowPreview } from "./previewApi.ts";
 import { engineTag, text, type WorkflowDefinition } from "./workflow.ts";
 import type * as WorkflowEngine from "./WorkflowEngine.ts";
 import * as WorkflowAgentThreads from "./WorkflowAgentThreads.ts";
 import * as WorkflowForge from "./WorkflowForge.ts";
+import * as WorkflowThreads from "./WorkflowThreads.ts";
 import * as Workflows from "./Workflows.ts";
 
 /** A folder of definition files, or one file, in place of the folder in the T3 home. */
@@ -747,6 +749,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     }),
     questions: Effect.flatMap(current, (live) => live.questions),
     unfinished: Effect.flatMap(current, (live) => live.unfinished),
+    registered: Effect.flatMap(current, (live) => live.registered),
     hooks: Effect.flatMap(current, (live) => live.hooks),
     deliver: Effect.fn("Workflows.deliver")(function* (...input) {
       return yield* (yield* current).deliver(...input);
@@ -1019,6 +1022,7 @@ export const gate = Effect.fn("WorkflowRuntime.gate")(function* <E, R>(
     }),
     questions: Effect.flatMap(current, (service) => service.questions),
     unfinished: Effect.flatMap(current, (service) => service.unfinished),
+    registered: Effect.flatMap(current, (service) => service.registered),
     hooks: Effect.flatMap(current, (service) => service.hooks),
     deliver: Effect.fn("Workflows.deliver")(function* (...input) {
       return yield* (yield* current).deliver(...input);
@@ -1065,7 +1069,10 @@ export const layer = Layer.effectContext(
   Effect.gen(function* () {
     const override = yield* definitionsOverride;
     const config = yield* ServerConfig.ServerConfig;
-    const forge = Layer.succeed(WorkflowForge.WorkflowForge, yield* WorkflowForge.WorkflowForge);
+    const outside = Layer.merge(
+      Layer.succeed(WorkflowForge.WorkflowForge, yield* WorkflowForge.WorkflowForge),
+      Layer.succeed(WorkflowPreview, yield* WorkflowPreview),
+    );
     const sql = yield* SqlClient.SqlClient;
     const settings = yield* ServerSettings.ServerSettingsService;
     const where = Option.getOrElse(override, () => config.workflowsDir);
@@ -1077,7 +1084,10 @@ export const layer = Layer.effectContext(
           (engine) => (definitions) =>
             engine
               .layer(definitions)
-              .pipe(Layer.provide(WorkflowAgentThreads.layer), Layer.provide(forge)),
+              .pipe(
+                Layer.provide(Layer.merge(WorkflowAgentThreads.layer, WorkflowThreads.layer)),
+                Layer.provide(outside),
+              ),
         ),
         where,
         sql`SELECT 1 FROM workflow_runs LIMIT 1`.pipe(

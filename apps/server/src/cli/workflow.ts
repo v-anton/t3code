@@ -1,14 +1,23 @@
-import { WorkflowHook, WorkflowRunStatus } from "@t3tools/contracts/workflow";
+import {
+  WorkflowHook,
+  WorkflowHookDelivery,
+  WorkflowHookRequest,
+  WorkflowRunStatus,
+  WorkflowSecretName,
+} from "@t3tools/contracts/workflow";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Stdio from "effect/Stdio";
+import * as Stream from "effect/Stream";
 import * as Argument from "effect/cli/Argument";
 import * as Command from "effect/cli/Command";
 import * as Flag from "effect/cli/Flag";
 
 import * as Workflows from "../workflows/Workflows.ts";
+import { AGENT_THREAD_ENV } from "../preview/PortScanner.ts";
 import { WorkflowRun, WorkflowStep } from "../workflows/WorkflowStore.ts";
 import { projectLocationFlags } from "./config.ts";
 import {
@@ -31,10 +40,26 @@ const WithdrawResult = Schema.Struct({
   ...RunResult.fields,
   withdrawal: Schema.Literals(["withdrawn", "not_open"]),
 });
-const ThreadTitleResult = Schema.Struct({ thread: Schema.Struct({ title: Schema.String }) });
 const SignalResult = Schema.Struct({
   delivery: Schema.Literals(["delivered", "buffered"]),
   alreadyDelivered: Schema.optional(Schema.Boolean),
+});
+
+/**
+ * The thread whose agent runs this command, so the server holds it to what an agent may do. T3
+ * Code's own terminal names its thread too, and there a person types.
+ */
+const callingThread = Effect.map(HostProcess.Environment, (env) => {
+  const threadId = env[AGENT_THREAD_ENV]?.trim();
+  return threadId && env.TERM_PROGRAM !== "t3code" ? { threadId } : {};
+});
+/** Changes something, or reads what holds a secret. */
+const callAs = Effect.fnUntraced(function* <S extends Schema.Decoder<unknown>>(
+  tools: ThreadTools,
+  args: Readonly<Record<string, unknown>>,
+  schema: S,
+) {
+  return yield* tools.call("t3_workflow", { ...args, ...(yield* callingThread) }, schema);
 });
 
 const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json));
@@ -94,9 +119,14 @@ const startCommand = Command.make("start", {
       yield* withThreadTools(
         flags,
         Effect.fn("cli.workflow.start")(function* (tools) {
-          const started = yield* tools.call(
-            "t3_workflow",
-            { action: "start", workflow: flags.workflow, input, idempotencyKey: flags.key },
+          const started = yield* callAs(
+            tools,
+            {
+              action: "start",
+              workflow: flags.workflow,
+              input,
+              idempotencyKey: flags.key,
+            },
             RunResult,
           );
           yield* printRun(started, flags.json);
@@ -205,8 +235,8 @@ const steer = Effect.fn("cli.workflow.steer")(function* (
     yield* Console.error(skipped);
     return yield* printRun(before, flags.json);
   }
-  const after = yield* tools.call(
-    "t3_workflow",
+  const after = yield* callAs(
+    tools,
     {
       action,
       runId: flags.run,
@@ -273,7 +303,9 @@ const signalCommand = Command.make("signal", {
     Flag.optional,
   ),
 }).pipe(
-  Command.withDescription("Wake a waiting run, or answer its question."),
+  Command.withDescription(
+    "Wake a waiting run, or answer its question. A question takes no answer from an agent's shell.",
+  ),
   Command.withHandler((flags) =>
     Effect.gen(function* () {
       const value = yield* jsonArgument(flags.value, "The value");
@@ -292,27 +324,12 @@ const signalCommand = Command.make("signal", {
           detail: "Address a signal with --run and --wait, or with --workflow and --channel.",
         });
       }
-      // An agent answers through this command, so its answer is named after its thread.
-      const callingThread = (yield* HostProcess.Environment).T3CODE_THREAD_ID?.trim();
-      const threadTitle =
-        callingThread === undefined || callingThread === ""
-          ? undefined
-          : yield* withThreadTools({ ...flags, json: false }, (tools) =>
-              tools.call(
-                "t3_thread_read",
-                { threadId: callingThread, limit: 1, runLimit: 1 },
-                ThreadTitleResult,
-              ),
-            ).pipe(
-              Effect.map(({ thread }) => thread.title.trim()),
-              Effect.orElseSucceed(() => undefined),
-            );
       yield* withThreadTools(
         // Named on the answer to a question it sends.
-        { ...flags, json: false, clientLabel: threadTitle || "t3 workflow signal" },
+        { ...flags, json: false, clientLabel: "t3 workflow signal" },
         Effect.fn("cli.workflow.signal")(function* (tools) {
-          const { delivery, alreadyDelivered } = yield* tools.call(
-            "t3_workflow",
+          const { delivery, alreadyDelivered } = yield* callAs(
+            tools,
             {
               action: "signal",
               value,
@@ -354,8 +371,8 @@ const withdrawCommand = Command.make("withdraw", {
     withThreadTools(
       flags,
       Effect.fn("cli.workflow.withdraw")(function* (tools) {
-        const { withdrawal, ...result } = yield* tools.call(
-          "t3_workflow",
+        const { withdrawal, ...result } = yield* callAs(
+          tools,
           {
             action: "withdraw",
             runId: flags.run,
@@ -411,20 +428,149 @@ const hooksCommand = Command.make("hooks", {
   json: jsonFlag,
 }).pipe(
   Command.withDescription(
-    "List the URL paths that start runs. Each holds its hook's secret; add the server's origin.",
+    "List the URL paths that start runs, each with its T3 Connect address or none. Both hold the hook's secret; add this server's origin to a path.",
   ),
   Command.withHandler((flags) =>
     withThreadTools(
       flags,
       Effect.fn("cli.workflow.hooks")(function* (tools) {
-        const { hooks } = yield* tools.call("t3_workflow", { action: "hooks" }, HooksResult);
+        const { hooks } = yield* callAs(tools, { action: "hooks" }, HooksResult);
         if (flags.json) return yield* printJson(hooks);
         for (const hook of hooks) {
           yield* Console.log(`${hook.workflow}  ${hook.name}  ${hook.path}`);
+          if (hook.url !== undefined) yield* Console.log(`  ${hook.url}`);
+          if (hook.signingSecret === undefined) continue;
+          const { name, isSet } = hook.signingSecret;
+          yield* Console.log(
+            isSet
+              ? `  signed with ${name}`
+              : `  refuses every request until its secret is set: t3 workflow secret set ${name}`,
+          );
         }
       }),
     ).pipe(reportThreadErrors),
   ),
+);
+
+const DeliveriesResult = Schema.Struct({
+  deliveries: Schema.Array(WorkflowHookDelivery),
+  request: Schema.optional(WorkflowHookRequest),
+});
+
+const deliveriesCommand = Command.make("deliveries", {
+  ...projectLocationFlags,
+  delivery: Argument.String("delivery").pipe(
+    Argument.withDescription("A delivery's id, to see its headers and body."),
+    Argument.optional,
+  ),
+  workflow: Flag.String("workflow").pipe(
+    Flag.withDescription("Only requests to this workflow's hooks."),
+    Flag.optional,
+  ),
+  hook: Flag.String("hook").pipe(
+    Flag.withDescription("Only requests to hooks of this name."),
+    Flag.optional,
+  ),
+  limit: Flag.Int("limit").pipe(
+    Flag.withSchema(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 500 }))),
+    Flag.withDescription("List at most this many, 1 to 500."),
+    Flag.optional,
+  ),
+  json: jsonFlag,
+}).pipe(
+  Command.withDescription("List the requests hooks got and what became of each, newest first."),
+  Command.withHandler((flags) =>
+    withThreadTools(
+      flags,
+      Effect.fn("cli.workflow.deliveries")(function* (tools) {
+        const found = yield* callAs(
+          tools,
+          {
+            action: "deliveries",
+            ...(Option.isSome(flags.delivery) ? { deliveryId: flags.delivery.value } : {}),
+            ...(Option.isSome(flags.workflow) ? { workflow: flags.workflow.value } : {}),
+            ...(Option.isSome(flags.hook) ? { hook: flags.hook.value } : {}),
+            ...(Option.isSome(flags.limit) ? { limit: flags.limit.value } : {}),
+          },
+          DeliveriesResult,
+        );
+        if (flags.json) {
+          return yield* printJson(found.request === undefined ? found.deliveries : found);
+        }
+        for (const { id, receivedAt, outcome, workflow, hook, runId, error } of found.deliveries) {
+          const became = [runId, error].filter((part) => part !== null);
+          yield* Console.log(
+            [receivedAt, outcome.padEnd(18), id, workflow, hook, ...became].join("  "),
+          );
+        }
+        if (found.request === undefined) return;
+        const { query, headers, body, bodyTruncated } = found.request;
+        if (query !== "") yield* Console.log(`?${query}`);
+        for (const [name, value] of Object.entries(headers)) {
+          yield* Console.log(`${name}: ${value}`);
+        }
+        yield* Console.log(`\n${body}${bodyTruncated ? "\n(cut)" : ""}`);
+      }),
+    ).pipe(reportThreadErrors),
+  ),
+);
+
+const SecretResult = Schema.Struct({ secretIsSet: Schema.Boolean });
+const secretArgument = Argument.String("name").pipe(
+  Argument.withSchema(WorkflowSecretName),
+  Argument.withDescription("The `secretName` the workflow file gives."),
+);
+
+const secretSetCommand = Command.make("set", {
+  ...projectLocationFlags,
+  name: secretArgument,
+}).pipe(
+  Command.withDescription(
+    "Keep the secret a hook's requests are signed with, read from standard input. Nothing shows it again.",
+  ),
+  Command.withHandler((flags) =>
+    Effect.gen(function* () {
+      const stdio = yield* Stdio.Stdio;
+      const value = yield* stdio.stdin.pipe(Stream.decodeText(), Stream.mkString);
+      if (value.trim() === "") {
+        return yield* new ThreadUsageError({ detail: "Give the secret on standard input." });
+      }
+      yield* withThreadTools(
+        { ...flags, json: false },
+        Effect.fn("cli.workflow.secret.set")(function* (tools) {
+          yield* callAs(
+            tools,
+            { action: "secret_set", secretName: flags.name, value },
+            SecretResult,
+          );
+          yield* Console.log(`Set ${flags.name}.`);
+        }),
+      );
+    }).pipe(reportThreadErrors),
+  ),
+);
+
+const secretRemoveCommand = Command.make("remove", {
+  ...projectLocationFlags,
+  name: secretArgument,
+}).pipe(
+  Command.withDescription("Remove a hook's signing secret. Hooks that ask for it refuse requests."),
+  Command.withHandler((flags) =>
+    withThreadTools(
+      { ...flags, json: false },
+      Effect.fn("cli.workflow.secret.remove")(function* (tools) {
+        yield* callAs(tools, { action: "secret_remove", secretName: flags.name }, SecretResult);
+        yield* Console.log(`Removed ${flags.name}.`);
+      }),
+    ).pipe(reportThreadErrors),
+  ),
+);
+
+const secretCommand = Command.make("secret").pipe(
+  Command.withDescription(
+    "Set and remove the secrets hooks check signatures with. `hooks` says which are set.",
+  ),
+  Command.withSubcommands([secretSetCommand, secretRemoveCommand]),
 );
 
 const StoreResult = Schema.Struct({
@@ -472,11 +618,7 @@ const storeSetCommand = Command.make("set", {
       yield* withThreadTools(
         { ...flags, json: false },
         Effect.fn("cli.workflow.store.set")(function* (tools) {
-          yield* tools.call(
-            "t3_workflow",
-            { action: "store_set", key: flags.key, value },
-            StoreResult,
-          );
+          yield* callAs(tools, { action: "store_set", key: flags.key, value }, StoreResult);
           yield* Console.log(`Set ${flags.key}.`);
         }),
       );
@@ -493,7 +635,7 @@ const storeDeleteCommand = Command.make("delete", {
     withThreadTools(
       { ...flags, json: false },
       Effect.fn("cli.workflow.store.delete")(function* (tools) {
-        yield* tools.call("t3_workflow", { action: "store_delete", key: flags.key }, StoreResult);
+        yield* callAs(tools, { action: "store_delete", key: flags.key }, StoreResult);
         yield* Console.log(`Deleted ${flags.key}.`);
       }),
     ).pipe(reportThreadErrors),
@@ -517,6 +659,8 @@ export const workflowCommand = Command.make("workflow").pipe(
     withdrawCommand,
     questionsCommand,
     hooksCommand,
+    deliveriesCommand,
+    secretCommand,
     storeCommand,
   ]),
 );

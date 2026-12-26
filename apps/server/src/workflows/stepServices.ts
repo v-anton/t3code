@@ -1,6 +1,6 @@
 // What a step's own code may use besides plain Effect: state shared between runs, and a way to
 // wake a run that waits. Both touch the world, so they are for inside `step` and `onEnd`.
-import type { WorkflowRunSubject } from "@t3tools/contracts/workflow";
+import type { WorkflowCause, WorkflowRunSubject } from "@t3tools/contracts/workflow";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -12,10 +12,18 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { checkOptions } from "./options.ts";
+import { unavailable as previewUnavailable, WorkflowPreview } from "./previewApi.ts";
 import { type StepReferences, stepReferences } from "./runReferences.ts";
 import type { WorkflowDefinition } from "./workflow.ts";
-import { type SubjectInput, subjectReference, WorkflowForge } from "./WorkflowForge.ts";
-import type { WorkflowError, WorkflowInputError } from "./Workflows.ts";
+import {
+  plainForge,
+  type SubjectInput,
+  subjectReference,
+  unavailable as forgeUnavailable,
+  WorkflowForge,
+} from "./WorkflowForge.ts";
+import type { WorkflowError, WorkflowInputError, Workflows } from "./Workflows.ts";
+import { unavailable as threadsUnavailable, WorkflowThreads } from "./WorkflowThreads.ts";
 import {
   prefixUpperBound,
   type ReferenceInput,
@@ -42,7 +50,11 @@ export class KeyValues extends Context.Service<
 export type SendSignal = (
   address: SignalAddress,
   value: Schema.Json,
-  options: { readonly id: string; readonly ttl?: Duration.Input },
+  options: {
+    readonly id: string;
+    readonly ttl?: Duration.Input;
+    readonly cause: WorkflowCause | null;
+  },
 ) => Effect.Effect<"delivered" | "buffered", WorkflowInputError>;
 
 /** Everyone who waits on a key, in one workflow or in all of them. */
@@ -50,7 +62,11 @@ export interface EveryoneAt {
   readonly channel: string;
   readonly workflow?: string | undefined;
 }
-export type SendSignalToAll = (address: EveryoneAt, value: Schema.Json) => Effect.Effect<number>;
+export type SendSignalToAll = (
+  address: EveryoneAt,
+  value: Schema.Json,
+  cause: WorkflowCause | null,
+) => Effect.Effect<number>;
 
 /** A run as a step of another run sees it. `key` is what it was started with. */
 export interface RunSummary {
@@ -83,7 +99,7 @@ export interface RunFilter {
 export class Signals extends Context.Service<
   Signals,
   {
-    readonly sendAll: SendSignalToAll;
+    readonly sendAll: (address: EveryoneAt, value: Schema.Json) => Effect.Effect<number>;
     readonly send: (
       address: SignalAddress,
       value: Schema.Json,
@@ -101,15 +117,11 @@ export type StartRun = (
     /** The version the caller was written against. Without it, the newest registered. */
     readonly version?: number;
     readonly subject?: ReferenceInput;
+    readonly fromRun?: string | undefined;
   },
 ) => Effect.Effect<{ readonly runId: string }, WorkflowError>;
 
 export type CancelRun = (runId: string, reason: string) => Effect.Effect<void, WorkflowError>;
-export type WithdrawQuestion = (
-  runId: string,
-  name: string,
-  options: { readonly by: string; readonly reason?: string | undefined },
-) => Effect.Effect<"withdrawn" | "not_open", WorkflowError>;
 export type ListRuns = (filter: RunFilter) => Effect.Effect<ReadonlyArray<RunSummary>>;
 
 /** Other runs, from the step that is running: starting, finding and cancelling them. */
@@ -127,7 +139,37 @@ export class Runs extends Context.Service<
   }
 >()("t3/workflows/stepServices/Runs") {}
 
-export type InStep = KeyValues | Signals | Runs | WorkflowForge | StepReferences;
+export class StepCalls extends Context.Service<
+  StepCalls,
+  {
+    readonly next: (kind: string) => string;
+    /** Called before the message or thread `id` exists, so a crash cannot lose what caused it. */
+    readonly recordCause: (id: string) => Effect.Effect<void>;
+  }
+>()("t3/workflows/stepServices/StepCalls") {}
+
+export type Outside = WorkflowForge | WorkflowThreads | WorkflowPreview;
+export const outside = Effect.gen(function* () {
+  const forge = yield* Effect.serviceOption(WorkflowForge);
+  const threads = yield* Effect.serviceOption(WorkflowThreads);
+  const preview = yield* Effect.serviceOption(WorkflowPreview);
+  return Context.make(
+    WorkflowForge,
+    // The engine and the bodies call it too, from fibers that read BigInts.
+    plainForge(Option.getOrElse(forge, () => forgeUnavailable)),
+  ).pipe(
+    Context.add(
+      WorkflowThreads,
+      Option.getOrElse(threads, () => threadsUnavailable),
+    ),
+    Context.add(
+      WorkflowPreview,
+      Option.getOrElse(preview, () => previewUnavailable),
+    ),
+  );
+});
+
+export type InStep = KeyValues | Signals | Runs | StepReferences | StepCalls | Outside;
 
 /**
  * What a step needs of the engine, which exists only once the engine does, while the workflows
@@ -141,13 +183,14 @@ export class EngineLink extends Context.Service<
           readonly signal: SendSignal;
           readonly signalAll: SendSignalToAll;
           readonly start: StartRun;
-          readonly cancel: CancelRun;
-          readonly withdraw: WithdrawQuestion;
+          readonly cancel: Workflows["Service"]["cancel"];
+          readonly withdraw: Workflows["Service"]["withdraw"];
           readonly list: ListRuns;
           /** Tell the run that invoked `runId`, if one did, how it ended. */
           readonly ended: (runId: string) => Effect.Effect<void>;
           /** Watch the agent turn behind an open wait of `runId` until it ends. */
           readonly watchTurn: (runId: string, wait: string) => Effect.Effect<void>;
+          readonly eventsWanted: Effect.Effect<void>;
           /** Queue the step `name` of `runId` for a place in `pool`; true when it has one now. */
           readonly placeAsked: (place: {
             readonly runId: string;
@@ -216,22 +259,27 @@ const engineOf = (link: EngineLink["Service"]) =>
     : Effect.succeed(link.current);
 
 /**
- * The services for the step `name` of `runId`. Each signal it sends is the two, where it goes,
- * and how many it sent there before, so a retry that sends the same again is not new. What it
- * touches through the forge is kept against it.
+ * The services for the step `name` of `runId`. Each signal it sends and each change it makes to a
+ * thread is the two, where it goes, and how many went there before, so a retry that makes the same
+ * again is not new. What it touches is kept against it.
  */
 export const forStep = (
   store: WorkflowStore["Service"],
   keyValues: KeyValues["Service"],
   link: EngineLink["Service"],
-  forge: WorkflowForge["Service"],
+  reached: Context.Context<Outside>,
   runId: string,
   name: string,
 ): Context.Context<InStep> => {
-  const owner = `${runId}/${name}`;
-  const sent = new Map<string, number>();
+  const made = new Map<string, number>();
+  const next = (kind: string) => {
+    const before = made.get(kind) ?? 0;
+    made.set(kind, before + 1);
+    return `${runId}/${name}/${kind}/${before}`;
+  };
   return Context.make(KeyValues, keyValues).pipe(
-    Context.add(WorkflowForge, forge),
+    Context.merge(reached),
+    Context.add(StepCalls, { next, recordCause: (id) => store.messageSending(runId, id) }),
     Context.merge(stepReferences(store, runId, name)),
     Context.add(
       Signals,
@@ -245,16 +293,16 @@ export const forStep = (
           )
             .map(encodeURIComponent)
             .join("/");
-          const before = sent.get(to) ?? 0;
-          sent.set(to, before + 1);
+          const id = next(`signal/${to}`);
           return yield* send(address, value, {
-            id: options?.id ?? `${owner}/signal/${to}/${before}`,
+            id: options?.id ?? id,
             ...(options?.ttl === undefined ? {} : { ttl: options.ttl }),
+            cause: yield* store.causedBy(runId),
           });
         }),
         sendAll: Effect.fn("Signals.sendAll")(function* (address, value) {
           const engine = yield* engineOf(link);
-          return yield* engine.signalAll(address, value);
+          return yield* engine.signalAll(address, value, yield* store.causedBy(runId));
         }),
       }),
     ),
@@ -263,7 +311,7 @@ export const forStep = (
       Runs.of({
         start: Effect.fn("Runs.start")(function* (workflow, input, options) {
           const engine = yield* engineOf(link);
-          return yield* engine.start(workflow, input, options);
+          return yield* engine.start(workflow, input, { ...options, fromRun: runId });
         }),
         cancel: Effect.fn("Runs.cancel")(function* (target, reason) {
           // Cancelling interrupts the run, and this step is the run: it would cut itself off
@@ -274,11 +322,15 @@ export const forStep = (
             );
           }
           const engine = yield* engineOf(link);
-          return yield* engine.cancel(target, reason);
+          return yield* engine.cancel(target, reason, { cause: yield* store.causedBy(runId) });
         }),
         withdraw: Effect.fn("Runs.withdraw")(function* (target, wait, reason) {
           const engine = yield* engineOf(link);
-          return yield* engine.withdraw(target, wait, { by: `run ${runId}`, reason });
+          return yield* engine.withdraw(target, wait, {
+            by: `run ${runId}`,
+            reason,
+            cause: yield* store.causedBy(runId),
+          });
         }),
         list: Effect.fn("Runs.list")(function* (filter) {
           const engine = yield* engineOf(link);

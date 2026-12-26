@@ -47,7 +47,7 @@ import {
   type ThreadRowProviderInstance,
 } from "@t3tools/client-runtime/state/thread-provider-instance";
 import type { EnvironmentThreadSearchMatch } from "@t3tools/client-runtime/state/thread-search";
-import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
+import { canSnooze, canSnoozeUntilPullRequest } from "@t3tools/client-runtime/state/thread-settled";
 import { shouldRecedeThreadListRow } from "@t3tools/client-runtime/state/thread-status";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import {
@@ -388,6 +388,7 @@ export interface ThreadRowContext {
   readonly providerInstance: ThreadRowProviderInstance | null;
   readonly settlementSupported: boolean;
   readonly snoozeSupported: boolean;
+  readonly pullRequestSnoozeSupported: boolean;
   readonly snoozePresets: ReadonlyArray<SnoozePresetSetting> | undefined;
   readonly pinningSupported: boolean;
   readonly autoSettleOptOutSupported: boolean;
@@ -422,26 +423,31 @@ function threadRowContextsEqual(left: ThreadRowContext, right: ThreadRowContext)
 const TRIAGE_ACTION_IDS = new Set(["select", "settle", "snooze", "unsettle", "unsnooze"]);
 
 const defaultSnoozePresets: ReadonlyArray<SnoozePresetSetting> = [];
-const snoozePresetsBySettings = new WeakMap<
-  ReadonlyArray<SnoozePresetSetting>,
-  {
-    minute: string;
-    resolve: MessageResolver;
-    presets: ReturnType<typeof resolveThreadListSnoozePresets>;
-    entries: MenuEntry[];
-  }
->();
+const snoozeMenusBySettings = () =>
+  new WeakMap<
+    ReadonlyArray<SnoozePresetSetting>,
+    {
+      minute: string;
+      resolve: MessageResolver;
+      presets: ReturnType<typeof resolveThreadListSnoozePresets>;
+      entries: MenuEntry[];
+    }
+  >();
+const timedSnoozeMenus = snoozeMenusBySettings();
+const pullRequestSnoozeMenus = snoozeMenusBySettings();
 
 function rowSnoozeMenu(
   minute: string,
   settings: ReadonlyArray<SnoozePresetSetting> | undefined,
+  pullRequest: boolean,
   resolve: MessageResolver,
 ) {
   const key = settings ?? defaultSnoozePresets;
-  const cached = snoozePresetsBySettings.get(key);
+  const menus = pullRequest ? pullRequestSnoozeMenus : timedSnoozeMenus;
+  const cached = menus.get(key);
   if (cached?.minute === minute && cached.resolve === resolve) return cached;
   const presets = resolveThreadListSnoozePresets(
-    { secondary: "snooze", now: minute, presets: settings },
+    { secondary: "snooze", now: minute, presets: settings, pullRequest },
     resolve,
   );
   const entries: MenuEntry[] = presets.map((preset) => ({
@@ -454,7 +460,7 @@ function rowSnoozeMenu(
     title: resolve(msg({ context: "custom snooze time" })`Custom…`),
   });
   const result = { minute, resolve, presets, entries };
-  snoozePresetsBySettings.set(key, result);
+  menus.set(key, result);
   return result;
 }
 
@@ -1300,7 +1306,12 @@ function ThreadListRowView(props: ThreadRowData) {
     });
   const resolveSnoozeMenu = (swipeActions: ReturnType<typeof resolveThreadListSwipeActions>) =>
     swipeActions.secondary === "snooze"
-      ? rowSnoozeMenu(threadListMinute(new Date().toISOString()), context.snoozePresets, m)
+      ? rowSnoozeMenu(
+          threadListMinute(new Date().toISOString()),
+          context.snoozePresets,
+          canSnoozeUntilPullRequest([thread], () => context.pullRequestSnoozeSupported),
+          m,
+        )
       : null;
   // A choice is read against the presets its menu showed, even after a minute tick or a rebuild.
   const rowKey = `${thread.environmentId}:${thread.id}`;
@@ -1436,8 +1447,8 @@ function ThreadListRowView(props: ThreadRowData) {
         return;
       }
       case "snooze:custom":
-        return Actions.chooseCustomSnooze().then((snoozedUntil) =>
-          snoozedUntil === undefined ? false : Actions.snoozeThread(thread, snoozedUntil),
+        return Actions.chooseCustomSnooze().then((choice) =>
+          choice === undefined ? false : Actions.snoozeThread(thread, choice),
         );
     }
     if (id.startsWith("group:join:")) {
@@ -1456,7 +1467,7 @@ function ThreadListRowView(props: ThreadRowData) {
       resolve: m,
     });
     if (selection._tag === "selected") {
-      return Actions.snoozeThread(thread, selection.preset.snoozedUntil);
+      return Actions.snoozeThread(thread, selection.preset);
     }
     if (selection._tag === "expired") {
       alert(

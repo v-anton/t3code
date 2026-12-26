@@ -1035,6 +1035,7 @@
   "d3136d981487784d": "Twoje DNS lub zapora sieciowa może blokować T3 Connect. Spróbuj innej sieci, na przykład innego Wi-Fi lub danych komórkowych.",
   "6fe2a1d2cdd2b639": "Może być przeciążony, uśpiony lub poza siecią.",
   "94bf1f38fc8b649e": [["host"], " nie potwierdził wiadomości w ciągu 60 sekund."],
+  "4effa4bc83da6a53": "To środowisko nie może wybudzić wątku po zmianie w jego pull requeście. Zaktualizuj na nim T3 Code.",
   "43f8b64a91308514": "Adres URL gita",
   "6e7f53f8debf9323": "URL",
   "ea08b989910e23f7": "Wpisz pełną nazwę właściciel/repozytorium.",
@@ -1527,11 +1528,14 @@
   "b5943dd2cffc2eaa": "Dziś wieczorem",
   "e1196451c6b504c9": "Jutro",
   "504971142f6036b6": "W przyszłym tygodniu",
+  "f4558930bb14d881": "Do zmiany w pull requeście",
   "cba52a6b34d8905d": "Bezterminowo",
+  "885d770fe90e6edf": "PR",
   "2f6c81d757321d23": "teraz",
   "8d962e28492f3fd6": [["minutes"], "m"],
   "410d2dafa1c24692": [["hours"], "h"],
   "82e06f1c9780e8ed": [["days"], "d"],
+  "a14e7d77f271bd6a": "Uśpione do zmiany w pull requeście",
   "758efd84eae21704": [
     [
       "kind",

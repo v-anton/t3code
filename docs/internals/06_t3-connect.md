@@ -11,6 +11,12 @@ traces. Opt-in offline holding stores raw webhook requests in a per-link Durable
 ([`HookInboxObject.ts`](../../infra/relay/src/hooks/HookInboxObject.ts)) rather than Queues or
 Postgres because held requests need per-link ordering, retry timing, and larger payload limits.
 
+The relay drops a webhook on any answer that does not say "busy" or "unreachable", so the environment
+answers only once the outcome is stored. Scheduled tasks and workflow hooks share that rule through
+[`WebhookIngress.ts`](../../apps/server/src/scheduledTasks/WebhookIngress.ts): the relay's delivery
+id is stored in one commit with the outcome (for a workflow, with its run). Stored earlier, a crash
+in between would lose the delivery; stored later, the next attempt would run it twice.
+
 Deployment and Clerk configuration live in the [Connect setup runbook](../operations/02_connect-setup.md).
 
 ## The relay is a trusted broker

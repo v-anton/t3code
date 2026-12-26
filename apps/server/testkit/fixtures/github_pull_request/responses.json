@@ -1,0 +1,525 @@
+{
+  "summary": {
+    "number": 65947,
+    "title": "A pull request",
+    "url": "https://github.com/pingdotgg/t3code/pull/65947",
+    "state": "OPEN",
+    "isDraft": false,
+    "mergeable": "MERGEABLE",
+    "reviewDecision": null,
+    "additions": 58,
+    "deletions": 111,
+    "changedFiles": 10,
+    "updatedAt": "2026-12-25T23:16:23Z",
+    "mergedAt": null,
+    "closedAt": null,
+    "headRefName": "feature",
+    "baseRefName": "main",
+    "author": {
+      "__typename": "User",
+      "login": "pr-author",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/1?v=4",
+      "name": null
+    },
+    "commits": {
+      "nodes": [
+        {
+          "commit": {
+            "statusCheckRollup": {
+              "state": "SUCCESS"
+            }
+          }
+        }
+      ]
+    },
+    "latestReviews": {
+      "nodes": [
+        {
+          "state": "COMMENTED",
+          "isMinimized": false,
+          "author": {
+            "__typename": "Bot",
+            "login": "coderabbitai"
+          }
+        }
+      ]
+    },
+    "latestOpinionatedReviews": {
+      "nodes": []
+    },
+    "stack": null,
+    "stackEntry": null
+  },
+  "merged": {
+    "number": 65958,
+    "title": "A pull request",
+    "url": "https://github.com/pingdotgg/t3code/pull/65958",
+    "state": "MERGED",
+    "isDraft": false,
+    "mergeable": "UNKNOWN",
+    "reviewDecision": null,
+    "additions": 217,
+    "deletions": 130,
+    "changedFiles": 29,
+    "updatedAt": "2026-12-25T23:38:59Z",
+    "mergedAt": "2026-12-25T23:38:39Z",
+    "closedAt": "2026-12-25T23:38:40Z",
+    "headRefName": "feature",
+    "baseRefName": "main",
+    "author": {
+      "__typename": "User",
+      "login": "pr-author",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/1?v=4",
+      "name": null
+    },
+    "commits": {
+      "nodes": [
+        {
+          "commit": {
+            "statusCheckRollup": {
+              "state": "FAILURE"
+            }
+          }
+        }
+      ]
+    },
+    "latestReviews": {
+      "nodes": []
+    },
+    "latestOpinionatedReviews": {
+      "nodes": []
+    },
+    "stack": null,
+    "stackEntry": null
+  },
+  "closed": {
+    "number": 65941,
+    "title": "A pull request",
+    "url": "https://github.com/pingdotgg/t3code/pull/65941",
+    "state": "CLOSED",
+    "isDraft": false,
+    "mergeable": "MERGEABLE",
+    "reviewDecision": null,
+    "additions": 6,
+    "deletions": 2,
+    "changedFiles": 2,
+    "updatedAt": "2026-12-25T22:28:12Z",
+    "mergedAt": null,
+    "closedAt": "2026-12-25T22:27:59Z",
+    "headRefName": "feature",
+    "baseRefName": "main",
+    "author": {
+      "__typename": "User",
+      "login": "pr-author",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/1?v=4",
+      "name": null
+    },
+    "commits": {
+      "nodes": [
+        {
+          "commit": {
+            "statusCheckRollup": {
+              "state": "FAILURE"
+            }
+          }
+        }
+      ]
+    },
+    "latestReviews": {
+      "nodes": [
+        {
+          "state": "COMMENTED",
+          "isMinimized": false,
+          "author": {
+            "__typename": "Bot",
+            "login": "copilot-pull-request-reviewer"
+          }
+        }
+      ]
+    },
+    "latestOpinionatedReviews": {
+      "nodes": []
+    },
+    "stack": null,
+    "stackEntry": null
+  },
+  "fingerprint": {
+    "state": "OPEN",
+    "mergeable": "MERGEABLE",
+    "headRefOid": "8f2c22ce6ded9e0e75678dae14269d49326c92b0",
+    "comments": {
+      "totalCount": 1,
+      "nodes": [
+        {
+          "lastEditedAt": "2026-12-25T23:16:16Z"
+        }
+      ]
+    },
+    "reviews": {
+      "totalCount": 1,
+      "nodes": [
+        {
+          "lastEditedAt": null
+        }
+      ]
+    },
+    "reviewThreads": {
+      "totalCount": 1
+    },
+    "commits": {
+      "nodes": [
+        {
+          "commit": {
+            "statusCheckRollup": {
+              "contexts": {
+                "checkRunCountsByState": [
+                  {
+                    "state": "ACTION_REQUIRED",
+                    "count": 0
+                  },
+                  {
+                    "state": "CANCELLED",
+                    "count": 0
+                  },
+                  {
+                    "state": "COMPLETED",
+                    "count": 0
+                  },
+                  {
+                    "state": "FAILURE",
+                    "count": 0
+                  },
+                  {
+                    "state": "IN_PROGRESS",
+                    "count": 0
+                  },
+                  {
+                    "state": "NEUTRAL",
+                    "count": 0
+                  },
+                  {
+                    "state": "PENDING",
+                    "count": 0
+                  },
+                  {
+                    "state": "QUEUED",
+                    "count": 0
+                  },
+                  {
+                    "state": "SKIPPED",
+                    "count": 21
+                  },
+                  {
+                    "state": "STALE",
+                    "count": 0
+                  },
+                  {
+                    "state": "STARTUP_FAILURE",
+                    "count": 0
+                  },
+                  {
+                    "state": "SUCCESS",
+                    "count": 22
+                  },
+                  {
+                    "state": "TIMED_OUT",
+                    "count": 0
+                  },
+                  {
+                    "state": "WAITING",
+                    "count": 0
+                  }
+                ],
+                "statusContextCountsByState": [
+                  {
+                    "state": "EXPECTED",
+                    "count": 0
+                  },
+                  {
+                    "state": "ERROR",
+                    "count": 0
+                  },
+                  {
+                    "state": "FAILURE",
+                    "count": 0
+                  },
+                  {
+                    "state": "PENDING",
+                    "count": 0
+                  },
+                  {
+                    "state": "SUCCESS",
+                    "count": 0
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "mergeQueueRemovals": {
+      "filteredCount": 0
+    }
+  },
+  "overview": {
+    "mergeCommitAllowed": false,
+    "squashMergeAllowed": true,
+    "rebaseMergeAllowed": true,
+    "autoMergeAllowed": true,
+    "viewerPermission": "READ",
+    "defaultBranchRef": {
+      "name": "main",
+      "rules": {
+        "nodes": [
+          {
+            "type": "REQUIRED_STATUS_CHECKS",
+            "parameters": {
+              "__typename": "RequiredStatusChecksParameters"
+            }
+          },
+          {
+            "type": "PULL_REQUEST",
+            "parameters": {
+              "__typename": "PullRequestParameters",
+              "allowedMergeMethods": ["SQUASH", "REBASE"]
+            }
+          },
+          {
+            "type": "DELETION",
+            "parameters": null
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false,
+          "endCursor": "Mw"
+        }
+      },
+      "refUpdateRule": null
+    },
+    "pullRequest": {
+      "number": 65947,
+      "title": "A pull request",
+      "url": "https://github.com/pingdotgg/t3code/pull/65947",
+      "body": "",
+      "state": "OPEN",
+      "isDraft": false,
+      "mergeable": "MERGEABLE",
+      "reviewDecision": null,
+      "additions": 58,
+      "deletions": 111,
+      "changedFiles": 10,
+      "createdAt": "2026-12-25T23:06:32Z",
+      "updatedAt": "2026-12-25T23:16:23Z",
+      "mergedAt": null,
+      "mergeCommit": null,
+      "mergedBy": null,
+      "closedAt": null,
+      "headRefName": "feature",
+      "baseRefName": "main",
+      "headRefOid": "8f2c22ce6ded9e0e75678dae14269d49326c92b0",
+      "isCrossRepository": true,
+      "maintainerCanModify": true,
+      "headRepositoryOwner": {
+        "__typename": "User",
+        "login": "pr-author"
+      },
+      "headRepository": {
+        "nameWithOwner": "pr-author/t3code",
+        "viewerPermission": "READ"
+      },
+      "headRef": {
+        "id": "REF_kwDOUHLWWtoALnJlZnMvaGVhZHMvZml4L2NsaWVudHMtZHVlLXRpbWVzLWFmdGVyLXNsZWVwLTM"
+      },
+      "author": {
+        "__typename": "User",
+        "login": "pr-author",
+        "avatarUrl": "https://avatars.githubusercontent.com/u/1?v=4",
+        "id": "U_1",
+        "name": null
+      },
+      "autoMergeRequest": null,
+      "viewerCanUpdate": false,
+      "viewerDidAuthor": false,
+      "reviewRequests": {
+        "nodes": []
+      },
+      "labels": {
+        "nodes": []
+      },
+      "mergeQueueRemovals": {
+        "nodes": []
+      },
+      "isInMergeQueue": false,
+      "mergeQueueEntry": null,
+      "stack": null,
+      "baseRef": {
+        "compare": {
+          "behindBy": 35
+        },
+        "rules": {
+          "nodes": [
+            {
+              "type": "REQUIRED_STATUS_CHECKS",
+              "parameters": {
+                "__typename": "RequiredStatusChecksParameters"
+              }
+            },
+            {
+              "type": "PULL_REQUEST",
+              "parameters": {
+                "__typename": "PullRequestParameters",
+                "allowedMergeMethods": ["SQUASH", "REBASE"]
+              }
+            },
+            {
+              "type": "DELETION",
+              "parameters": null
+            }
+          ],
+          "pageInfo": {
+            "hasNextPage": false,
+            "endCursor": "Mw"
+          }
+        },
+        "refUpdateRule": null
+      }
+    }
+  },
+  "checks": {
+    "state": "OPEN",
+    "headRefOid": "8f2c22ce6ded9e0e75678dae14269d49326c92b0",
+    "commits": {
+      "nodes": [
+        {
+          "commit": {
+            "checkSuites": {
+              "totalCount": 0,
+              "nodes": []
+            },
+            "statusCheckRollup": {
+              "state": "SUCCESS",
+              "contexts": {
+                "nodes": [],
+                "pageInfo": {
+                  "hasNextPage": false,
+                  "endCursor": "NDM"
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "checkRun": {
+    "__typename": "CheckRun",
+    "name": "Agent context budget",
+    "status": "COMPLETED",
+    "conclusion": "SUCCESS",
+    "startedAt": "2026-12-25T23:06:37Z",
+    "completedAt": "2026-12-25T23:06:42Z",
+    "detailsUrl": "https://github.com/pingdotgg/t3code/actions/runs/51861819915/job/160338333622",
+    "checkSuite": {
+      "workflowRun": {
+        "event": "pull_request",
+        "runNumber": 139897,
+        "workflow": {
+          "id": "W_kwDORLtfbc4Xt04o",
+          "name": "Agent Context Budget"
+        }
+      }
+    },
+    "pendingDeploymentRequest": null,
+    "isRequired": false
+  },
+  "mergeState": {
+    "headRefOid": "8f2c22ce6ded9e0e75678dae14269d49326c92b0",
+    "mergeStateStatus": "CLEAN",
+    "viewerCanUpdateBranch": false
+  },
+  "conversation": {
+    "comments": {
+      "pageInfo": {
+        "hasNextPage": false,
+        "endCursor": "Y3Vyc29yOnYyOpHPAAAAAeGIbzE="
+      },
+      "nodes": []
+    },
+    "reviewThreads": {
+      "pageInfo": {
+        "hasNextPage": false,
+        "endCursor": "Y3Vyc29yOnYyOpK0MjAyNi0xMi0yNVQyMzoxNDo0NVrOyP5yvQ=="
+      },
+      "nodes": []
+    },
+    "reviewDismissals": {
+      "pageInfo": {
+        "hasNextPage": false,
+        "endCursor": null
+      },
+      "nodes": []
+    },
+    "reviews": {
+      "pageInfo": {
+        "hasNextPage": false,
+        "endCursor": "Y3Vyc29yOnYyOpO0MjAyNi0xMi0yNVQyMzoxNDo0NVq0MjAyNi0xMi0yNVQyMzoxNDo0NVrPAAAAAYQUjbg="
+      },
+      "nodes": []
+    }
+  },
+  "comment": {
+    "id": "IC_kwDORLtfbc8AAAAB4YhvMQ",
+    "author": {
+      "__typename": "Bot",
+      "login": "coderabbitai"
+    },
+    "body": "",
+    "createdAt": "2026-12-25T23:14:42Z",
+    "lastEditedAt": "2026-12-25T23:16:16Z",
+    "url": "https://github.com/pingdotgg/t3code/pull/65947#issuecomment-8078782257",
+    "isMinimized": false
+  },
+  "review": {
+    "id": "PRR_kwDORLtfbc8AAAABhBSNuA",
+    "author": {
+      "__typename": "Bot",
+      "login": "coderabbitai"
+    },
+    "body": "",
+    "state": "COMMENTED",
+    "isMinimized": false,
+    "submittedAt": "2026-12-25T23:14:45Z",
+    "lastEditedAt": null,
+    "url": "https://github.com/pingdotgg/t3code/pull/65947#pullrequestreview-6510906808"
+  },
+  "thread": {
+    "id": "PRRT_kwDORLtfbc7I_nK9",
+    "isResolved": false,
+    "isOutdated": false,
+    "path": "apps/mobile/src/features/threads/ThreadDetailScreen.tsx",
+    "line": 452,
+    "diffSide": "RIGHT",
+    "comments": {
+      "totalCount": 1,
+      "pageInfo": {
+        "hasNextPage": false,
+        "endCursor": "Y3Vyc29yOnYyOpK0MjAyNi0xMi0yNVQyMzoxNDo0NVrPAAAAAS11Ek8="
+      },
+      "nodes": [
+        {
+          "id": "PRRC_kwDORLtfbc8AAAABLXUSTw",
+          "author": {
+            "__typename": "Bot",
+            "login": "coderabbitai"
+          },
+          "body": "",
+          "createdAt": "2026-12-25T23:14:45Z",
+          "lastEditedAt": null,
+          "url": "https://github.com/pingdotgg/t3code/pull/65947#discussion_r5057614415",
+          "isMinimized": false
+        }
+      ]
+    }
+  }
+}

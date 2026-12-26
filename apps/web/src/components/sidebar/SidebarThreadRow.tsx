@@ -139,7 +139,7 @@ import {
   pickSnoozePreset,
   resolveSnoozePresets,
   snoozeWakeLabel,
-  type SnoozePreset,
+  type SnoozeChoice,
 } from "../Sidebar.snooze";
 import { useQuietThreadShell } from "../../state/entities";
 import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
@@ -212,10 +212,17 @@ export function RelativeTimeLabel(props: { timestamp: string | null }) {
     : formatCompactRelativeTime(props.timestamp, m, Date.parse(`${nowMinute}:00.000Z`));
 }
 
-export function SnoozeWakeLabel(props: { snoozedUntil: string }) {
+export function SnoozeWakeLabel(props: {
+  snoozedUntil: string;
+  untilPullRequest?: boolean | undefined;
+}) {
   const nowMinute = useNowMinute();
   const m = useMessages();
-  return snoozeWakeLabel(props.snoozedUntil, { now: `${nowMinute}:00.000Z` }, m);
+  return snoozeWakeLabel(
+    props.snoozedUntil,
+    { now: `${nowMinute}:00.000Z`, untilPullRequest: props.untilPullRequest },
+    m,
+  );
 }
 
 export function JumpHintBadge(props: { label: string }) {
@@ -495,18 +502,18 @@ function SidebarThreadTooltip({
 function SnoozeMenuButton(props: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onSnooze: (preset: Pick<SnoozePreset, "snoozedUntil">) => void;
+  onSnooze: (choice: SnoozeChoice) => void;
   timestampFormat: TimestampFormat;
-  environmentId: EnvironmentId;
+  thread: SidebarThreadSummary;
   /** Set while the thread shows Woke: the button turns into the Woke alarm and the menu leads with Dismiss. */
   onDismissWoke: (() => void) | null;
 }) {
-  const { open, onOpenChange, onSnooze, timestampFormat, environmentId, onDismissWoke } = props;
+  const { open, onOpenChange, onSnooze, timestampFormat, thread, onDismissWoke } = props;
   const gt = useGT();
   const messages = useMessages();
   const presets = open
     ? // oxlint-disable-next-line react/purity -- Presets are resolved only while the menu is open, so each opening reads a fresh time.
-      resolveSnoozePresets(new Date(), timestampFormat, environmentId, messages)
+      resolveSnoozePresets(new Date(), timestampFormat, [thread], messages)
     : [];
   return (
     <Menu open={open} onOpenChange={onOpenChange}>
@@ -560,7 +567,7 @@ function SnoozeMenuButton(props: {
                 presets,
                 preset.id,
                 timestampFormat,
-                environmentId,
+                thread.environmentId,
                 messages,
               );
               if (picked) onSnooze(picked);
@@ -944,7 +951,7 @@ type SidebarThreadRowProps = {
     event: PointerEvent,
   ) => void;
   onUnsettle: (threadRef: ScopedThreadRef) => void;
-  onSnooze: (threadRef: ScopedThreadRef, preset: Pick<SnoozePreset, "snoozedUntil">) => void;
+  onSnooze: (threadRef: ScopedThreadRef, choice: SnoozeChoice) => void;
   onUnsnooze: (threadRef: ScopedThreadRef) => void;
   onUnpin: (threadRef: ScopedThreadRef) => void;
   onAcknowledgeWoke: (threadRef: ScopedThreadRef, visitedAt: string) => void;
@@ -1253,8 +1260,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     event.stopPropagation();
     onUnpin(threadRef);
   };
-  const handleSnoozePreset = (preset: Pick<SnoozePreset, "snoozedUntil">) => {
-    onSnooze(threadRef, preset);
+  const handleSnoozePreset = (choice: SnoozeChoice) => {
+    onSnooze(threadRef, choice);
   };
   const [snoozeMenuOpenRaw, setSnoozeMenuOpen] = useState(false);
   // If the turn isn't queued even at zero message age, no clock reading
@@ -2055,7 +2062,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                     <span className="inline-flex items-center gap-1 text-xs text-info-foreground tabular-nums">
                       {/* The clock tells a wake time from an age at a glance. */}
                       <AlarmClockIcon aria-hidden className="size-3" />
-                      <SnoozeWakeLabel snoozedUntil={props.snoozedUntil} />
+                      <SnoozeWakeLabel
+                        snoozedUntil={props.snoozedUntil}
+                        untilPullRequest={thread.snoozedUntilPullRequest}
+                      />
                     </span>
                   ) : (inFolder || isWokeStatus) && topStatus ? (
                     // Folder rows have no status line, so the status takes the time slot.
@@ -2133,7 +2143,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                         onOpenChange={setSnoozeMenuOpen}
                         onSnooze={handleSnoozePreset}
                         timestampFormat={props.timestampFormat}
-                        environmentId={thread.environmentId}
+                        thread={thread}
                         onDismissWoke={handleDismissWoke}
                       />
                     ) : null}
@@ -2306,7 +2316,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                         onOpenChange={setSnoozeMenuOpen}
                         onSnooze={handleSnoozePreset}
                         timestampFormat={props.timestampFormat}
-                        environmentId={thread.environmentId}
+                        thread={thread}
                         onDismissWoke={handleDismissWoke}
                       />
                     ) : null}

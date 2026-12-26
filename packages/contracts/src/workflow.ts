@@ -1,5 +1,6 @@
 import * as Schema from "effect/Schema";
 
+import { EnvironmentId, NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { IssueRef } from "./issue.ts";
 import { PullRequestRef } from "./pullRequest.ts";
 
@@ -14,6 +15,22 @@ export const WorkflowRunStatus = Schema.Literals([
   "cancelled",
 ]);
 export type WorkflowRunStatus = typeof WorkflowRunStatus.Type;
+
+/**
+ * The workflows behind something a workflow set off, however many turns, runs and linked
+ * environments lie between. Something a person did has none.
+ */
+export const WorkflowCause = Schema.Struct({
+  /** The run it all goes back to. */
+  root: Schema.Struct({ environmentId: EnvironmentId, runId: TrimmedNonEmptyString }),
+  /** How many times an event or an agent, and not a workflow's own step, started the next run. */
+  hops: NonNegativeInt,
+  /** Each workflow on the way, once. A name is one of its environment. */
+  workflows: Schema.Array(
+    Schema.Struct({ environmentId: EnvironmentId, name: TrimmedNonEmptyString }),
+  ),
+});
+export type WorkflowCause = typeof WorkflowCause.Type;
 
 /**
  * The one thing a run is about, as the workflow declared it: an issue, a pull request, a thread
@@ -117,13 +134,58 @@ export const WorkflowQuestion = Schema.Struct({
 });
 export type WorkflowQuestion = typeof WorkflowQuestion.Type;
 
-/** Where a workflow takes requests. `path` holds the hook's secret. */
+/** Where a workflow takes requests. `path` and `url` hold the hook's secret. */
 export const WorkflowHook = Schema.Struct({
   workflow: Schema.String,
   name: Schema.String,
   path: Schema.String,
+  /** Its address on the internet, when this server is linked to T3 Connect. */
+  url: Schema.optional(Schema.String),
+  /** What its requests are signed with, when its file asks for that. Until it is set, all are refused. */
+  signingSecret: Schema.optional(Schema.Struct({ name: Schema.String, isSet: Schema.Boolean })),
 });
 export type WorkflowHook = typeof WorkflowHook.Type;
+
+/** Names a signing secret in a workflow file and where the server keeps it. */
+export const WorkflowSecretName = Schema.String.check(
+  Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,62}$/, {
+    expected: "lower-case letters, digits and dashes, 63 at most",
+  }),
+);
+
+/** A request to a workflow's hook, and what became of it. */
+export const WorkflowHookDelivery = Schema.Struct({
+  id: Schema.String,
+  workflow: Schema.String,
+  hook: Schema.String,
+  receivedAt: Schema.String,
+  method: Schema.String,
+  bodyBytes: Schema.Number,
+  /** As for a scheduled task's, and `invalid`: its key or its payload could not be read. */
+  outcome: Schema.Literals([
+    "accepted",
+    "duplicate",
+    "invalid",
+    "rate_limited",
+    "rejected_signature",
+    "disabled",
+    "expired",
+  ]),
+  signatureVerified: Schema.Boolean,
+  /** The run it started, or for a duplicate the run it repeats. */
+  runId: Schema.NullOr(Schema.String),
+  error: Schema.NullOr(Schema.String),
+});
+export type WorkflowHookDelivery = typeof WorkflowHookDelivery.Type;
+
+/** What the request held, with credentials left out of its headers and query. */
+export const WorkflowHookRequest = Schema.Struct({
+  query: Schema.String,
+  headers: Schema.Record(Schema.String, Schema.String),
+  body: Schema.String,
+  bodyTruncated: Schema.Boolean,
+});
+export type WorkflowHookRequest = typeof WorkflowHookRequest.Type;
 
 /** What a client shows of workflows: recent runs, newest first, and the questions still open. */
 /** A workflow this server has registered, at its newest version, and what starts it. */

@@ -20,6 +20,7 @@ function makeConfig(
     }>;
     readonly machine?: "laptop" | "desktop" | "server";
     readonly threadAutoSettleOptOut?: boolean;
+    readonly threadSnoozeUntilPullRequest?: boolean;
     readonly snoozePresets?: ReadonlyArray<SnoozePresetSetting> | undefined;
   } = {},
 ): ServerConfig {
@@ -28,10 +29,12 @@ function makeConfig(
       options.providers ?? [{ instanceId: "codex", driver: "codex", displayName: "Codex" }]
     ).map((provider) => ({ enabled: true, ...provider })),
     environment: {
-      capabilities:
-        options.threadAutoSettleOptOut === undefined
+      capabilities: {
+        ...(options.threadAutoSettleOptOut === undefined
           ? {}
-          : { threadAutoSettleOptOut: options.threadAutoSettleOptOut },
+          : { threadAutoSettleOptOut: options.threadAutoSettleOptOut }),
+        ...(options.threadSnoozeUntilPullRequest && { threadSnoozeUntilPullRequest: true }),
+      },
       platform: { machine: options.machine ?? "laptop" },
     },
     settings:
@@ -232,6 +235,7 @@ describe("createThreadListEnvironmentsAtom", () => {
         ],
         machine: "desktop",
         threadAutoSettleOptOut: true,
+        threadSnoozeUntilPullRequest: true,
         snoozePresets: undefined,
       });
       registry.set(
@@ -246,6 +250,8 @@ describe("createThreadListEnvironmentsAtom", () => {
         afterMachine.autoSettleOptOutEnvironmentIds,
       );
       expect(afterCapability.autoSettleOptOutEnvironmentIds.has(hostA)).toBe(true);
+      expect([...afterMachine.pullRequestSnoozeEnvironmentIds]).toEqual([]);
+      expect([...afterCapability.pullRequestSnoozeEnvironmentIds]).toEqual([hostA]);
       expect(afterCapability.providersByEnvironmentId).toBe(afterMachine.providersByEnvironmentId);
       expect(afterCapability.machineByEnvironmentId).toBe(afterMachine.machineByEnvironmentId);
       expect(afterCapability.settlementEnvironmentIds).toBe(afterMachine.settlementEnvironmentIds);

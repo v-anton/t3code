@@ -9,6 +9,7 @@ import {
   threadTitleActions,
   threadTitleDeadline,
 } from "@t3tools/client-runtime/state/thread-list";
+import { canSnoozeUntilPullRequest } from "@t3tools/client-runtime/state/thread-settled";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -86,7 +87,15 @@ export function ThreadHeader(props: {
     });
     if (snoozeKey) {
       const date = new Date(now);
-      const choices = threadTitleSnoozes(date, serverConfig.settings.snoozePresets, m);
+      const choices = threadTitleSnoozes(
+        date,
+        serverConfig.settings.snoozePresets,
+        m,
+        canSnoozeUntilPullRequest(
+          [thread],
+          () => serverConfig.environment.capabilities.threadSnoozeUntilPullRequest === true,
+        ),
+      );
       titleMenu.push({
         id: `${snoozeKey}:${date.toDateString()}`,
         title: gt`Snooze until`,
@@ -95,8 +104,8 @@ export function ThreadHeader(props: {
           ...choices.map(({ pick, ...item }) => ({
             ...item,
             onPress: () => {
-              const until = pick();
-              if (until) void triage.snoozeThread(thread, until);
+              const choice = pick();
+              if (choice) void triage.snoozeThread(thread, choice);
               else
                 Dialog.alert(
                   gt`Could not snooze thread`,
@@ -192,7 +201,7 @@ export function ThreadHeader(props: {
       <View style={{ position: "absolute", top: 0, left: 0, right: 0, height: 1 }}>
         <CustomSnoozeSheet
           onClose={() => setCustomFor(null)}
-          onSnooze={(until) => void triage.snoozeThread(thread, until)}
+          onSnooze={(snoozedUntil) => void triage.snoozeThread(thread, { snoozedUntil })}
         />
       </View>
     </>
