@@ -13,7 +13,7 @@ import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import { USER_INPUT_CHANNEL, USER_PRESENCE_CHANNEL } from "../ipc/channels.ts";
 import * as DesktopBrowserHost from "../preview/DesktopBrowserHost.ts";
 
-const INPUT_MESSAGE_INTERVAL_MS = 1_000;
+const INPUT_MESSAGE_INTERVAL_NANOS = 1_000_000_000n;
 
 // Without mouseEnter and mouseLeave: a page that opens under a resting pointer gets those too.
 const USER_INPUT = new Set([
@@ -58,11 +58,12 @@ export const make = Effect.gen(function* () {
     runFork(electronWindow.sendAll(USER_PRESENCE_CHANNEL, read()));
   };
 
-  let inputSentAtMs = Number.NEGATIVE_INFINITY;
+  let nextInputAtNanos = 0n;
   const recordInput = (type: string) => {
-    const nowMs = clock.currentTimeMillisUnsafe();
-    if (!USER_INPUT.has(type) || nowMs - inputSentAtMs < INPUT_MESSAGE_INTERVAL_MS) return;
-    inputSentAtMs = nowMs;
+    // Monotonic: a wall clock set back would hold back input until it catches up.
+    const nowNanos = clock.monotonicTimeNanosUnsafe();
+    if (!USER_INPUT.has(type) || nowNanos < nextInputAtNanos) return;
+    nextInputAtNanos = nowNanos + INPUT_MESSAGE_INTERVAL_NANOS;
     runFork(electronWindow.sendAll(USER_INPUT_CHANNEL));
   };
 
