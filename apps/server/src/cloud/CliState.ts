@@ -3,6 +3,7 @@ import * as Option from "effect/Option";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import {
+  AGENT_ACTIVITY_ALERTS_SECRET,
   AGENT_ACTIVITY_PENDING_REMOVALS_SECRET,
   CLOUD_ENDPOINT_CONFIRMED_ORIGIN,
   CLOUD_ENDPOINT_RUNTIME_CONFIG,
@@ -71,6 +72,7 @@ export const dropRevokedCloudLink = Effect.gen(function* () {
       secrets.remove(CLOUD_ENDPOINT_RUNTIME_CONFIG),
       secrets.remove(CLOUD_ENDPOINT_CONFIRMED_ORIGIN),
       secrets.remove(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET),
+      secrets.remove(AGENT_ACTIVITY_ALERTS_SECRET),
     ],
     { concurrency: "unbounded" },
   );
@@ -96,6 +98,7 @@ export const clearPersistedCloudLink = Effect.gen(function* () {
       secrets.remove(CLOUD_ENDPOINT_CONFIRMED_ORIGIN),
       secrets.remove(PUBLISH_AGENT_ACTIVITY_SECRET),
       secrets.remove(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET),
+      secrets.remove(AGENT_ACTIVITY_ALERTS_SECRET),
       secrets.remove(HOLD_WEBHOOKS_WHILE_OFFLINE_SECRET),
       secrets.remove(CLOUD_LINK_REVOKED),
     ],

@@ -175,6 +175,10 @@ interface AttachedTab {
    * but over some cross-site frames, such as a rounded one, only after the send has returned.
    */
   relayedPresses: number;
+  /** Relayed input commands sent and not answered. */
+  relayedInputs: number;
+  /** When a relayed input command was last answered. */
+  relayedInputAt: number;
   readonly onLocalInput: (event: Electron.Event, input: { readonly type: string }) => void;
   focusEmulated: boolean;
   focusChange: Promise<void> | null;
@@ -264,6 +268,11 @@ export class DesktopBrowserHost extends Context.Service<
       readonly x: number;
       readonly y: number;
     }>;
+    /**
+     * Electron's type for each input a person gave a guest at this computer. Input that came
+     * through the relay, an agent's or a viewer's, hides theirs for a few seconds.
+     */
+    readonly localInput: Stream.Stream<string>;
     /** Whether a guest needs its frames painted while the panel hides it. */
     readonly painting: Stream.Stream<{
       readonly key: DesktopBrowserTabKey;
@@ -284,6 +293,7 @@ export const make = Effect.gen(function* () {
     readonly x: number;
     readonly y: number;
   }>(16);
+  const localInput = yield* PubSub.sliding<string>(16);
   const painting = yield* PubSub.unbounded<{
     readonly key: DesktopBrowserTabKey;
     readonly active: boolean;
@@ -671,11 +681,17 @@ export const make = Effect.gen(function* () {
           );
         }
       };
+      let inputSent = false;
       let pressSent = false;
       const beforeDispatch = () => {
         checkInput();
         if (fromAgent(owner) && claimsPage(method, params)) tab.agentOwnsPage = true;
-        if (pressSent || !method.startsWith("Input.") || !RELAYED_PRESS.has(params["type"])) return;
+        if (!method.startsWith("Input.")) return;
+        if (!inputSent) {
+          inputSent = true;
+          tab.relayedInputs += 1;
+        }
+        if (pressSent || !RELAYED_PRESS.has(params["type"])) return;
         pressSent = true;
         tab.relayedPresses += 1;
       };
@@ -717,6 +733,9 @@ export const make = Effect.gen(function* () {
             routeKeys,
           ).finally(() => {
             if (pressSent) tab.relayedPresses -= 1;
+            if (!inputSent) return;
+            tab.relayedInputs -= 1;
+            tab.relayedInputAt = performance.now();
           }));
       if (method === "Network.clearBrowserCookies") await cookiesCleared?.();
       return result;
@@ -942,8 +961,16 @@ export const make = Effect.gen(function* () {
       agentLedAt: Number.NEGATIVE_INFINITY,
       agentOwnsPage: false,
       relayedPresses: 0,
+      relayedInputs: 0,
+      relayedInputAt: Number.NEGATIVE_INFINITY,
       onLocalInput: (_event, input) => {
         if (LOCAL_PRESS.has(input.type) && tab.relayedPresses === 0) tab.agentOwnsPage = false;
+        if (
+          tab.relayedInputs === 0 &&
+          performance.now() - tab.relayedInputAt > AGENT_INPUT_WINDOW_MS
+        ) {
+          PubSub.publishUnsafe(localInput, input.type);
+        }
       },
       focusEmulated: false,
       focusChange: null,
@@ -1174,6 +1201,7 @@ export const make = Effect.gen(function* () {
 
   return DesktopBrowserHost.of({
     pointers: Stream.fromPubSub(pointers),
+    localInput: Stream.fromPubSub(localInput),
     painting: Stream.fromPubSub(painting),
     viewerSizes: Stream.fromPubSub(viewerSizes),
     // Subscribes before announcing, so no attach falls between the two.

@@ -5,6 +5,7 @@ import {
 } from "@t3tools/client-runtime/connection";
 import type { ClientActivityReportInput } from "@t3tools/contracts/background";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { DesktopBridge } from "@t3tools/contracts/ipc";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { afterEach, beforeEach, describe, expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
@@ -13,6 +14,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
+import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
@@ -65,23 +67,36 @@ describe("wasRecentlyInteracted", () => {
   );
 });
 
+/** Node cannot make a trusted `Event`, so this window hands its listeners plain objects. */
+class TestWindow {
+  private readonly listeners = new Map<string, Set<(event: object) => void>>();
+  readonly localStorage = { getItem: () => "client", setItem: () => undefined };
+  desktopBridge: Pick<DesktopBridge, "onUserPresence" | "onUserInput"> | undefined;
+
+  readonly addEventListener = (type: string, listener: (event: object) => void) => {
+    this.listeners.set(type, (this.listeners.get(type) ?? new Set()).add(listener));
+  };
+  readonly removeEventListener = (type: string, listener: (event: object) => void) => {
+    this.listeners.get(type)?.delete(listener);
+  };
+  readonly dispatchEvent = (event: { readonly type: string; readonly isTrusted?: boolean }) => {
+    for (const listener of this.listeners.get(event.type) ?? []) listener(event);
+  };
+}
+
 describe("layer", () => {
-  let windowTarget: EventTarget;
+  let windowTarget: TestWindow;
   let documentTarget: EventTarget;
   let visibilityState: "visible" | "hidden";
   let focused: boolean;
 
   beforeEach(() => {
     reports.length = 0;
-    windowTarget = new EventTarget();
+    windowTarget = new TestWindow();
     documentTarget = new EventTarget();
     visibilityState = "visible";
     focused = true;
-    vi.stubGlobal("window", {
-      addEventListener: windowTarget.addEventListener.bind(windowTarget),
-      removeEventListener: windowTarget.removeEventListener.bind(windowTarget),
-      localStorage: { getItem: () => "client", setItem: () => undefined },
-    });
+    vi.stubGlobal("window", windowTarget);
     vi.stubGlobal("document", {
       addEventListener: documentTarget.addEventListener.bind(documentTarget),
       removeEventListener: documentTarget.removeEventListener.bind(documentTarget),
@@ -95,6 +110,115 @@ describe("layer", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
   });
+
+  const input = (type = "pointermove", isTrusted = true) =>
+    windowTarget.dispatchEvent({ type, isTrusted });
+
+  const keepWorking = Effect.sync(() => input()).pipe(
+    Effect.repeat(Schedule.spaced("10 seconds")),
+    Effect.forkScoped,
+  );
+
+  /** Reports that left the page, counted when their request runs. */
+  const startReporter = Effect.gen(function* () {
+    const sent: Array<ClientActivityReportInput> = [];
+    const registry = EnvironmentRegistry.EnvironmentRegistry.of({
+      entries: yield* SubscriptionRef.make(
+        new Map([[EnvironmentId.make("environment-presence-test"), { enabled: true }]]),
+      ),
+      run: () => Effect.sync(() => sent.push(reports.at(-1)!)),
+    } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+    yield* Layer.build(
+      layer.pipe(Layer.provide(Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, registry))),
+    );
+    yield* TestClock.adjust("1 second");
+    return sent;
+  });
+
+  it.effect("reports the owner idle the moment the last input is 120 seconds old", () =>
+    Effect.gen(function* () {
+      const sent = yield* startReporter;
+      expect(sent).toHaveLength(1);
+      expect(sent[0], "opening the page is not input").not.toHaveProperty("lastInputAgeMs");
+
+      yield* TestClock.adjust("49 seconds");
+      input("pointerdown");
+      yield* TestClock.adjust("60 seconds");
+      // The app replays a press in the built-in browser, also an agent's, on its own page.
+      input("pointerdown", false);
+      yield* TestClock.adjust("59 seconds");
+      expect(sent.map((report) => [report.recentlyInteracted, report.lastInputAgeMs])).toEqual([
+        [true, undefined],
+        [true, 25_250],
+        [true, 100_250],
+      ]);
+
+      yield* TestClock.adjust("2 seconds");
+      expect(sent).toHaveLength(4);
+      expect(sent.at(-1)).toMatchObject({ recentlyInteracted: false, lastInputAgeMs: 120_250 });
+
+      input();
+      yield* TestClock.adjust("1 second");
+      expect(sent).toHaveLength(5);
+      expect(sent.at(-1)).toMatchObject({ recentlyInteracted: true, lastInputAgeMs: 250 });
+
+      input();
+      windowTarget.dispatchEvent({ type: "focus" });
+      yield* TestClock.adjust("1 second");
+      expect(sent, "a newer input alone is not a new state").toHaveLength(5);
+    }),
+  );
+
+  it.effect("reports the desktop app's focus, lock and input in its other windows", () =>
+    Effect.gen(function* () {
+      let onUserPresence: Parameters<NonNullable<DesktopBridge["onUserPresence"]>>[0] = () => {};
+      let onUserInput = () => {};
+      windowTarget.desktopBridge = {
+        onUserPresence: (listener) => {
+          onUserPresence = listener;
+          listener({ anyWindowFocused: true, lockedOrSuspended: false });
+          return () => {};
+        },
+        onUserInput: (listener) => {
+          onUserInput = listener;
+          return () => {};
+        },
+      };
+      // The owner works in a pop-out, so this page has no focus.
+      focused = false;
+      const sent = yield* startReporter;
+      expect(sent).toMatchObject([
+        { focused: false, anyWindowFocused: true, lockedOrSuspended: false },
+      ]);
+
+      yield* TestClock.adjust("99 seconds");
+      onUserInput();
+      yield* TestClock.adjust("60 seconds");
+      expect(sent.at(-1)).toMatchObject({ recentlyInteracted: true, lastInputAgeMs: 20_250 });
+
+      const before = sent.length;
+      onUserPresence({ anyWindowFocused: false, lockedOrSuspended: false });
+      onUserPresence({ anyWindowFocused: true, lockedOrSuspended: false });
+      onUserPresence({ anyWindowFocused: true, lockedOrSuspended: true });
+      yield* TestClock.adjust("1 second");
+      expect(sent.slice(before), "one report for a burst").toMatchObject([
+        { anyWindowFocused: true, lockedOrSuspended: true },
+      ]);
+    }),
+  );
+
+  it.effect("sends the last input before the page closes", () =>
+    Effect.gen(function* () {
+      const sent = yield* startReporter;
+      yield* TestClock.adjust("4 seconds");
+      input();
+      expect(sent).toHaveLength(1);
+      windowTarget.dispatchEvent({ type: "pagehide" });
+      // No clock step here: a closing page runs nothing after its handlers.
+      expect(sent).toHaveLength(2);
+      expect(sent.at(-1)).toMatchObject({ lastInputAgeMs: 0 });
+    }),
+  );
 
   // As when an environment's connection is torn down while its report is in flight.
   it.effect("keeps reporting after a report is interrupted", () =>
@@ -649,6 +773,7 @@ describe("layer", () => {
               ),
             );
 
+            yield* keepWorking;
             yield* TestClock.adjust("61 seconds");
             expect(attempts).toEqual([250]);
 
@@ -730,6 +855,7 @@ describe("layer", () => {
               ),
             );
 
+            yield* keepWorking;
             yield* TestClock.adjust("61 seconds");
             const release = yield* observeBackgroundActivitySubscription({
               environmentId,

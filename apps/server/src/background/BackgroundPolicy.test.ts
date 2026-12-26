@@ -1,10 +1,13 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { HostPowerSnapshot, ClientActivityReportInput } from "@t3tools/contracts/background";
-import { AuthSessionId, RpcClientId } from "@t3tools/contracts/baseSchemas";
+import { AuthSessionId, RpcClientId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -70,7 +73,7 @@ describe("BackgroundPolicy", () => {
     Effect.gen(function* () {
       const policy = yield* BackgroundPolicy.BackgroundPolicy;
       yield* policy.reportClientActivity(
-        AuthSessionId.make("session-1"),
+        { sessionId: AuthSessionId.make("session-1"), owner: false },
         RpcClientId.make(1),
         makeReport(),
       );
@@ -88,12 +91,12 @@ describe("BackgroundPolicy", () => {
       const policy = yield* BackgroundPolicy.BackgroundPolicy;
       const rpcClientId = RpcClientId.make(1);
       yield* policy.reportClientActivity(
-        AuthSessionId.make("session-1"),
+        { sessionId: AuthSessionId.make("session-1"), owner: false },
         rpcClientId,
         makeReport({ clientId: "client-1" }),
       );
       yield* policy.reportClientActivity(
-        AuthSessionId.make("session-2"),
+        { sessionId: AuthSessionId.make("session-2"), owner: false },
         rpcClientId,
         makeReport({ clientId: "client-2" }),
       );
@@ -124,7 +127,7 @@ describe("BackgroundPolicy", () => {
     Effect.gen(function* () {
       const policy = yield* BackgroundPolicy.BackgroundPolicy;
       yield* policy.reportClientActivity(
-        AuthSessionId.make("session-1"),
+        { sessionId: AuthSessionId.make("session-1"), owner: false },
         RpcClientId.make(1),
         makeReport({ focused: false, visible: false }),
       );
@@ -151,7 +154,7 @@ describe("BackgroundPolicy", () => {
         });
 
         yield* policy.reportClientActivity(
-          AuthSessionId.make("session-1"),
+          { sessionId: AuthSessionId.make("session-1"), owner: false },
           RpcClientId.make(1),
           hiddenReport,
         );
@@ -161,7 +164,7 @@ describe("BackgroundPolicy", () => {
         assert.equal(yield* policy.shouldRunScopeWork(scope), true);
 
         yield* policy.reportClientActivity(
-          AuthSessionId.make("session-1"),
+          { sessionId: AuthSessionId.make("session-1"), owner: false },
           RpcClientId.make(1),
           hiddenReport,
         );
@@ -179,7 +182,7 @@ describe("BackgroundPolicy", () => {
     Effect.gen(function* () {
       const policy = yield* BackgroundPolicy.BackgroundPolicy;
       yield* policy.reportClientActivity(
-        AuthSessionId.make("session-1"),
+        { sessionId: AuthSessionId.make("session-1"), owner: false },
         RpcClientId.make(1),
         makeReport({ focused: false, recentlyInteracted: true }),
       );
@@ -195,7 +198,7 @@ describe("BackgroundPolicy", () => {
     Effect.gen(function* () {
       const policy = yield* BackgroundPolicy.BackgroundPolicy;
       yield* policy.reportClientActivity(
-        AuthSessionId.make("session-1"),
+        { sessionId: AuthSessionId.make("session-1"), owner: false },
         RpcClientId.make(1),
         makeReport(),
       );
@@ -213,5 +216,132 @@ describe("BackgroundPolicy", () => {
         ),
       ),
     ),
+  );
+
+  const owner = { sessionId: AuthSessionId.make("session-1"), owner: true };
+  const rpcClientId = RpcClientId.make(1);
+
+  it.effect.each<{
+    readonly name: string;
+    readonly present: boolean;
+    /** Input here says nothing about the owner reading at their computer. */
+    readonly notOwnersInput?: true;
+    readonly owner?: false;
+    readonly report?: Partial<ClientActivityReportInput>;
+  }>([
+    { name: "a focused browser tab", present: true },
+    { name: "the focused desktop app", report: { clientKind: "desktop-renderer" }, present: true },
+    {
+      name: "another focused window while the reporting one is hidden",
+      report: { visible: false, focused: false, anyWindowFocused: true },
+      present: true,
+    },
+    {
+      name: "the mobile app",
+      report: { clientKind: "mobile" },
+      present: false,
+      notOwnersInput: true,
+    },
+    { name: "a session paired with a link", owner: false, present: false, notOwnersInput: true },
+    { name: "an unfocused window", report: { focused: false }, present: false },
+    { name: "a hidden window", report: { visible: false }, present: false },
+    { name: "no focused window", report: { anyWindowFocused: false }, present: false },
+    { name: "no recent input", report: { recentlyInteracted: false }, present: false },
+    { name: "a locked computer", report: { lockedOrSuspended: true }, present: false },
+  ])(
+    "owner presence for $name is $present",
+    ({ report, owner: isOwner = true, present, notOwnersInput }) =>
+      Effect.gen(function* () {
+        const policy = yield* BackgroundPolicy.BackgroundPolicy;
+        const session = { ...owner, owner: isOwner };
+        const threadId = ThreadId.make("thread");
+        const completedAtMs = yield* Clock.currentTimeMillis;
+        yield* TestClock.adjust("30 seconds");
+        yield* policy.recordThreadView(session, threadId, "automatic");
+        yield* policy.reportClientActivity(
+          session,
+          rpcClientId,
+          makeReport({ lastInputAgeMs: 5_000, ...report }),
+        );
+        assert.equal(yield* policy.ownerPresent, present);
+        assert.equal(yield* policy.ownerSawResult(threadId, completedAtMs), !notOwnersInput);
+      }).pipe(Effect.provide(layerFor(nominalHostPower))),
+  );
+
+  it.effect("the owner turns absent 10 seconds after leaving, however they leave", () =>
+    Effect.gen(function* () {
+      const policy = yield* BackgroundPolicy.BackgroundPolicy;
+      const departures = yield* Queue.unbounded<void>();
+      yield* policy.streamOwnerLeft.pipe(
+        Stream.runForEach(() => Queue.offer(departures, undefined)),
+        Effect.forkScoped,
+      );
+      const report = (overrides: Partial<ClientActivityReportInput> = {}) =>
+        policy.reportClientActivity(owner, rpcClientId, makeReport(overrides));
+      const expectAbsentIn = Effect.fnUntraced(function* (seconds: number) {
+        yield* TestClock.adjust((seconds - 1) * 1_000);
+        assert.equal(yield* policy.ownerPresent, true);
+        assert.equal(yield* Queue.size(departures), 0);
+        yield* TestClock.adjust(1_000);
+        yield* Queue.take(departures);
+        assert.equal(yield* policy.ownerPresent, false);
+      });
+
+      // After a start, clients get time to reconnect. Only someone at the computer ends that wait.
+      yield* report({ focused: false });
+      yield* expectAbsentIn(30);
+
+      // The 45 second lease runs out with no further report.
+      yield* report();
+      yield* expectAbsentIn(55);
+
+      // A 3 second disconnect changes nothing.
+      yield* report();
+      yield* policy.removeRpcClient(owner.sessionId, rpcClientId);
+      yield* TestClock.adjust("3 seconds");
+      yield* report();
+      yield* TestClock.adjust("20 seconds");
+      yield* report({ focused: false });
+      yield* expectAbsentIn(10);
+    }).pipe(Effect.scoped, Effect.provide(layerFor(nominalHostPower))),
+  );
+
+  it.effect.each<{
+    readonly name: string;
+    /** What the server's clock and timers do from the moment the owner leaves. */
+    readonly host: { clockJumpMs?: number; timersEarlyMs?: number };
+  }>([
+    { name: "a timer fires early", host: { timersEarlyMs: 1 } },
+    { name: "the host sleeps past the deadline", host: { clockJumpMs: 60_000 } },
+    { name: "the host's clock is set back an hour", host: { clockJumpMs: -3_600_000 } },
+  ])("the owner's absence is announced when $name", ({ host }) =>
+    Effect.gen(function* () {
+      const policy = yield* BackgroundPolicy.BackgroundPolicy;
+      const clock = yield* Clock.Clock;
+      let { clockJumpMs, timersEarlyMs }: typeof host = {};
+      const presentAtTick = yield* Queue.unbounded<boolean>();
+      yield* policy.streamOwnerLeft.pipe(
+        Stream.runForEach(() =>
+          Effect.flatMap(policy.ownerPresent, (present) => Queue.offer(presentAtTick, present)),
+        ),
+        Effect.provideService(Clock.Clock, {
+          ...clock,
+          currentTimeMillis: Effect.map(clock.currentTimeMillis, (now) => now + (clockJumpMs ?? 0)),
+          sleep: (duration) =>
+            clock.sleep(
+              Duration.millis(Math.max(1, Duration.toMillis(duration) - (timersEarlyMs ?? 0))),
+            ),
+        }),
+        Effect.forkScoped,
+      );
+      yield* TestClock.adjust("31 seconds");
+      assert.equal(yield* Queue.take(presentAtTick), false);
+
+      yield* policy.reportClientActivity(owner, rpcClientId, makeReport());
+      ({ clockJumpMs, timersEarlyMs } = host);
+      yield* policy.reportClientActivity(owner, rpcClientId, makeReport({ focused: false }));
+      yield* TestClock.adjust("11 seconds");
+      assert.equal(yield* Queue.take(presentAtTick), false);
+    }).pipe(Effect.scoped, Effect.provide(layerFor(nominalHostPower))),
   );
 });

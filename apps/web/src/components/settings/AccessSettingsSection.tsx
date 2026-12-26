@@ -12,7 +12,9 @@ import {
   type AccessSettingsEnvironment,
   createAccessSettingsAtom,
   createAccessSettingWriter,
+  HOLD_PHONE_ALERTS_DESCRIPTION,
   isAccessSettingSaving,
+  isCloudLinkSetting,
   tunnelOffQuestion,
   tunnelProblems,
 } from "@t3tools/client-runtime/access-settings";
@@ -96,6 +98,7 @@ const SEARCH_IDS = {
   tunnel: "t3-connect",
   preview: "preview-tunnel",
   activity: "publish-agent-activity",
+  alerts: "hold-phone-alerts",
   webhooks: "hold-webhooks-while-offline",
 } as const satisfies Record<AccessSettingId, string>;
 
@@ -115,6 +118,7 @@ export function AccessSettingsSection() {
     tunnel: gt`Makes environments available to your other devices through T3 Connect.`,
     preview: gt`Lets other devices open an environment's local servers. Off: browser tabs stream from it instead.`,
     activity: gt`Sends activity to mobile notifications and Live Activities. Works without T3 Connect.`,
+    alerts: m(HOLD_PHONE_ALERTS_DESCRIPTION),
     webhooks: gt`Keeps webhook requests for up to 24 hours while an environment is offline, then delivers them.`,
   };
   return (
@@ -128,7 +132,7 @@ export function AccessSettingsSection() {
           const { title } = setting(SEARCH_IDS[id]);
           const presence = accessSettingPresence(id, settings);
           if (presence === "hidden") return null;
-          if (id !== "approval" && id !== "preview" && !signedIn) {
+          if (isCloudLinkSetting(id) && !signedIn) {
             return id === "tunnel" ? (
               <SettingsRow
                 key={id}

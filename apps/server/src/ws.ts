@@ -2904,7 +2904,9 @@ export const layerServerConfigWsRpc = (options: {
     }),
   );
 
-export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSessionId) =>
+export const layerServerLifecycleAndTelemetryWsRpc = (
+  currentSession: Pick<EnvironmentAuth.AuthenticatedSession, "sessionId" | "subject">,
+) =>
   ServerLifecycleAndTelemetryWsRpcGroup.toLayer(
     Effect.gen(function* () {
       const analytics = yield* AnalyticsService.AnalyticsService;
@@ -2917,7 +2919,7 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
           Effect.flatMap((clientIds) =>
             Effect.forEach(
               clientIds,
-              (clientId) => backgroundPolicy.removeRpcClient(currentSessionId, clientId),
+              (clientId) => backgroundPolicy.removeRpcClient(currentSession.sessionId, clientId),
               { discard: true },
             ),
           ),
@@ -2939,7 +2941,10 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
           }).pipe(
             Effect.andThen(
               backgroundPolicy.reportClientActivity(
-                currentSessionId,
+                {
+                  sessionId: currentSession.sessionId,
+                  owner: EnvironmentAuth.isOwnerSession(currentSession),
+                },
                 RpcClientId.make(metadata.client.id),
                 input,
               ),
@@ -3241,6 +3246,19 @@ export const layerOrchestrationDispatchWsRpc = (options: {
       const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
       const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
       const analytics = yield* AnalyticsService.AnalyticsService;
+      const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
+      // Only the socket knows whose session this is: the stored events don't say.
+      const recordThreadView = (command: OrchestrationV2Command) =>
+        command.type === "thread.settle" || command.type === "thread.visit"
+          ? backgroundPolicy.recordThreadView(
+              {
+                sessionId: currentSession.sessionId,
+                owner: EnvironmentAuth.isOwnerSession(currentSession),
+              },
+              command.threadId,
+              command.type === "thread.settle" || command.opened ? "deliberate" : "automatic",
+            )
+          : Effect.void;
       const recordClientCommandAnalytics = (command: OrchestrationV2Command) => {
         const usage = commandFeatureUsage(command);
         return Effect.all(
@@ -3277,6 +3295,8 @@ export const layerOrchestrationDispatchWsRpc = (options: {
               ? { "orchestration_v2.source_thread_id": command.sourceThreadId }
               : {}),
           }).pipe(
+            // First, because the event the command commits makes the phone alerts ask for it.
+            Effect.andThen(recordThreadView(command)),
             Effect.andThen(
               startup
                 .enqueueCommand(
@@ -3418,7 +3438,7 @@ const layerWsRpc = (
       settingsClient,
       directFileAttachments,
     }),
-    layerServerLifecycleAndTelemetryWsRpc(currentSession.sessionId),
+    layerServerLifecycleAndTelemetryWsRpc(currentSession),
     layerAuthAccessWsRpc(currentSession.sessionId),
     layerOrchestrationReadWsRpc,
     layerOrchestrationDispatchWsRpc({

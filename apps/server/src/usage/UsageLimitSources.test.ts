@@ -239,7 +239,7 @@ const countHttpQuotaReadsAfterProfileSwitch = (
     const settings = yield* ServerSettings.ServerSettingsService;
     const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
     yield* backgroundPolicy.reportClientActivity(
-      AuthSessionId.make("session-1"),
+      { sessionId: AuthSessionId.make("session-1"), owner: false },
       RpcClientId.make(1),
       {
         clientId: "test-client",

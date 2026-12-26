@@ -187,6 +187,10 @@ export function backgroundPolicyTestLayer(
     shouldRunScopeWork: () => Effect.succeed(true),
     shouldRunOpportunisticWork: Effect.succeed(true),
     shouldRunHostWork: Effect.succeed(true),
+    ownerPresent: Effect.succeed(false),
+    streamOwnerLeft: Stream.empty,
+    recordThreadView: () => Effect.void,
+    ownerSawResult: () => Effect.succeed(false),
     ...overrides,
   });
 }

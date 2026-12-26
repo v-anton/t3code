@@ -1149,6 +1149,56 @@ describe("DesktopBrowserHost", () => {
     }),
   );
 
+  it.effect("never takes input that came through the relay for a person's", () =>
+    Effect.gen(function* () {
+      let time = 10_000;
+      using _now = vi.spyOn(performance, "now").mockImplementation(() => time);
+      const host = yield* makeDrawnHost;
+      const { webContents } = makeDebuggee().tab;
+      const debuggee = makeDebuggee({
+        answer: (method) => (method === "Input.dispatchMouseEvent" ? undefined : {}),
+      });
+      host.attach(key, { ...debuggee.tab, webContents });
+      const replies = yield* watchReplies(host);
+      const heard: Array<string> = [];
+      yield* host.localInput.pipe(
+        Stream.runForEach((type) => Effect.sync(() => heard.push(type))),
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      const guestReports = (type: string) =>
+        Effect.gen(function* () {
+          heard.length = 0;
+          webContents.emit("input-event" as never, {}, { type });
+          yield* TestClock.adjust("1 milli");
+          return [...heard];
+        });
+
+      expect(yield* guestReports("mouseMove")).toEqual(["mouseMove"]);
+
+      const send = (id: number, method: string, params: object) =>
+        host.handleCommandLine(
+          encodeJson({
+            type: "cdp",
+            ...key,
+            message: encodeJson({ id, method, params, sessionId: "t3-preview-page" }),
+          }),
+        );
+      const sent = debuggee.nextSend();
+      yield* send(1, "Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
+      yield* Effect.promise(() => sent);
+      yield* send(2, "Input.dispatchKeyEvent", { type: "keyUp", key: "a" });
+      yield* Queue.take(replies);
+      time += 60_000;
+      expect(yield* guestReports("mouseMove"), "the page is slow to take the first").toEqual([]);
+      debuggee.release();
+      yield* Queue.take(replies);
+      time += 5_000;
+      expect(yield* guestReports("mouseDown"), "reported late").toEqual([]);
+      time += 1;
+      expect(yield* guestReports("mouseDown")).toEqual(["mouseDown"]);
+    }),
+  );
+
   const startNavigation =
     (isSameDocument: boolean) => (debuggee: ReturnType<typeof makeDebuggee>) =>
       debuggee.tab.webContents.emit("did-start-navigation", { isMainFrame: true, isSameDocument });

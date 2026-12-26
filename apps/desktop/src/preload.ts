@@ -7,6 +7,7 @@ import type {
   DesktopPreviewRecordingInputEvent,
   DesktopPreviewTabState,
   DesktopSnapShotEvent,
+  DesktopUserPresence,
 } from "@t3tools/contracts/ipc";
 import { exposeClerkBridge } from "@clerk/electron/preload";
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
@@ -140,6 +141,18 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     const handler = () => listener();
     ipcRenderer.on(IpcChannels.SYSTEM_RESUME_CHANNEL, handler);
     return () => ipcRenderer.removeListener(IpcChannels.SYSTEM_RESUME_CHANNEL, handler);
+  },
+  onUserPresence: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, presence: DesktopUserPresence) =>
+      listener(presence);
+    ipcRenderer.on(IpcChannels.USER_PRESENCE_CHANNEL, handler);
+    listener(ipcRenderer.sendSync(IpcChannels.GET_USER_PRESENCE_CHANNEL));
+    return () => ipcRenderer.removeListener(IpcChannels.USER_PRESENCE_CHANNEL, handler);
+  },
+  onUserInput: (listener) => {
+    const handler = () => listener();
+    ipcRenderer.on(IpcChannels.USER_INPUT_CHANNEL, handler);
+    return () => ipcRenderer.removeListener(IpcChannels.USER_INPUT_CHANNEL, handler);
   },
   onTrackpadScrollBegin: (listener) => {
     const handler = () => listener();

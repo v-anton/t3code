@@ -6,6 +6,7 @@ import {
 } from "@t3tools/client-runtime/rpc";
 import type { BackgroundScope, ClientActivityReportInput } from "@t3tools/contracts/background";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { DesktopUserPresence } from "@t3tools/contracts/ipc";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -14,7 +15,6 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
-import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
@@ -116,15 +116,27 @@ function resolveClientKind(): ClientActivityReportInput["clientKind"] {
 function wasRecentlyInteracted(lastInteractionAtMs: number, observedAtMs: number): boolean {
   return (
     lastInteractionAtMs <= observedAtMs &&
-    observedAtMs - lastInteractionAtMs <= RECENT_INTERACTION_WINDOW_MS
+    observedAtMs - lastInteractionAtMs < RECENT_INTERACTION_WINDOW_MS
   );
 }
 
+interface UserActivity {
+  readonly openedAtMs: number;
+  /** Undefined until the first input; opening the page is activity, not input. */
+  lastInputAtMs: number | undefined;
+  /** Undefined in a browser, which cannot tell. */
+  presence: DesktopUserPresence | undefined;
+}
+
+const lastInteractionAtMs = (activity: UserActivity) =>
+  activity.lastInputAtMs ?? activity.openedAtMs;
+
 function createActivityReport(
   environmentId: EnvironmentId,
-  lastInteractionAtMs: number,
+  activity: UserActivity,
   observedAtMs: number,
 ): ClientActivityReportInput {
+  const { lastInputAtMs, presence } = activity;
   const scopes = [...BASELINE_SCOPES];
   const matchedKeys: string[] = [];
   for (const [key, entry] of retainedScopes) {
@@ -145,7 +157,12 @@ function createActivityReport(
     clientKind: resolveClientKind(),
     visible: document.visibilityState === "visible",
     focused: document.hasFocus(),
-    recentlyInteracted: wasRecentlyInteracted(lastInteractionAtMs, observedAtMs),
+    ...presence,
+    recentlyInteracted: wasRecentlyInteracted(lastInteractionAtMs(activity), observedAtMs),
+    // The clock can be set back between the input and this report.
+    ...(lastInputAtMs !== undefined && lastInputAtMs <= observedAtMs
+      ? { lastInputAgeMs: observedAtMs - lastInputAtMs }
+      : {}),
     appState: document.visibilityState === "visible" ? "active" : "background",
     scopes,
     ttlMs: LEASE_TTL_MS,
@@ -153,12 +170,15 @@ function createActivityReport(
   };
 }
 
+/** Leaves out `lastInputAgeMs`, which differs in every report. */
 function reportFingerprint(report: ClientActivityReportInput): string {
   return JSON.stringify([
     report.clientId,
     report.clientKind,
     report.visible,
     report.focused,
+    report.anyWindowFocused,
+    report.lockedOrSuspended,
     report.recentlyInteracted,
     report.appState,
     report.scopes,
@@ -321,13 +341,39 @@ export const layer = Layer.effectDiscard(
       }
       requestReport();
     };
-    let lastInteractionAtMs = clock.currentTimeMillisUnsafe();
-    const recordInteraction = () => {
+    const activity: UserActivity = {
+      openedAtMs: clock.currentTimeMillisUnsafe(),
+      lastInputAtMs: undefined,
+      presence: undefined,
+    };
+    const recordInput = () => {
       const observedAtMs = clock.currentTimeMillisUnsafe();
-      const wasRecent = wasRecentlyInteracted(lastInteractionAtMs, observedAtMs);
-      lastInteractionAtMs = observedAtMs;
+      const wasRecent = wasRecentlyInteracted(lastInteractionAtMs(activity), observedAtMs);
+      activity.lastInputAtMs = observedAtMs;
       if (!wasRecent) {
         requestReport();
+      }
+    };
+    // The built-in browser replays presses on this page as untrusted events, also an agent's.
+    const handleInput = (event: Event) => {
+      if (event.isTrusted) recordInput();
+    };
+    const handleUserPresence = (presence: DesktopUserPresence) => {
+      activity.presence = presence;
+      requestReport();
+    };
+    const runFork = Effect.runForkWith(yield* Effect.context<never>());
+    // A closing page runs nothing after its handlers, so this skips the queue and the state lookup.
+    const sendLastReports = () => {
+      const observedAtMs = clock.currentTimeMillisUnsafe();
+      for (const [environmentId, entry] of SubscriptionRef.getUnsafe(registry.entries)) {
+        if (!entry.enabled) continue;
+        const payload = createActivityReport(environmentId, activity, observedAtMs);
+        runFork(
+          registry
+            .run(environmentId, request(WS_METHODS.serverReportClientActivity, payload))
+            .pipe(Effect.ignoreCause),
+        );
       }
     };
     const passiveListenerOptions = { passive: true } as const;
@@ -483,7 +529,7 @@ export const layer = Layer.effectDiscard(
           const attemptReassertEpoch = reassertEpochByEnvironment.get(environmentId) ?? 0;
           const observedAtMs = yield* Clock.currentTimeMillis;
           const observedAtNanos = yield* Clock.monotonicTimeNanos;
-          const payload = createActivityReport(environmentId, lastInteractionAtMs, observedAtMs);
+          const payload = createActivityReport(environmentId, activity, observedAtMs);
           if (attemptIsRetry && !payload.visible) {
             return;
           }
@@ -608,12 +654,18 @@ export const layer = Layer.effectDiscard(
         window.addEventListener("focus", requestReport);
         window.addEventListener("blur", requestReport);
         window.addEventListener("online", handleOnline);
-        window.addEventListener("pointermove", recordInteraction);
-        window.addEventListener("keydown", recordInteraction);
-        window.addEventListener("wheel", recordInteraction, passiveListenerOptions);
-        window.addEventListener("touchstart", recordInteraction, passiveListenerOptions);
+        window.addEventListener("pagehide", sendLastReports);
+        window.addEventListener("pointermove", handleInput);
+        window.addEventListener("pointerdown", handleInput);
+        window.addEventListener("keydown", handleInput);
+        window.addEventListener("wheel", handleInput, passiveListenerOptions);
+        window.addEventListener("touchstart", handleInput, passiveListenerOptions);
+        return [
+          window.desktopBridge?.onUserPresence?.(handleUserPresence),
+          window.desktopBridge?.onUserInput?.(recordInput),
+        ];
       }),
-      () =>
+      (unsubscribes) =>
         Effect.sync(() => {
           disposed = true;
           cancelAllPendingRetries();
@@ -625,10 +677,13 @@ export const layer = Layer.effectDiscard(
           window.removeEventListener("focus", requestReport);
           window.removeEventListener("blur", requestReport);
           window.removeEventListener("online", handleOnline);
-          window.removeEventListener("pointermove", recordInteraction);
-          window.removeEventListener("keydown", recordInteraction);
-          window.removeEventListener("wheel", recordInteraction);
-          window.removeEventListener("touchstart", recordInteraction);
+          window.removeEventListener("pagehide", sendLastReports);
+          window.removeEventListener("pointermove", handleInput);
+          window.removeEventListener("pointerdown", handleInput);
+          window.removeEventListener("keydown", handleInput);
+          window.removeEventListener("wheel", handleInput);
+          window.removeEventListener("touchstart", handleInput);
+          for (const unsubscribe of unsubscribes) unsubscribe?.();
         }),
     );
 
@@ -644,9 +699,15 @@ export const layer = Layer.effectDiscard(
       Stream.runForEach(() => report),
       Effect.forkScoped,
     );
-    yield* Effect.sync(requestReport).pipe(
-      Effect.repeat(Schedule.spaced(`${REPORT_INTERVAL_MS} millis`)),
-      Effect.forkScoped,
-    );
+    // One timer renews the lease and reports the moment the last input turns stale.
+    yield* Effect.suspend(() => {
+      requestReport();
+      const staleInMs =
+        lastInteractionAtMs(activity) +
+        RECENT_INTERACTION_WINDOW_MS -
+        clock.currentTimeMillisUnsafe();
+      const waitMs = staleInMs > 0 ? Math.min(staleInMs, REPORT_INTERVAL_MS) : REPORT_INTERVAL_MS;
+      return Effect.sleep(`${waitMs} millis`);
+    }).pipe(Effect.forever, Effect.forkScoped);
   }),
 );

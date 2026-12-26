@@ -36,6 +36,10 @@ const makeBackgroundPolicy = (shouldRunOpportunisticWork: Effect.Effect<boolean>
       shouldRunScopeWork: () => shouldRunOpportunisticWork,
       shouldRunOpportunisticWork,
       shouldRunHostWork: shouldRunOpportunisticWork,
+      ownerPresent: Effect.succeed(false),
+      streamOwnerLeft: Stream.empty,
+      recordThreadView: () => Effect.void,
+      ownerSawResult: () => Effect.succeed(false),
     }),
   );
 
