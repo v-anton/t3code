@@ -28,6 +28,7 @@ import {
   isPreferredRemoteSubagent,
   partitionProjectionSubagents,
 } from "@t3tools/client-runtime/state/thread-subagents";
+import { MERGE_BACK_COPY, mergeBackChoices } from "@t3tools/client-runtime/state/thread-merge-back";
 import {
   canDetachThreadProviderSession,
   resolveLatestMergeBackRun,
@@ -61,9 +62,18 @@ import {
   UnplugIcon,
 } from "lucide-react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
-import { memo, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import {
+  memo,
+  useRef,
+  useState,
+  type ComponentProps,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import type { MessageResolver } from "~/i18n/messages";
 
+import { contextMenuSourceOf } from "../../contextMenuSource";
+import { readLocalApi } from "../../localApi";
 import { useArchivedThreadSnapshots } from "../../lib/archivedThreadsState";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
@@ -556,6 +566,10 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
   const projection = useQuietThreadProjection(ref)?.projection ?? null;
   const providersByEnvironment = useEnvironmentProvidersIgnoringCheckedAt();
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(props.environmentId));
+  const mergeBackChanges = useAtomValue(
+    serverEnvironment.configValueAtom(props.environmentId),
+    (config) => config?.environment.capabilities.mergeBackChanges,
+  );
   const relationshipShells = useThreadRelationshipShells(ref);
   const threadHasSubagents = useThreadHasSubagents(ref);
   const hiddenKeys = useHiddenThreadKeys();
@@ -697,6 +711,12 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
         : { ...row, edge: { ...row.edge, status: workflowGroup.workflow.status } };
     });
   const canMerge = mergeTargetThreadId !== null && latestMergeBackRun !== null;
+  const mergeChoices = mergeBackChoices({
+    mergeBackChanges,
+    fork: projection?.thread,
+    target:
+      mergeTargetThreadId === null ? null : (graph.nodes.get(mergeTargetThreadId)?.thread ?? null),
+  });
   const unlistedThreadIds = relationshipRows
     .filter(
       ({ threadId, edge }) =>
@@ -859,8 +879,22 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
     });
   };
 
-  const merge = async () => {
+  const merge = async (event: MouseEvent<HTMLElement>) => {
     if (!latestMergeBackRun || mergeTargetThreadId === null || busyAction !== null) return;
+    const { left, bottom } = event.currentTarget.getBoundingClientRect();
+    const choice =
+      mergeChoices.length === 1
+        ? mergeChoices[0]
+        : await readLocalApi()?.contextMenu.show(
+            mergeChoices.map((id) => ({
+              id,
+              label: m(MERGE_BACK_COPY[id].label),
+              detail: m(MERGE_BACK_COPY[id].description),
+            })),
+            { x: left, y: bottom + 4 },
+            contextMenuSourceOf(event),
+          );
+    if (!choice) return;
     if (mergeErrorToastId.current !== null) {
       toastManager.close(mergeErrorToastId.current);
       mergeErrorToastId.current = null;
@@ -872,6 +906,7 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
         sourceThreadId: props.threadId,
         targetThreadId: mergeTargetThreadId,
         runId: latestMergeBackRun.id,
+        includeChanges: choice === "changes",
       },
     });
     setBusyAction(null);
@@ -1147,8 +1182,9 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
                       ? gt`Merge back to ${{ parentTitle }}`
                       : gt`Merge back to source conversation`
                   }
+                  aria-haspopup={mergeChoices.length > 1 ? "menu" : undefined}
                   aria-disabled={!canMerge || busyAction !== null || undefined}
-                  onClick={() => void merge()}
+                  onClick={(event) => void merge(event)}
                 >
                   {busyAction === "merge" ? (
                     <Spinner size="xs" />

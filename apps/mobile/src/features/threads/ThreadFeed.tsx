@@ -524,6 +524,8 @@ export interface ThreadFeedProps {
   readonly feed: ReadonlyArray<ThreadFeedEntry>;
   readonly pendingHandoff?: HandoffEndpoints | null;
   readonly mergeBackPending?: boolean;
+  /** What a pending merge-back brought of its fork's files, when it was asked to. */
+  readonly mergeBackOutcome?: string | null;
   /** Thread states that close the feed: background work, then snooze or settle. */
   readonly statusLines?: ReadonlyArray<ThreadStatusLineModel>;
   readonly footer?: ReactNode;
@@ -5698,7 +5700,13 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
                       icon={PullRequestGlyph.merged}
                       iconColor={iconSubtleColor}
                       label={gt`Context merged back. Your next message will include it.`}
-                    />
+                    >
+                      {props.mergeBackOutcome ? (
+                        <Text className="text-center text-xs text-foreground-muted">
+                          {props.mergeBackOutcome}
+                        </Text>
+                      ) : null}
+                    </ThreadContextDivider>
                   ) : null}
                   {props.statusLines?.map((line) => (
                     <ThreadStatusLine key={line.key} line={line} iconColor={iconSubtleColor} />

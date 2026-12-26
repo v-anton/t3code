@@ -1,0 +1,122 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2MergeBackChanges,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
+import { msg, part, plural, type M, type Msg } from "gt-i18n";
+
+export type MergeBackChoice = "changes" | "conversation";
+
+/**
+ * What merging `fork` back can bring along, the default first. A single choice needs no menu: a
+ * fork in its target's folder already shares its files, and an older server drops the request.
+ */
+export function mergeBackChoices(input: {
+  readonly mergeBackChanges: boolean | undefined;
+  readonly fork: { readonly worktreePath: string | null } | null | undefined;
+  readonly target: { readonly worktreePath: string | null } | null | undefined;
+}): readonly [MergeBackChoice, ...ReadonlyArray<MergeBackChoice>] {
+  const worktreePath = input.fork?.worktreePath ?? null;
+  return input.mergeBackChanges === true &&
+    worktreePath !== null &&
+    worktreePath !== input.target?.worktreePath
+    ? ["changes", "conversation"]
+    : ["conversation"];
+}
+
+export const MERGE_BACK_COPY = {
+  changes: {
+    label: msg("With code changes"),
+    description: msg("Sends a patch, applies nothing"),
+  },
+  conversation: {
+    label: msg("Conversation only"),
+    description: msg("Leaves file changes out"),
+  },
+} as const satisfies Record<
+  MergeBackChoice,
+  { readonly label: string; readonly description: string }
+>;
+
+function describeConflicts(
+  merge: Extract<OrchestrationV2MergeBackChanges, { status: "carried" }>["merge"],
+): string | Msg {
+  switch (merge.status) {
+    case "clean":
+      return msg("No conflicts with this thread's last saved files");
+    case "unknown":
+      return msg("Could not check for conflicts");
+    case "conflicts": {
+      const count = merge.pathCount;
+      // Git can report a conflict without naming a file.
+      return count === 0
+        ? msg("Conflicts with this thread's last saved files")
+        : msg`${plural({ count }, { one: part`${{ count }} file conflicts with this thread's last saved files`, other: part`${{ count }} files conflict with this thread's last saved files` })}`;
+    }
+  }
+}
+
+const UNAVAILABLE = {
+  several_repositories: msg("File changes not included: the fork works in several repositories"),
+  not_saved: msg("File changes not included: the fork's files were not saved"),
+  failed: msg("File changes not included: they could not be read"),
+} as const satisfies Record<
+  Extract<OrchestrationV2MergeBackChanges, { status: "unavailable" }>["reason"],
+  string
+>;
+
+function describeChanges(changes: OrchestrationV2MergeBackChanges, resolve: M): string {
+  switch (changes.status) {
+    case "unchanged":
+      return resolve(msg("The fork changed no files"));
+    case "same_checkout":
+      return resolve(
+        msg("The fork works in this thread's checkout, so its files are already here"),
+      );
+    case "unavailable":
+      return resolve(UNAVAILABLE[changes.reason]);
+    case "carried": {
+      const count = changes.fileCount;
+      return [
+        msg`${plural({ count }, { one: part`${{ count }} file changed`, other: part`${{ count }} files changed` })}`,
+        describeConflicts(changes.merge),
+      ]
+        .map((message) => resolve(message))
+        .join(" · ");
+    }
+  }
+}
+
+const pendingMergeBacks = (
+  threadId: ThreadId | undefined,
+  contextTransfers: OrchestrationV2ThreadProjection["contextTransfers"] | undefined,
+) =>
+  contextTransfers?.filter(
+    (transfer) =>
+      transfer.type === "merge_back" &&
+      transfer.status === "pending" &&
+      transfer.targetThreadId === threadId &&
+      // The server records an error on a transfer the next message cannot deliver.
+      transfer.error === null,
+  ) ?? [];
+
+/** A fork was merged into this thread and the next message sent here will deliver its context. */
+export function hasPendingMergeBack(
+  threadId: ThreadId | undefined,
+  contextTransfers: OrchestrationV2ThreadProjection["contextTransfers"] | undefined,
+): boolean {
+  return pendingMergeBacks(threadId, contextTransfers).length > 0;
+}
+
+/** What the pending merge-backs brought of their forks' files, a line each. Null when none was asked to. */
+export function describePendingMergeBacks(
+  threadId: ThreadId | undefined,
+  contextTransfers: OrchestrationV2ThreadProjection["contextTransfers"] | undefined,
+  resolve: M,
+): string | null {
+  return (
+    pendingMergeBacks(threadId, contextTransfers)
+      .flatMap(({ changes }) => (changes === undefined ? [] : [describeChanges(changes, resolve)]))
+      .join("\n") || null
+  );
+}

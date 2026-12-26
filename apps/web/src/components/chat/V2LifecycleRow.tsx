@@ -833,11 +833,14 @@ export function useModelSwitchNote(
 }
 
 /** Ends a thread that a fork was merged into, until the next message takes the context along. */
-export function PendingMergeBackRow() {
+export function PendingMergeBackRow(props: { readonly outcome: string | null }) {
   const gt = useGT();
   return (
     <TimelineSystemDivider
       label={gt`Context merged back. Your next message will include it.`}
+      detail={
+        props.outcome === null ? null : <span className="whitespace-pre-line">{props.outcome}</span>
+      }
       icon={PullRequestGlyph.merged}
     />
   );
