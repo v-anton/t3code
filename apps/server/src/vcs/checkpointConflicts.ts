@@ -243,7 +243,7 @@ export const make = (
         ...isolatedConfig,
         ...identity,
         ...privateObjectDirectoryEnv(platform, privateObjects, sharedObjects, objectDirectories),
-        LC_ALL: "C",
+        ...READ_ENV,
         GIT_AUTHOR_DATE: REBUILT_COMMIT_DATE,
         GIT_COMMITTER_DATE: REBUILT_COMMIT_DATE,
         GIT_DIR: scratch,
