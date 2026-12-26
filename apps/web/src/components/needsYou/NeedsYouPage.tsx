@@ -13,6 +13,7 @@ import {
   needsYouOpenCards,
   needsYouRows,
 } from "@t3tools/client-runtime/state/needs-you-session";
+import type { RequestAnswerPresses } from "@t3tools/client-runtime/state/request-answer-host";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { Link, useNavigate, useRouter, useSearch } from "@tanstack/react-router";
 import { part, plural, T, useGT, useMessages } from "gt-react";
@@ -240,15 +241,16 @@ export function NeedsYouPage() {
     },
   };
 
-  const press = (action: "send" | "allow" | "decline") =>
-    request.current
-      ?.querySelector<HTMLElement>(`[data-shown-request] [data-answer="${action}"]`)
-      ?.click();
-
-  const pressOption = (index: number) => {
+  const pressShown = (button: string, index = 0) => {
     const shown = request.current?.querySelector("[data-shown-request]");
-    shown?.querySelectorAll<HTMLElement>("[data-answer-option]")[index]?.click();
+    shown?.querySelectorAll<HTMLElement>(button)[index]?.click();
   };
+  const presses = {
+    allow: () => pressShown('[data-answer="allow"]'),
+    decline: () => pressShown('[data-answer="decline"]'),
+    send: () => pressShown('[data-answer="send"]'),
+    option: (index) => pressShown("[data-answer-option]", index),
+  } satisfies RequestAnswerPresses;
 
   const onKeyDown = useEffectEvent((event: KeyboardEvent): boolean => {
     const { target } = event;
@@ -307,12 +309,12 @@ export function NeedsYouPage() {
       case "send":
       case "allow":
       case "decline":
-        press(action.type);
+        presses[action.type]();
         break;
       case "option":
         // A press on a workflow's choice sends it at once, so a number only picks it.
         if (entry?.kind === "workflow-question") setArmed({ entry, index: action.index });
-        else pressOption(action.index);
+        else presses.option(action.index);
     }
     return true;
   });
@@ -333,6 +335,7 @@ export function NeedsYouPage() {
           session={session}
           status={shown ? status : null}
           armed={armed?.entry === entry ? armed.index : null}
+          presses={presses}
           actions={actions}
         />
       </div>

@@ -703,13 +703,36 @@ export function usePendingThreadRequests(input: {
     setPendingUserInputAnswersByRequestId,
   });
 
+  /**
+   * Sends the answers to all questions as they are drafted at the time of the call, whichever
+   * question shows. Undefined where it keeps them back.
+   */
+  const onSubmitActivePendingUserInput = () => {
+    if (!activePendingUserInput || activePendingUserInput.responseCapability === "not_resumable") {
+      return;
+    }
+    if (
+      activeThreadId &&
+      hasActiveVoiceInputForQuestionRequest(
+        environmentId,
+        activeThreadId,
+        activePendingUserInput.requestId,
+        activePendingUserInput.questions,
+      )
+    ) {
+      return;
+    }
+    const { activePendingResolvedAnswers } = readPendingUserInputDraft(draftScope);
+    if (!activePendingResolvedAnswers) return;
+    return onRespondToUserInput(activePendingUserInput.requestId, activePendingResolvedAnswers);
+  };
+
   /** The result once it sends; undefined where it only moves on, or keeps the answers back. */
   const onAdvanceActivePendingUserInput = () => {
     if (!activePendingUserInput || activePendingUserInput.responseCapability === "not_resumable") {
       return;
     }
-    const { activePendingProgress, activePendingResolvedAnswers } =
-      readPendingUserInputDraft(draftScope);
+    const { activePendingProgress } = readPendingUserInputDraft(draftScope);
     if (!activePendingProgress) return;
     if (
       activeThreadId &&
@@ -726,23 +749,7 @@ export function usePendingThreadRequests(input: {
     ) {
       return;
     }
-    if (activePendingProgress.isLastQuestion) {
-      if (
-        activeThreadId &&
-        hasActiveVoiceInputForQuestionRequest(
-          environmentId,
-          activeThreadId,
-          activePendingUserInput.requestId,
-          activePendingUserInput.questions,
-        )
-      ) {
-        return;
-      }
-      if (activePendingResolvedAnswers) {
-        return onRespondToUserInput(activePendingUserInput.requestId, activePendingResolvedAnswers);
-      }
-      return;
-    }
+    if (activePendingProgress.isLastQuestion) return onSubmitActivePendingUserInput();
     if (!activePendingProgress.canAdvance) return;
     setActivePendingUserInputQuestionIndex(activePendingProgress.questionIndex + 1);
   };
@@ -770,6 +777,7 @@ export function usePendingThreadRequests(input: {
     onDismissUserInput: onDismissUserInputStable,
     onSelectActivePendingUserInputOption: onSelectActivePendingUserInputOptionStable,
     onChangeActivePendingUserInputCustomAnswer,
+    onSubmitActivePendingUserInput,
     onAdvanceActivePendingUserInput,
     onAdvanceActivePendingUserInputStable,
     onPreviousActivePendingUserInputQuestion: onPreviousActivePendingUserInputQuestionStable,

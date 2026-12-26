@@ -8,7 +8,10 @@ import {
   squashAtomCommandFailure,
 } from "./runtime.ts";
 
-/** What the queue's keys press on the card it shows. A card leaves out what it has no answer for. */
+/**
+ * What the queue's keys, and "Try again", press on the card it shows. A card leaves out what it has
+ * no answer for.
+ */
 export interface RequestAnswerPresses {
   readonly allow?: () => void;
   readonly decline?: () => void;
@@ -31,8 +34,8 @@ export interface RequestAnswerHost {
   /** Null once the answer landed, or why it did not. */
   readonly settle: (error: string | null) => void;
   /**
-   * The native apps' cards put here what the keys press. The web app looks up the button marked
-   * with `data-answer`.
+   * The native apps' cards put here what their buttons do now. The web app fills it once, and
+   * presses the buttons marked with `data-answer`.
    */
   readonly presses?: { current: RequestAnswerPresses | null };
 }

@@ -10,7 +10,10 @@ import {
   needsYouStanding,
   needsYouTakesAnswer,
 } from "@t3tools/client-runtime/state/needs-you-session";
-import type { RequestAnswerHost } from "@t3tools/client-runtime/state/request-answer-host";
+import type {
+  RequestAnswerHost,
+  RequestAnswerPresses,
+} from "@t3tools/client-runtime/state/request-answer-host";
 import { workflowReasonAtom } from "@t3tools/client-runtime/state/workflow-reasons";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -256,6 +259,7 @@ export function NeedsYouRequest({
   session,
   status,
   armed,
+  presses,
   actions,
 }: {
   readonly entry: NeedsYouEntry;
@@ -263,6 +267,7 @@ export function NeedsYouRequest({
   /** Null for a card that is kept while another request shows. */
   readonly status: NeedsYouFocusStatus | null;
   readonly armed: number | null;
+  readonly presses: RequestAnswerPresses;
   readonly actions: NeedsYouActions;
 }) {
   const gt = useGT();
@@ -272,6 +277,8 @@ export function NeedsYouRequest({
   const body = Option.getOrNull(AsyncResult.value(result));
   const canAnswer = useCanAnswer(entry);
   const read = useDeadlinePassed(needsYouAnswersFrom(session, body));
+  const held =
+    status === null || !read || !needsYouTakesAnswer(session, body, Number.POSITIVE_INFINITY);
   const reason = useAtomValue(
     entry.kind === "workflow-question"
       ? workflowReasonAtom(entry.environmentId, entry.question)
@@ -358,11 +365,15 @@ export function NeedsYouRequest({
   return (
     <>
       {notice()}
-      {/* A secret or link card shows its own error, beside the button that sends it again. */}
-      {error === undefined || gone || away || entry.kind === "card" ? null : (
+      {error === undefined || gone || away ? null : (
         <Notice
           action={
-            <Button size="sm" variant="outline" onClick={() => actions.retry(entry)}>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={held}
+              onClick={() => actions.retry(entry)}
+            >
               <T>Try again</T>
             </Button>
           }
@@ -379,11 +390,9 @@ export function NeedsYouRequest({
           entry={entry}
           body={body}
           host={{
-            held:
-              status === null ||
-              !read ||
-              !needsYouTakesAnswer(session, body, Number.POSITIVE_INFINITY),
+            held,
             armed,
+            presses: { current: presses },
             begin: (retry) => actions.begin(entry, retry),
             settle: (failure) => void actions.settle(entry, failure),
           }}

@@ -120,7 +120,8 @@ function PendingLinkRequest(props: {
 
   const decline = async () => {
     const input = linkRequestAnswerInput(item, { type: "decline" });
-    if (input === null || (host && !host.begin())) return;
+    if (input === null) return;
+    if (host && !host.begin(() => host.presses?.current?.decline?.())) return;
     setDeclining(true);
     setError(null);
     const result = await answer({ environmentId: props.environmentId, input }).finally(() =>
@@ -130,8 +131,8 @@ function PendingLinkRequest(props: {
     const failure = isAtomCommandInterrupted(result)
       ? null
       : linkRequestFailureMessage(squashAtomCommandFailure(result), messages);
-    setError(failure ?? (host ? answerNotSentMessage(messages) : null));
-    host?.settle(failure ?? answerNotSentMessage(messages));
+    if (host) host.settle(failure ?? answerNotSentMessage(messages));
+    else setError(failure);
   };
 
   return (
@@ -329,7 +330,9 @@ function LinkRequestDialog(props: {
 
   const submit = async () => {
     if (inFlight.current || target.kind === "none") return;
-    if (host && !host.begin()) return setError(answerNotSentMessage(messages));
+    if (host && !host.begin(() => host.presses?.current?.allow?.())) {
+      return setError(answerNotSentMessage(messages));
+    }
     inFlight.current = true;
     setBusy(true);
     setError(null);

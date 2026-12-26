@@ -156,10 +156,9 @@ export function NeedsYouQuestion({
     onStep();
     go();
   };
-  const advance = async (): Promise<void> => {
-    if (!progress.isLastQuestion) return step(requests.onAdvanceActivePendingUserInput);
-    if (!host.begin(() => void advance())) return;
-    await answer(requests.onAdvanceActivePendingUserInput);
+  const submit = async (): Promise<void> => {
+    if (!host.begin(() => void submit())) return;
+    await answer(requests.onSubmitActivePendingUserInput);
   };
   const dismiss = async (requestId: RuntimeRequestId) => {
     if (!host.begin(() => void dismiss(requestId))) return;
@@ -234,7 +233,9 @@ export function NeedsYouQuestion({
             requests.activePendingIsResponding ||
             (progress.isLastQuestion ? !progress.isComplete : !progress.canAdvance)
           }
-          onClick={() => void advance()}
+          onClick={() =>
+            progress.isLastQuestion ? void submit() : step(requests.onAdvanceActivePendingUserInput)
+          }
         >
           {!progress.isLastQuestion
             ? gt`Next question`

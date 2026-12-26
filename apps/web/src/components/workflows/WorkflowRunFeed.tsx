@@ -2064,7 +2064,8 @@ export function WorkflowQuestionCard({
     const given = reason?.trim() ?? "";
     // The server refuses it without a reason, so the field opens and says so instead.
     if (choice.requireReason && given === "") return openReason(choice.value);
-    if (host?.begin(() => void choose(choice)) === false) return;
+    const index = view.choices.indexOf(choice);
+    if (host && !host.begin(() => host.presses?.current?.option?.(index))) return;
     setBusy(true);
     const result = await answer({
       environmentId,
@@ -2124,6 +2125,7 @@ export function WorkflowQuestionCard({
                 (sends === null ? index === 0 : choice.value === sends) ? "default" : "outline"
               }
               disabled={inactive}
+              data-answer-option
               {...(sends === choice.value ? { "data-answer": "send" } : {})}
               onClick={() => void choose(choice)}
             >

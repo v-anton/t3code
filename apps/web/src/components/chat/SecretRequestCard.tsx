@@ -213,7 +213,8 @@ function PendingSecretRequestForm(props: {
   const send = async (reply: SecretRequestReply) => {
     const input = secretRequestAnswerInput(item, reply);
     if (input === null || inFlight.current) return;
-    if (host && !host.begin()) return;
+    const again = reply.type === "decline" ? "decline" : "send";
+    if (host && !host.begin(() => host.presses?.current?.[again]?.())) return;
     inFlight.current = true;
     setSubmitting(true);
     setError(null);
@@ -234,8 +235,8 @@ function PendingSecretRequestForm(props: {
     const failure = isAtomCommandInterrupted(result)
       ? null
       : secretRequestFailureMessage(squashAtomCommandFailure(result), messages);
-    setError(failure ?? (host ? answerNotSentMessage(messages) : null));
-    host?.settle(failure ?? answerNotSentMessage(messages));
+    if (host) host.settle(failure ?? answerNotSentMessage(messages));
+    else setError(failure);
   };
 
   const onSubmit = (event: FormEvent<HTMLFormElement>) => {
