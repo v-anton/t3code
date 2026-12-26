@@ -5,6 +5,7 @@ import {
   NavigationRouteContext,
   StackRouter,
   useNavigationBuilder,
+  usePreventRemoveContext,
   type NavigatorTypeBagBase,
   type ParamListBase,
   type StackActionHelpers,
@@ -122,6 +123,7 @@ function ColumnScreen(props: {
     descriptor.route.key,
     descriptor.options,
   );
+  const { preventedRoutes } = usePreventRemoveContext();
   const [presented, setPresented] = useState(false);
   const primaryColumn = props.primary
     ? {
@@ -132,11 +134,16 @@ function ColumnScreen(props: {
       }
     : null;
   const key = descriptor.route.key;
+  const preventRemove = preventedRoutes[key]?.preventRemove === true;
   return (
     <Stack.Screen
       screenKey={props.screenKey ?? key}
       activityMode={props.attached === false ? "detached" : "attached"}
       animatesPush={props.animatesPush}
+      preventNativeDismiss={preventRemove}
+      onNativeDismissPrevented={() => {
+        if (preventRemove) descriptor.navigation.goBack();
+      }}
       onDismiss={() => props.onDismiss(key, false)}
       onNativeDismiss={() => props.onDismiss(key, true)}
       onWillAppear={() => {
