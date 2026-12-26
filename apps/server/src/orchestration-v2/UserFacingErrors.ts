@@ -43,6 +43,12 @@ const DISPATCH_ERROR_CODES: ReadonlyMap<string, string> = new Map([
   ...Object.entries(FORK_ISOLATION_REFUSALS).map(([code, message]) => [message, code] as const),
 ]);
 
+/** The refusal of an isolated fork that would still work as a shared one. */
+export function forkIsolationRefusal(error: unknown): string | undefined {
+  const message = userFacingDispatchErrorMessage(error);
+  return Object.values(FORK_ISOLATION_REFUSALS).find((refusal) => refusal === message);
+}
+
 /** Read from the text because command receipts replay a rejection as text alone. */
 export function dispatchErrorCode(detail: string | undefined): string | undefined {
   return detail === undefined ? undefined : DISPATCH_ERROR_CODES.get(detail);

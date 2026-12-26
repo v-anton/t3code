@@ -32,6 +32,7 @@ import {
   type OrchestrationV2LinkedSender,
   type OrchestrationV2ThreadReference,
   type OrchestrationV2Run,
+  type OrchestrationV2ThreadForkWorkspace,
   type OrchestrationV2ThreadShellSnapshot,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadTranscript,
@@ -99,6 +100,7 @@ import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import { checkOutput, outputRequestProblem } from "./runOutput.ts";
+import { forkIsolationRefusal } from "./UserFacingErrors.ts";
 import { routineSpan } from "@t3tools/shared/observability";
 
 /** The run without lost work of runs the wait is not for, which is only recorded on it. */
@@ -503,6 +505,17 @@ export interface ThreadManagementServiceShape {
     command: OrchestrationV2ServerCommand,
   ) => Effect.Effect<
     Orchestrator.OrchestratorV2DispatchResult,
+    Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
+  >;
+  /** Forks for a caller that may name no workspace, and says which one the fork got. */
+  readonly fork: (
+    command: Extract<OrchestrationV2ServerCommand, { readonly type: "thread.fork" }>,
+  ) => Effect.Effect<
+    {
+      readonly dispatch: Orchestrator.OrchestratorV2DispatchResult;
+      readonly workspace: OrchestrationV2ThreadForkWorkspace;
+      readonly sharedBecause?: string;
+    },
     Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
   >;
   readonly getThreadHistoryPage: (
@@ -989,6 +1002,32 @@ const make = Effect.gen(function* () {
       }),
     );
   };
+
+  const fork: ThreadManagementServiceShape["fork"] = Effect.fn("ThreadManagementService.fork")(
+    function* (command) {
+      if (command.workspace !== undefined) {
+        return { dispatch: yield* dispatch(command), workspace: command.workspace };
+      }
+      const { thread } = yield* orchestrator.getThreadRecords(command.sourceThreadId, []);
+      let sharedBecause = "The source thread has no worktree of its own.";
+      if (thread.worktreePath !== null) {
+        const isolated = yield* Effect.result(dispatch({ ...command, workspace: "isolated" }));
+        if (Result.isSuccess(isolated)) {
+          return { dispatch: isolated.success, workspace: "isolated" };
+        }
+        const refusal = forkIsolationRefusal(isolated.failure);
+        if (refusal === undefined) return yield* isolated.failure;
+        sharedBecause = refusal;
+      }
+      // The refusal can be on record under the first id, which would answer this one too.
+      const commandId = CommandId.make(`${command.commandId}:shared`);
+      return {
+        dispatch: yield* dispatch({ ...command, commandId, workspace: "shared" }),
+        workspace: "shared",
+        sharedBecause,
+      };
+    },
+  );
 
   const getProjectThreadRecords: ThreadManagementServiceShape["getProjectThreadRecords"] = (
     input,
@@ -2629,6 +2668,7 @@ const make = Effect.gen(function* () {
       );
     }),
     dispatch,
+    fork,
     getThreadHistoryPage: Effect.fn("ThreadManagementService.getThreadHistoryPage")(
       function* (threadId, cursor, throughEntryId, conversationOnly, workMode, throughStart) {
         yield* ensureProjectionTranscript(threadId);
