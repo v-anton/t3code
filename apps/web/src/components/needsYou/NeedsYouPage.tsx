@@ -66,6 +66,7 @@ const TAKES_KEYS =
 const PRESSED_BY_KEYS = "button,a[href],summary,[role=button],[role=checkbox],[role=switch]";
 const HAS_OWN_KEYS =
   '[role=dialog],[role=alertdialog],[role=menu],[data-slot$="-popup"],[data-keybinding-capture]';
+const BEHIND_DIALOG = '[aria-hidden="true"],[inert]';
 
 /** Keeps the shown request in the address, so Back, a reload and a link find it again. */
 function useAddress(
@@ -254,7 +255,8 @@ export function NeedsYouPage() {
 
   const onKeyDown = useEffectEvent((event: KeyboardEvent): boolean => {
     const { target } = event;
-    if (event.defaultPrevented || event.isComposing || isCommandPaletteOpen()) return false;
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return false;
+    if (isCommandPaletteOpen() || request.current?.closest(BEHIND_DIALOG)) return false;
     if (!(target instanceof Element) || target.closest(HAS_OWN_KEYS)) return false;
     if (target !== document.body && !target.closest('[data-workspace-area="needs-you"]')) {
       return false;
@@ -262,15 +264,17 @@ export function NeedsYouPage() {
     const text = isEditableFocused(target) || target.closest(TAKES_KEYS) !== null;
     const control = target.closest(PRESSED_BY_KEYS) !== null;
     const { metaKey, ctrlKey, altKey, shiftKey } = event;
-    const plain = !metaKey && !ctrlKey && !altKey && !shiftKey;
+    // Shift types the digits on some layouts, and turns Space around.
+    const shifted = shiftKey && !/^[1-9 ]$/.test(event.key);
+    const plain = !metaKey && !ctrlKey && !altKey && !shifted;
     // Typing ends with Esc, which leaves the text and gives the queue its keys back.
     if (text && plain && event.key === "Escape") {
       event.preventDefault();
       focusQueue();
       return true;
     }
+    if (hasCommandForKeyDown(event)) return false;
     if (plain && !text) {
-      if (hasCommandForKeyDown(event)) return false;
       const scrolls = READING_KEYS.has(event.key) && !(control && event.key === " ");
       if (scrolls && requestScroll.current && scrollReading(requestScroll.current, event)) {
         event.preventDefault();
