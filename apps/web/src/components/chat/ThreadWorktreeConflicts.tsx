@@ -34,7 +34,6 @@ import {
   THREAD_DETAILS_PANEL_LABEL_CLASS,
 } from "./threadDetailsPanelStyles";
 
-/** The other worktrees a thread's files conflict with, and what could not be compared. */
 export function ThreadWorktreeConflicts(props: {
   readonly threadRef: ScopedThreadRef;
   /** Conflicts always show, because the header's marker opens them here. */

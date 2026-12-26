@@ -20,7 +20,6 @@ import { Icon } from "../../../ui/Icon.tsx";
 import { useTheme } from "../../../ui/theme.ts";
 import { rem, useTextRoles } from "../../../ui/typography.ts";
 
-/** The other worktrees a thread's files conflict with, and what could not be compared. */
 export function ThreadWorktreeConflicts(props: {
   readonly threadRef: ScopedThreadRef;
   readonly onOpenThread: (threadRef: ScopedThreadRef, title: string) => void;

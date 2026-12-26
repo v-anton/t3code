@@ -132,7 +132,6 @@ interface Pair {
   readonly answer: Answer;
 }
 
-/** A reported entry with the worktrees it is about. */
 interface Located<A> {
   readonly entry: A;
   readonly worktrees: ReadonlyArray<Worktree>;
@@ -156,9 +155,7 @@ export class WorktreeConflictReactor extends Context.Service<
     readonly start: () => Effect.Effect<void, never, Scope.Scope>;
     /** Waits until everything that happened so far is checked. */
     readonly drain: Effect.Effect<void>;
-    /** The current state, then what changes. */
     readonly events: Stream.Stream<WorktreeConflictsEvent>;
-    /** What is known about the worktree at `cwd`. */
     readonly readWorktree: (cwd: string) => Effect.Effect<WorktreeConflictsState>;
     /**
      * The same for every worktree of the repositories at `folders`, whoever works in those. A
@@ -317,7 +314,6 @@ const make = Effect.gen(function* () {
   const exists = (target: string) =>
     fileSystem.exists(target).pipe(Effect.orElseSucceed(() => true));
   const isCheckout = (root: string) => exists(path.join(root, ".git"));
-  /** Whether a folder is part of a checkout, readable or not. */
   const isInCheckout = Effect.fnUntraced(function* (folder: string) {
     if (!(yield* exists(folder))) return false;
     for (let above = folder; ; above = path.dirname(above)) {
@@ -507,7 +503,6 @@ const make = Effect.gen(function* () {
     ),
   );
 
-  /** Whether two branches need a merge to tell. */
   const needMerge = Effect.fnUntraced(function* ({ worktree, changes: a }: Readable, b: Changes) {
     if (branchChangesMeet(a, b)) return true;
     const [from = "", to = ""] = [a.own?.base, b.own?.base].toSorted();
@@ -523,7 +518,6 @@ const make = Effect.gen(function* () {
     return branchChangesMeet(a, b, between);
   });
 
-  /** Compares one repository's worktrees and starts the checks that needs. */
   const compare = Effect.fnUntraced(function* (
     repository: string,
     group: ReadonlyArray<Worktree>,

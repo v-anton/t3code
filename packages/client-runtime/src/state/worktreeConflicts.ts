@@ -55,7 +55,6 @@ export function applyWorktreeConflictsEvent(
 }
 
 export interface ThreadWorktreeConflicts {
-  /** Each with the other worktree. */
   readonly conflicts: ReadonlyArray<{
     readonly conflict: WorktreeConflict;
     readonly other: ConflictWorktree;
@@ -111,7 +110,6 @@ export interface WorktreeConflictRow {
   readonly threadRef: ScopedThreadRef | null;
   /** The other worktree's first thread, or its folder when that thread is not known here. */
   readonly name: string;
-  /** How many more threads work there. */
   readonly moreThreads: number;
   /** Tells rows of one thread apart, which changes several repositories. */
   readonly folder: string | null;

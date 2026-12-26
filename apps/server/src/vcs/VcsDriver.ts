@@ -182,7 +182,6 @@ export type VcsConflictsUnavailable =
       readonly cause: VcsError | PlatformError.PlatformError;
     };
 
-/** Whether two checkpoints would merge. */
 export type VcsConflictCheck =
   | { readonly _tag: "Clean" }
   | {
@@ -209,7 +208,6 @@ export interface VcsBranchChanges {
      * has both its names here, one deleted and one added.
      */
     readonly paths: ReadonlyMap<string, string>;
-    /** Every folder above `paths`. */
     readonly folders: ReadonlySet<string>;
     /** Every folder above a deleted file. One that moved is among them. */
     readonly drained: ReadonlySet<string>;

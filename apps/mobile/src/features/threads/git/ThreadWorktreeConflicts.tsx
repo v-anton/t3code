@@ -20,7 +20,6 @@ import { ListSection } from "../../../components/ui/ListSection";
 import { RowPressable } from "../../../components/ui/RowPressable";
 import { useThreadWorktreeConflicts } from "../../../state/worktree-conflicts";
 
-/** The other worktrees a thread's files conflict with, and what could not be compared. */
 export function ThreadWorktreeConflicts(props: {
   readonly threadRef: ScopedThreadRef | null;
   readonly onOpenThread: (threadRef: ScopedThreadRef) => void;
