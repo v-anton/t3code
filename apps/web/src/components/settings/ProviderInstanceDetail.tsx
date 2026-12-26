@@ -87,6 +87,7 @@ import {
 import { ProviderModelsSection } from "./ProviderModelsSection";
 import type { SignInKeyChoice } from "./ProviderAuthenticationSection";
 import { ProviderSettingsForm } from "./ProviderSettingsForm";
+import { ProviderT3ToolsSection } from "./ProviderT3ToolsSection";
 import type { ProviderMenuAction } from "./ProviderSetupSection";
 import { RedactedSensitiveText } from "./RedactedSensitiveText";
 import { SaveMark, useSaveFeedback } from "./SaveFeedback";
@@ -688,6 +689,13 @@ export function ProviderInstanceDetail({
           </div>
         </div>
       </SettingsSection>
+
+      <ProviderT3ToolsSection
+        environmentId={environmentId}
+        instance={instance}
+        readOnly={readOnly}
+        onUpdate={onUpdate}
+      />
 
       <SettingsSection title={gt`Appearance`}>
         <SettingsRow
