@@ -3,6 +3,7 @@ import { isElectron } from "~/env";
 import { isMacPlatform, isWindowsPlatform, normalizeSearchText } from "~/lib/utils";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { STATIC_KEYBINDING_COMMANDS, type KeybindingCommand } from "@t3tools/contracts/keybindings";
+import { T3_TOOLS_LABEL } from "@t3tools/client-runtime/capability-profile-choices";
 import { languageSearchTerms } from "@t3tools/client-runtime/locales";
 import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import {
@@ -1320,6 +1321,7 @@ const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/providers",
     searchTerms: [
       msg("Show in Usage"),
+      T3_TOOLS_LABEL,
       msg("Native sessions"),
       msg({ context: "settings field, the program a provider runs" })`Command`,
       msg("Display name"),

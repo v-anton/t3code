@@ -81,6 +81,7 @@ import {
   providerConfigSections,
   ProviderEnvironmentSection,
   providerSignInKeyRow,
+  ProviderT3ToolsSection,
 } from "./ProviderFields.tsx";
 import { ProviderModelsRow } from "./ProviderModelsRow.tsx";
 import { showReason } from "./ProblemRow.tsx";
@@ -483,6 +484,13 @@ function ProviderDetail(props: {
       onOpenVariable={(variable) =>
         navigation.push("ProviderVariable", { environmentId, instanceId, name: variable })
       }
+    />,
+    <ProviderT3ToolsSection
+      key="t3-tools"
+      config={environment.serverConfig}
+      instance={instance}
+      disabled={disabled}
+      onApply={(next) => void saveNow(next)}
     />,
     <GroupedSection
       key="accentColor"

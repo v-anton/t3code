@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { T3_TOOLS_LABEL } from "@t3tools/client-runtime/capability-profile-choices";
 import { languageSearchTerms } from "@t3tools/client-runtime/locales";
 import { msg, type Msg } from "gt-i18n";
 import { useMemo, useState } from "react";
@@ -434,6 +435,7 @@ function settingsSections(input: {
           disabled: noServer,
           terms: [
             msg("Show in Usage"),
+            T3_TOOLS_LABEL,
             msg("Native sessions"),
             msg({ context: "settings field, the program a provider runs" })`Command`,
             msg("Display name"),

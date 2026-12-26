@@ -82,6 +82,33 @@ describe("buildThreadActionMenuItems", () => {
     expect(items.find((item) => item.id === "turn-into-project")?.disabled).toBe(true);
     expect(items.find((item) => item.id === "continue-elsewhere")?.disabled).toBe(true);
   });
+
+  it("shows the current T3 tools limit, and one with no preset as custom that cannot be picked", () => {
+    const t3Tools = (state: Partial<ThreadActionMenuState>) =>
+      buildThreadActionMenuItems({ ...baseState, ...state }).find((item) => item.id === "t3-tools");
+    const states = (item: ContextMenuItem | undefined) =>
+      item?.children?.map((child) => [child.id, child.checked, child.disabled === true]);
+
+    expect(t3Tools({})).toBeUndefined();
+    const reviewer = t3Tools({ capabilityProfiles: [{ preset: "reviewer" }] });
+    expect(reviewer?.detail).toBe("Reviewer");
+    expect(states(reviewer)).toEqual([
+      ["t3-tools:none", false, false],
+      ["t3-tools:reviewer", true, false],
+      ["t3-tools:implementer", false, false],
+      ["t3-tools:deployer", false, false],
+    ]);
+    const inherited = t3Tools({
+      capabilityProfiles: [{ preset: "reviewer" }, { deny: ["browser"] }],
+    });
+    expect(inherited?.detail).toBe("Custom");
+    expect(states(inherited)?.filter(([, checked]) => checked)).toEqual([
+      ["t3-tools:custom", true, true],
+    ]);
+    const readOnly = t3Tools({ canOperate: false, capabilityProfiles: [] });
+    expect(readOnly?.disabled).toBe(true);
+    expect(states(readOnly)?.every(([, , disabled]) => disabled)).toBe(true);
+  });
 });
 
 describe("buildSidebarThreadMenuItems", () => {
