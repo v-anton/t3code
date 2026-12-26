@@ -395,9 +395,6 @@ function LinkRequestSheet(props: SheetTarget & { readonly onClose: () => void })
     target.kind === "address" || (target.kind === "machine" && target.urls.length === 0);
   const machine = machines.find((candidate) => candidate.environmentId === targetId);
   const targetKey = `${targetId ?? target.kind}\n${needsAddress ? address.trim() : ""}`;
-  // The code field remounts empty for another target, so a code typed for an earlier one is
-  // dropped during render rather than counted again when the user comes back to it.
-  if (codedFor !== null && codedFor !== targetKey) setCodedFor(null);
   const hasCode = codedFor === targetKey;
   const failedHere = targetId !== null && mintFailed.has(targetId);
   const pairingInput = {
@@ -597,7 +594,7 @@ function LinkRequestSheet(props: SheetTarget & { readonly onClose: () => void })
           ) : (
             <View layout={{ gap: 8 }}>
               <RequestField
-                // A new target starts with an empty field, as its code starts empty.
+                // Another target starts with an empty field, and the code's own has it again.
                 key={targetKey}
                 defaultValue={hasCode ? form.read().pasted.code : ""}
                 placeholder={m(msg("Paste the code"))}
