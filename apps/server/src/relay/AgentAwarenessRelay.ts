@@ -479,6 +479,12 @@ function terminalWorkSinceStart(thread: AgentAwarenessThread, startedAt: number)
   );
 }
 
+const isWaitingChild = (thread: AgentAwarenessThread) => subagentUserWait(thread) !== null;
+
+/**
+ * Waiting subagents come first. After a restart nothing else tells what their parent waits on, and
+ * a parent that seems to be running loses the record of the request phones were told of.
+ */
 export function resolveAgentAwarenessRelayActiveThreadIds(input: {
   readonly environmentId: EnvironmentId;
   readonly startedAt: number;
@@ -489,7 +495,7 @@ export function resolveAgentAwarenessRelayActiveThreadIds(input: {
   return input.threads
     .filter((thread) => {
       // Publishing a waiting subagent republishes its top-level thread.
-      if (subagentUserWait(thread) !== null) return true;
+      if (isWaitingChild(thread)) return true;
       const project = projectById.get(thread.projectId);
       if (!project) {
         return false;
@@ -506,6 +512,7 @@ export function resolveAgentAwarenessRelayActiveThreadIds(input: {
           : terminalWorkSinceStart(thread, input.startedAt))
       );
     })
+    .toSorted((left, right) => Number(isWaitingChild(right)) - Number(isWaitingChild(left)))
     .map((thread) => thread.id);
 }
 

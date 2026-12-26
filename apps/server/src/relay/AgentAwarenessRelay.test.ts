@@ -1798,6 +1798,13 @@ describe("phone alerts while the owner is present", () => {
       sent: ["completed", "completed"],
     },
     {
+      name: "a restart does not repeat a subagent's request",
+      run: ({ leave, wait, askFromSubagent, restart }) =>
+        Effect.all([leave, wait(20), askFromSubagent, wait(10), restart, wait(60)]),
+      alerts: ["waiting_for_approval"],
+      sent: ["waiting_for_approval", "waiting_for_approval"],
+    },
+    {
       name: "turning the setting off releases what is held",
       run: ({ ask, wait, turnSettingOff }) => Effect.all([ask, wait(10), turnSettingOff, wait(2)]),
       alerts: ["waiting_for_approval while present"],
