@@ -11,7 +11,7 @@ import {
   createThreadWorktreeConflictsAtomFamily,
   type threadConflictWorkspace,
   worktreeConflictsView,
-  worktreesNotComparedText,
+  worktreeConflictNotes,
 } from "./worktreeConflicts.ts";
 
 const environmentId = EnvironmentId.make("environment-1");
@@ -92,23 +92,18 @@ describe("worktreeConflictsView", () => {
     expect(view({ unchecked: [unchecked("pending", 3), unchecked("limit", 2, "/repo-b")] })).toBe(
       null,
     );
-    const notCompared = view({
-      unchecked: [
-        unchecked("from-a-newer-server", 1),
-        unchecked("failed", 2),
-        unchecked("limit", 4),
-      ],
-    })?.notCompared.map((entry) => worktreesNotComparedText(entry));
-    expect(notCompared).toEqual([
+    const notes = (reported: WorktreeConflictsState["unchecked"]) =>
+      worktreeConflictNotes(view({ unchecked: reported })!);
+    expect(
+      notes([unchecked("from-a-newer-server", 1), unchecked("failed", 2), unchecked("limit", 4)]),
+    ).toEqual([
       "Not compared with 4 other worktrees. Only the most recent ones are compared.",
       "Not compared with 3 other worktrees. The check failed.",
     ]);
     // Git cannot read it, so nobody knows how many others there are.
-    expect(
-      view({ unchecked: [unchecked("failed", 0)] })?.notCompared.map((entry) =>
-        worktreesNotComparedText(entry),
-      ),
-    ).toEqual(["Not compared with other worktrees. The check failed."]);
+    expect(notes([unchecked("failed", 0)])).toEqual([
+      "Not compared with other worktrees. The check failed.",
+    ]);
   });
 
   it("asks for a newer Git only where that leaves a worktree unchecked", () => {

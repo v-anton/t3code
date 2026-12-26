@@ -1,14 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
-  WORKTREE_CONFLICTS_BASIS,
   type WorktreeConflictRow,
   worktreeConflictDetail,
+  worktreeConflictNotes,
   worktreeConflictsMarkerLabel,
-  worktreeConflictsUnavailableText,
   worktreeConflictTitle,
   worktreeConflictUnlistedFiles,
-  worktreesNotComparedText,
 } from "@t3tools/client-runtime/state/worktree-conflicts";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useNavigate } from "@tanstack/react-router";
@@ -43,13 +41,6 @@ export function ThreadWorktreeConflicts(props: {
   const view = useAtomValue(threadWorktreeConflictsAtom(props.threadRef));
   const [expandedId, setExpandedId] = useState<string | null>(null);
   if (view === null || (view.conflicts.length === 0 && !props.showNotes)) return null;
-  if (view.unavailable !== null) {
-    return (
-      <p className="px-2.5 py-1.5 text-xs text-muted-foreground">
-        {worktreeConflictsUnavailableText(view.unavailable, m)}
-      </p>
-    );
-  }
   return (
     <div data-thread-details-worktree-conflicts className="flex flex-col">
       {view.conflicts.map((conflict) => (
@@ -62,10 +53,9 @@ export function ThreadWorktreeConflicts(props: {
         />
       ))}
       <div className="flex flex-col gap-1 px-2.5 py-1.5 text-xs text-muted-foreground">
-        {view.notCompared.map((entry) => (
-          <p key={entry.reason}>{worktreesNotComparedText(entry, m)}</p>
+        {worktreeConflictNotes(view, m).map((note) => (
+          <p key={note}>{note}</p>
         ))}
-        <p>{m(WORKTREE_CONFLICTS_BASIS)}</p>
       </div>
     </div>
   );

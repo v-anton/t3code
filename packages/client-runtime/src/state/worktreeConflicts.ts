@@ -227,10 +227,6 @@ export function createThreadWorktreeConflictsAtomFamily(atoms: {
   return (ref: ScopedThreadRef) => family(threadKey(ref));
 }
 
-export const WORKTREE_CONFLICTS_BASIS = msg(
-  "Compares the files as they were when each thread's last turn ended.",
-);
-
 /** For the marker beside a thread's branch or Git controls. */
 export function worktreeConflictsMarkerLabel(count: number, m: M = mSource): string {
   return m(
@@ -285,7 +281,7 @@ export function worktreeConflictUnlistedFiles(
   );
 }
 
-export function worktreeConflictsUnavailableText(
+function unavailableText(
   { requiredGitVersion }: NonNullable<WorktreeConflictsView["unavailable"]>,
   m: M = mSource,
 ): string {
@@ -296,7 +292,7 @@ export function worktreeConflictsUnavailableText(
       );
 }
 
-export function worktreesNotComparedText(
+function notComparedText(
   { reason, worktreeCount: count }: WorktreeConflictsView["notCompared"][number],
   m: M = mSource,
 ): string {
@@ -333,4 +329,16 @@ export function worktreesNotComparedText(
         )}`,
       );
   }
+}
+
+/** What to say beside the conflicts, or in their place. */
+export function worktreeConflictNotes(
+  { unavailable, notCompared, conflicts }: WorktreeConflictsView,
+  m: M = mSource,
+): ReadonlyArray<string> {
+  if (unavailable !== null) return [unavailableText(unavailable, m)];
+  const notes = notCompared.map((entry) => notComparedText(entry, m));
+  return conflicts.length === 0
+    ? notes
+    : [...notes, m(msg("Compares the files as they were when each thread's last turn ended."))];
 }
