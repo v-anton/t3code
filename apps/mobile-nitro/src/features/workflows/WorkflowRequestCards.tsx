@@ -5,7 +5,10 @@ import {
   type RequestAnswerHost,
 } from "@t3tools/client-runtime/state/request-answer-host";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import { workflowReasonAtom } from "@t3tools/client-runtime/state/workflow-reasons";
+import {
+  workflowReasonAtom,
+  workflowReasonMissing,
+} from "@t3tools/client-runtime/state/workflow-reasons";
 import {
   readWorkflowQuestion,
   type WorkflowQuestionChoice,
@@ -65,7 +68,7 @@ export function WorkflowQuestionCard(props: {
     const index = view.choices.findIndex((candidate) => candidate.value === choice);
     if (host && !host.begin(() => host.presses?.current?.option?.(index))) return;
     // Should it fail, the keyboard still sends the last choice made.
-    if (reason !== null) setReason({ ...reason, for: given === "" ? "" : choice });
+    if (reason !== null) setReason({ ...reason, for: choice });
     setBusy(choice);
     const result = await runAtomCommand(
       appAtomRegistry,
@@ -168,7 +171,7 @@ export function WorkflowQuestionCard(props: {
                 layout={{ height: 44 }}
               />
             </View>
-            {reason.for === "" || reason.text.trim() !== "" ? null : (
+            {!workflowReasonMissing(reason, view.choices) ? null : (
               <Text fontSize={12} color={theme.muted}>
                 {m(msg`${{ choice: reason.for }} needs a reason.`)}
               </Text>

@@ -4,7 +4,10 @@ import {
   answerFailure,
   type RequestAnswerHost,
 } from "@t3tools/client-runtime/state/request-answer-host";
-import { workflowReasonAtom } from "@t3tools/client-runtime/state/workflow-reasons";
+import {
+  workflowReasonAtom,
+  workflowReasonMissing,
+} from "@t3tools/client-runtime/state/workflow-reasons";
 import {
   readWorkflowQuestion,
   type WorkflowBeat,
@@ -64,7 +67,7 @@ export function WorkflowQuestionCard(props: {
     const index = view.choices.findIndex((candidate) => candidate.value === choice);
     if (host && !host.begin(() => host.presses?.current?.option?.(index))) return;
     // Should it fail, the keyboard still sends the last choice made.
-    if (reason !== null) setReason({ ...reason, for: given === "" ? "" : choice });
+    if (reason !== null) setReason({ ...reason, for: choice });
     setBusy(choice);
     const result = await answer({
       environmentId: props.environmentId,
@@ -148,7 +151,7 @@ export function WorkflowQuestionCard(props: {
               placeholder={gt`Why, in a sentence. It goes with whichever answer you pick.`}
               onChangeText={(text) => setReason({ for: reason.for, text })}
             />
-            {reason.for === "" || reason.text.trim() !== "" ? null : (
+            {!workflowReasonMissing(reason, view.choices) ? null : (
               <Text className="text-xs text-foreground-muted">
                 <T>
                   <Var>{reason.for}</Var> needs a reason.

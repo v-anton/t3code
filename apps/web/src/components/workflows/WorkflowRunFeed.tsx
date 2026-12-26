@@ -10,7 +10,10 @@ import {
   atomCommandFailureMessage,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
-import { workflowReasonAtom } from "@t3tools/client-runtime/state/workflow-reasons";
+import {
+  workflowReasonAtom,
+  workflowReasonMissing,
+} from "@t3tools/client-runtime/state/workflow-reasons";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   WorkflowQuestion,
@@ -2044,7 +2047,7 @@ export function WorkflowQuestionCard({
   };
   const armed = view.choices[host?.armed ?? -1]?.value ?? null;
   // The choice the keyboard sends: the picked one, or the one that waits for its reason.
-  const sends = host === undefined ? null : (armed ?? typed?.for ?? null);
+  const sends = host === undefined ? null : (armed ?? (typed?.for || null));
   const [busy, setBusy] = useState(false);
   const canAnswer = useAtomValue(
     serverEnvironment.answerWorkflowQuestion.permissionAtom(environmentId),
@@ -2070,7 +2073,7 @@ export function WorkflowQuestionCard({
     const index = view.choices.indexOf(choice);
     if (host && !host.begin(() => host.presses?.current?.option?.(index))) return;
     // Should it fail, the keyboard still sends the last choice made.
-    if (typed !== null) setTyped({ ...typed, for: given === "" ? "" : choice.value });
+    if (typed !== null) setTyped({ ...typed, for: choice.value });
     setBusy(true);
     const result = await answer({
       environmentId,
@@ -2180,7 +2183,7 @@ export function WorkflowQuestionCard({
               setTyped({ for: typed?.for ?? "", text: event.currentTarget.value })
             }
           />
-          {!typed?.for || reason.trim() !== "" ? null : (
+          {typed === null || !workflowReasonMissing(typed, view.choices) ? null : (
             <p className="mt-1 text-xs text-muted-foreground">
               <T>
                 <Var>{typed.for}</Var> needs a reason.
