@@ -615,6 +615,13 @@ export const isWithinProfile = (
   return declared !== undefined && decideCapability(ceiling, declared).allowed;
 };
 
+/** Whether any call could pass, so a refused tool says so before it judges the arguments. */
+export const assertOffered = Effect.fnUntraced(function* (tool: ClassifiedTool) {
+  const { profiled } = yield* McpInvocationContext.McpInvocationContext;
+  const decision = decideCapability(profiled?.ceiling ?? [], tool);
+  if (!decision.allowed) return yield* ToolFailures.profileRefusal(decision.message);
+});
+
 const assertWithinProfile = Effect.fnUntraced(function* (
   tool: ClassifiedTool,
   effects: Effects<never>,

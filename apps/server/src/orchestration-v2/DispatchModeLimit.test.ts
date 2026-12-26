@@ -507,30 +507,48 @@ it.layer(layerWithProfiles)("CapabilityLimit", (it) => {
     }),
   );
 
-  it.effect("starts runs for a caller kept to its workspace only there or in its own threads", () =>
+  it.effect("a caller kept to its workspace acts only there or on threads it started", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const kept = { preset: "implementer", paths: "workspace" } as const;
-      const runsOf = (threadId: ThreadId) =>
-        Effect.map(orchestrator.getThreadRecords(threadId, ["runs"]), ({ runs }) => runs.length);
       const projectId = ProjectId.make("project:another");
       const worktreePath = "/another/worktree";
       const launchedFrom = { threadId: callerId };
-      for (const [id, options, runs] of [
-        ["here", {}, 1],
-        ["started-worktree", { worktreePath, launchedFrom }, 1],
-        ["other-worktree", { worktreePath }, 0],
-        ["other-project", { projectId }, 0],
-        ["started-other-project", { projectId, launchedFrom }, 0],
+      const startedId = ThreadId.make("thread:driven-started");
+      for (const [threadId, options, acts] of [
+        [ThreadId.make("thread:driven-here"), {}, true],
+        [callerId, { worktreePath }, true],
+        [startedId, { worktreePath, launchedFrom }, true],
+        [
+          ThreadId.make("thread:driven-started-by-started"),
+          { worktreePath: "/a/third/worktree", launchedFrom: { threadId: startedId } },
+          true,
+        ],
+        [ThreadId.make("thread:driven-worktree"), { worktreePath }, false],
+        [ThreadId.make("thread:driven-project"), { projectId }, false],
+        [ThreadId.make("thread:driven-started-project"), { projectId, launchedFrom }, false],
       ] as const) {
-        const threadId = ThreadId.make(`thread:driven-${id}`);
         yield* orchestrator.dispatch(
           threadCreate(threadId, { capabilityProfiles: [kept], ...options }),
         );
-        yield* orchestrator
-          .dispatch(sendMessage(threadId, `driven-${id}`))
-          .pipe(under(kept), Effect.exit);
-        assert.equal(yield* runsOf(threadId), runs, id);
+        yield* Effect.forEach(
+          [
+            sendMessage(threadId, `driven-${threadId}`),
+            {
+              type: "thread.metadata.update" as const,
+              commandId: CommandId.make(`rename:${threadId}`),
+              threadId,
+              title: "After",
+            },
+          ],
+          (command) => orchestrator.dispatch(command).pipe(under(kept), Effect.exit),
+        );
+        const { thread, runs } = yield* orchestrator.getThreadRecords(threadId, ["runs"]);
+        assert.deepEqual(
+          [runs.length, thread.title],
+          acts ? [1, "After"] : [0, "Before"],
+          threadId,
+        );
       }
     }),
   );

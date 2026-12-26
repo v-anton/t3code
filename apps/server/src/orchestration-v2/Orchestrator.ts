@@ -247,11 +247,8 @@ import {
   threadsStartingWork,
 } from "./DispatchModeLimit.ts";
 import {
-  capabilityCeilingOf,
   CapabilityLimit,
-  type CapabilityLimitValue,
-  targetCapabilityRefusal,
-  targetOutsideWorkspace,
+  refusalUnderCapabilityLimit,
   underCapabilityLimit,
 } from "./CapabilityLimit.ts";
 import {
@@ -7427,37 +7424,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
-  const refuseCapability = Effect.fnUntraced(function* (
-    caller: CapabilityLimitValue,
-    command: OrchestrationV2ServerCommand,
-    threadId: ThreadId,
-    reason: string,
-  ) {
-    if (caller.refused !== undefined) yield* Ref.set(caller.refused, reason);
-    return yield* new OrchestratorCapabilityRefusedError({
-      commandId: command.commandId,
-      threadId,
-      reason,
-    });
-  });
-
   const refuseOutsideCapabilityLimit = Effect.fn(
     "orchestrationV2.dispatch.refuseOutsideCapabilityLimit",
-  )(function* (
-    command: OrchestrationV2ServerCommand,
-    threadId: ThreadId,
-    thread: Parameters<typeof capabilityCeilingOf>[0],
-  ) {
-    const caller = yield* CapabilityLimit;
-    if (caller === undefined) return;
-    const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
-    const refusal = targetCapabilityRefusal(
-      caller,
-      threadId,
-      capabilityCeilingOf(thread, settings, managedPolicy),
-    );
-    if (refusal !== undefined) {
-      return yield* refuseCapability(caller, command, threadId, refusal);
+  )(function* (command: OrchestrationV2ServerCommand, thread: OrchestrationV2AppThread) {
+    const reason = yield* refusalUnderCapabilityLimit(thread, serverSettings, findThread);
+    if (reason !== undefined) {
+      return yield* new OrchestratorCapabilityRefusedError({
+        commandId: command.commandId,
+        threadId: thread.id,
+        reason,
+      });
     }
   });
 
@@ -7471,7 +7447,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (caller === undefined) return events;
     const planned = underCapabilityLimit(caller, events);
     if ("refusal" in planned) {
-      return yield* refuseCapability(caller, command, commandThreadId(command), planned.refusal);
+      if (caller.refused !== undefined) yield* Ref.set(caller.refused, planned.refusal);
+      return yield* new OrchestratorCapabilityRefusedError({
+        commandId: command.commandId,
+        threadId: commandThreadId(command),
+        reason: planned.refusal,
+      });
     }
     // Another provider instance can have a broader profile, whether a command switches the
     // thread to it or a run starts on it.
@@ -7480,20 +7461,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         event.type === "thread.model-selection-updated" ||
         event.type === "thread.provider-switched"
       ) {
-        yield* refuseOutsideCapabilityLimit(command, event.threadId, event.payload);
+        yield* refuseOutsideCapabilityLimit(command, event.payload);
       } else if (event.type === "run.created") {
-        const created = planned.events.find(
-          (other) => other.type === "thread.created" && other.threadId === event.threadId,
-        );
-        const thread =
-          created?.type === "thread.created" ? created.payload : yield* findThread(event.threadId);
+        // A thread these events create is not there yet, and has every profile of the caller.
+        const thread = yield* findThread(event.threadId);
         if (thread === null) continue;
-        const outside = created === undefined ? targetOutsideWorkspace(caller, thread) : undefined;
-        if (outside !== undefined) {
-          return yield* refuseCapability(caller, command, event.threadId, outside);
-        }
-        yield* refuseOutsideCapabilityLimit(command, event.threadId, {
-          capabilityProfiles: thread.capabilityProfiles,
+        yield* refuseOutsideCapabilityLimit(command, {
+          ...thread,
           providerInstanceId: event.payload.providerInstanceId,
         });
       }
@@ -7560,7 +7534,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     // Read under the source's lock; validate the modes copied here, not an earlier read.
     yield* refuseAboveDispatchModeLimit(command, command.sourceThreadId, sourceProjection.thread);
-    yield* refuseOutsideCapabilityLimit(command, command.sourceThreadId, sourceProjection.thread);
+    yield* refuseOutsideCapabilityLimit(command, sourceProjection.thread);
     const sourceRun = runForSourcePoint(sourceProjection, command.sourcePoint);
     const sourceDeleted = sourceProjection.thread.deletedAt !== null;
     // A live fork still shows its deleted source's responses, so they can be forked from there.
@@ -7730,7 +7704,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     // The source is unlocked; validate the modes copied here, not an earlier read.
     yield* refuseAboveDispatchModeLimit(command, command.sourceThreadId, sourceProjection.thread);
-    yield* refuseOutsideCapabilityLimit(command, command.sourceThreadId, sourceProjection.thread);
+    yield* refuseOutsideCapabilityLimit(command, sourceProjection.thread);
     const targetProjection = yield* projectionStore
       .getThreadRecords(command.targetThreadId, ["runs", "contextTransfers"])
       .pipe(
@@ -20080,13 +20054,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
       if (shell !== null) {
         yield* refuseAboveDispatchModeLimit(command, threadId, shell);
-        yield* refuseOutsideCapabilityLimit(command, threadId, shell);
       }
       if ((yield* CapabilityLimit) !== undefined) {
-        for (const cascadeId of cascadeIds) {
-          const cascaded = yield* findThread(cascadeId);
-          if (cascaded === null) continue;
-          yield* refuseOutsideCapabilityLimit(command, cascadeId, cascaded);
+        for (const changedId of [threadId, ...cascadeIds]) {
+          const changed = yield* findThread(changedId);
+          if (changed !== null) yield* refuseOutsideCapabilityLimit(command, changed);
         }
       }
     }

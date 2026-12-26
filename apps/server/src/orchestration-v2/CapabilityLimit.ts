@@ -19,7 +19,9 @@ import {
 } from "@t3tools/shared/capabilityProfile";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import type * as Ref from "effect/Ref";
+import * as Ref from "effect/Ref";
+
+import type * as ServerSettingsService from "../serverSettings.ts";
 
 export interface ProfiledCaller {
   readonly ceiling: CapabilityCeiling;
@@ -92,27 +94,56 @@ export const targetCapabilityRefusal = (
     ? undefined
     : `Thread ${threadId} can use T3 tools that this call's T3 tool profile does not allow, so the call cannot act on it. Work in this thread, start a thread of your own, or tell the user what you needed.`;
 
-/** Why a caller kept to its workspace may not act on a thread: it works in another folder, and the caller did not start it. */
-export const targetOutsideWorkspace = (
-  caller: ProfiledCaller,
-  target: Pick<
-    OrchestrationV2AppThread,
-    "id" | "projectId" | "worktreePath" | "lineage" | "launchedFrom"
+/** Why a caller kept to its workspace may not act on a thread: it works in another folder, and neither the caller nor a thread of its own started it. */
+export const targetOutsideWorkspace = Effect.fnUntraced(function* <E, R>(
+  { ceiling, workspace }: ProfiledCaller,
+  target: OrchestrationV2AppThread,
+  findThread: (threadId: ThreadId) => Effect.Effect<OrchestrationV2AppThread | null, E, R>,
+) {
+  if (workspace === undefined || pathLimit(ceiling) === undefined) return undefined;
+  if (target.id === workspace.threadId) return undefined;
+  if (target.projectId === workspace.projectId) {
+    if (target.worktreePath === workspace.worktreePath) return undefined;
+    const seen = new Set<ThreadId>();
+    let started: OrchestrationV2AppThread | null = target;
+    while (started !== null && !seen.has(started.id)) {
+      seen.add(started.id);
+      const starter: ThreadId | undefined =
+        started.lineage.parentThreadId ?? started.launchedFrom?.threadId;
+      if (starter === workspace.threadId) return undefined;
+      started = starter === undefined ? null : yield* findThread(starter);
+    }
+  }
+  return `This thread's T3 tool profile keeps it to its own workspace, and thread ${target.id} works in another folder. Work in this thread, start a thread of your own, or tell the user what you needed.`;
+});
+
+/** For a thread as it is now, so call it under that thread's lock. The tool's answer gets the reason too. */
+export const refusalUnderCapabilityLimit = Effect.fnUntraced(function* <E, R>(
+  target: OrchestrationV2AppThread,
+  settings: Pick<
+    ServerSettingsService.ServerSettingsService["Service"],
+    "getSettings" | "managedPolicy"
   >,
-): string | undefined => {
-  const { workspace } = caller;
-  if (workspace === undefined || pathLimit(caller.ceiling) === undefined) return undefined;
-  const startedHere =
-    target.lineage.parentThreadId === workspace.threadId ||
-    target.launchedFrom?.threadId === workspace.threadId;
-  return target.projectId === workspace.projectId &&
-    (target.worktreePath === workspace.worktreePath || startedHere)
-    ? undefined
-    : `This thread's T3 tool profile keeps it to its own workspace, and thread ${target.id} works in another folder. Work in this thread, start a thread of your own, or tell the user what you needed.`;
-};
+  findThread: (threadId: ThreadId) => Effect.Effect<OrchestrationV2AppThread | null, E, R>,
+) {
+  const caller = yield* CapabilityLimit;
+  if (caller === undefined) return undefined;
+  const ceiling = capabilityCeilingOf(
+    target,
+    yield* settings.getSettings.pipe(Effect.orDie),
+    settings.managedPolicy,
+  );
+  const refusal =
+    targetCapabilityRefusal(caller, target.id, ceiling) ??
+    (yield* targetOutsideWorkspace(caller, target, findThread));
+  if (refusal !== undefined && caller.refused !== undefined) {
+    yield* Ref.set(caller.refused, refusal);
+  }
+  return refusal;
+});
 
 export const ELSEWHERE =
-  "This thread's T3 tool profile keeps it to its own workspace, so the threads it starts work there or in a new worktree of the same project. Pass one of those, or tell the user what you needed.";
+  "This thread's T3 tool profile keeps it to its own workspace, so the threads it starts work there or, when they get a first message, in a new worktree of the same project. Pass one of those, or tell the user what you needed.";
 
 /** Judges the planned events, not the command, so every command that creates a thread is covered. */
 export const underCapabilityLimit = (

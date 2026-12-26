@@ -1,6 +1,6 @@
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { expect, it } from "@effect/vitest";
-import { CommandId, EventId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, EventId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { CapabilityProfile } from "@t3tools/contracts/capabilityProfile";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ServerSettingsError } from "@t3tools/contracts/settings";
@@ -161,7 +161,11 @@ const layerLiveThreads = Layer.effect(
   Effect.map(ThreadManagement.ThreadManagementService, (real) =>
     ThreadManagement.ThreadManagementService.of({
       ...real,
-      getThreadShell: (threadId) => Effect.succeed(McpToolAccessTestkit.liveThreadShell(threadId)),
+      getThreadShell: (threadId) =>
+        Effect.map(
+          real.getThreadShell(threadId),
+          (shell) => shell && { ...shell, activeRunId: RunId.make("run:live") },
+        ),
     }),
   ),
 );
@@ -176,7 +180,11 @@ const layerEveryProjectOnForge = Layer.effect(
   ),
 );
 
-const seedThread = (threadId: ThreadId, capabilityProfiles: ReadonlyArray<CapabilityProfile>) =>
+const seedThread = (
+  threadId: ThreadId,
+  capabilityProfiles: ReadonlyArray<CapabilityProfile>,
+  worktreePath: string | null = null,
+) =>
   Effect.flatMap(ProjectionStore.ProjectionStoreV2, (projections) =>
     projections.apply({
       id: EventId.make(`created:${threadId}`),
@@ -187,6 +195,7 @@ const seedThread = (threadId: ThreadId, capabilityProfiles: ReadonlyArray<Capabi
         ...McpToolAccessTestkit.idleThreadProjection(McpToolAccessTestkit.liveThreadShell(threadId))
           .thread,
         capabilityProfiles,
+        worktreePath,
       },
     }),
   );
@@ -403,7 +412,7 @@ it.live("a change of profile holds from the next call of a session that is alrea
       expect(yield* delegates).toBe(false);
       const reading = yield* call("t3_project_list", {});
       expect(textOf(reading)).toContain("check that T3 Code's settings.json is valid");
-      const submitted = yield* call("t3_submit_output", { output: "{}" });
+      const submitted = yield* call("t3_submit_output", { json: "{}" });
       expect(refusedByProfile(submitted)).toBe(false);
     }
   }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
@@ -488,10 +497,66 @@ it.live("a dry run sees what a call's arguments would have refused", () =>
       }
     }
 
+    const inWorktreeId = ThreadId.make("thread:dry-run-worktree");
+    yield* seedThread(inWorktreeId, [], "/a/worktree").pipe(Effect.provide(services));
+    const inWorktree = yield* openSession(services, inWorktreeId);
+    const workspaceStrategy = { type: "worktree", baseRef: "main" };
+    for (const [args, verdict] of [
+      [launch, "denied"],
+      [{ ...launch, workspaceStrategy }, "denied"],
+      [{ ...launch, workspaceStrategy, message: "Look" }, "allowed"],
+    ] as const) {
+      const foretold = yield* inWorktree.call("t3_tool_check", {
+        tool: "t3_thread_launch",
+        arguments: args,
+      });
+      expect(foretold.result?.structuredContent, encodeJson(args)).toMatchObject({ verdict });
+      expect(refusedByProfile(yield* inWorktree.call("t3_thread_launch", args))).toBe(
+        verdict === "denied",
+      );
+    }
+
     yield* limitCodex({ preset: "implementer" });
     expect(yield* dryRun("delegate_task", there)).toMatchObject({
       verdict: "unknown",
       decidedBy: "linked_environment",
+    });
+
+    yield* limitCodex({});
+    const threads = Context.get(services, ThreadManagement.ThreadManagementService);
+    const setProfiles = (id: ThreadId, capabilityProfiles: Array<CapabilityProfile>) =>
+      threads.dispatch({
+        type: "thread.capability-profiles.set",
+        commandId: CommandId.make(`profiles:${id}`),
+        threadId: id,
+        capabilityProfiles,
+      });
+    yield* setProfiles(threadId, [{ preset: "implementer" }]);
+    yield* setProfiles(inWorktreeId, [{ preset: "implementer" }]);
+    const sideChatId = ThreadId.make("thread:dry-run-side-chat");
+    yield* threads.dispatch({
+      type: "thread.fork",
+      commandId: CommandId.make("side-chat"),
+      sourceThreadId: inWorktreeId,
+      targetThreadId: sideChatId,
+      sourcePoint: { type: "latest_stable" },
+      sideChat: true,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const archive = { action: "archive", threadId: inWorktreeId };
+    expect(yield* dryRun("t3_thread_organize", archive)).toMatchObject({ verdict: "allowed" });
+    yield* setProfiles(sideChatId, []);
+    expect(yield* dryRun("t3_thread_organize", archive)).toMatchObject({
+      verdict: "denied",
+      decidedBy: "tool_profile",
+    });
+    expect(refusedByProfile(yield* call("t3_thread_organize", archive))).toBe(true);
+
+    yield* limitCodex({ preset: "reviewer" });
+    expect(yield* dryRun("schedule_task", { "": true })).toMatchObject({
+      verdict: "denied",
+      decidedBy: "tool_profile",
     });
   }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
 );

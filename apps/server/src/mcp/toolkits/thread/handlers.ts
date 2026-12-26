@@ -186,6 +186,21 @@ const threadGroupsOn = McpInvocationContext.McpInvocationContext.pipe(
   ),
 );
 
+/** Archiving a thread takes its side chats along, so the dry run asks about them too. */
+const sideChatsUnderProfile = Effect.fnUntraced(function* (threadId: ThreadId | undefined) {
+  const { projection, ...context } = yield* readThread(threadId, ["contextTransfers"]);
+  for (const { type, sourceThreadId, targetThreadId } of projection.contextTransfers) {
+    if (type !== "fork" || sourceThreadId !== projection.thread.id) continue;
+    const shell = yield* context.threads
+      .getThreadShell(targetThreadId)
+      .pipe(Effect.mapError(unavailable));
+    if (shell?.lineage.sideChat === true && shell.deletedAt === null) {
+      yield* assertTargetUnderProfile(context, shell);
+    }
+  }
+  return {};
+});
+
 export const layer = McpToolAccess.toLayer("orchestration", ThreadToolkit, {
   run_scheduled_task_now: McpToolAccess.writesEnvironment((input) =>
     Effect.gen(function* () {
@@ -523,46 +538,50 @@ export const layer = McpToolAccess.toLayer("orchestration", ThreadToolkit, {
       }),
     ),
   ),
-  t3_thread_organize: writesThread((input) =>
-    Effect.gen(function* () {
-      const { threads, projection, caller } = yield* readThread(input.threadId);
-      const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
-      const byOwnAgent = caller?.id === projection.thread.id;
-      if (input.action === "settle" || (input.action === "archive" && byOwnAgent)) {
-        return yield* threads
-          .closeThread({ ...common, action: input.action, byOwnAgent })
-          .pipe(Effect.mapError(dispatchFailure));
-      }
-      let command: OrchestrationV2Command;
-      switch (input.action) {
-        case "snooze":
-          command = {
-            ...common,
-            type: "thread.snooze",
-            snoozedUntil: input.snoozedUntil ?? INDEFINITE_SNOOZE_UNTIL,
-          };
-          break;
-        case "unsnooze":
-        case "unsettle":
-          command = { ...common, type: `thread.${input.action}`, reason: "user" };
-          break;
-        case "mark_unread":
-          command = { ...common, type: "thread.mark-unread" };
-          break;
-        case "pin": {
-          // Always send a key, as the client does: the reducer ignores it for a
-          // thread that is already pinned, and a projection read before this
-          // command can be stale if an unpin commits in between.
-          const orderKey = yield* topOfPinnedRunKey(threads);
-          command = { ...common, type: "thread.pin", ...(orderKey ? { orderKey } : {}) };
-          break;
+  t3_thread_organize: McpToolAccess.withFacts(
+    writesThread((input) =>
+      Effect.gen(function* () {
+        const { threads, projection, caller } = yield* readThread(input.threadId);
+        const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
+        const byOwnAgent = caller?.id === projection.thread.id;
+        if (input.action === "settle" || (input.action === "archive" && byOwnAgent)) {
+          return yield* threads
+            .closeThread({ ...common, action: input.action, byOwnAgent })
+            .pipe(Effect.mapError(dispatchFailure));
         }
-        default:
-          command = { ...common, type: `thread.${input.action}` };
-      }
-      const result = yield* threads.dispatch(command).pipe(Effect.mapError(dispatchFailure));
-      return { sequence: result.sequence };
-    }),
+        let command: OrchestrationV2Command;
+        switch (input.action) {
+          case "snooze":
+            command = {
+              ...common,
+              type: "thread.snooze",
+              snoozedUntil: input.snoozedUntil ?? INDEFINITE_SNOOZE_UNTIL,
+            };
+            break;
+          case "unsnooze":
+          case "unsettle":
+            command = { ...common, type: `thread.${input.action}`, reason: "user" };
+            break;
+          case "mark_unread":
+            command = { ...common, type: "thread.mark-unread" };
+            break;
+          case "pin": {
+            // Always send a key, as the client does: the reducer ignores it for a
+            // thread that is already pinned, and a projection read before this
+            // command can be stale if an unpin commits in between.
+            const orderKey = yield* topOfPinnedRunKey(threads);
+            command = { ...common, type: "thread.pin", ...(orderKey ? { orderKey } : {}) };
+            break;
+          }
+          default:
+            command = { ...common, type: `thread.${input.action}` };
+        }
+        const result = yield* threads.dispatch(command).pipe(Effect.mapError(dispatchFailure));
+        return { sequence: result.sequence };
+      }),
+    ),
+    (input) =>
+      input.action === "archive" ? sideChatsUnderProfile(input.threadId) : Effect.succeed({}),
   ),
   t3_thread_group: writesThread((input) =>
     Effect.gen(function* () {

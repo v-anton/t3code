@@ -37,6 +37,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Tracer from "effect/Tracer";
 import * as TestClock from "effect/testing/TestClock";
@@ -51,6 +52,7 @@ import {
   WorktreeRecreateError,
 } from "../workspace/restoreMissingWorktree.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
+import { CapabilityLimit } from "./CapabilityLimit.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EventSink from "./EventSink.ts";
@@ -1557,6 +1559,49 @@ it.effect("forceStopThread refuses once a newer run has started without killing 
 
     const error = yield* Effect.flip(threads.forceStopThread({ threadId, runId: run1.id }));
     expect(error.reason).toBe("superseded");
+    expect(killed).toBe(false);
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("stops nothing in a thread its caller's T3 tool profile does not cover", () => {
+  const threadId = ThreadId.make("thread:thread-management:stop-outside-profile");
+  let killed = false;
+  const layer = makeLayer({
+    agentScope: Layer.succeed(AgentScope, {
+      ...AgentScope.defaultValue(),
+      kill: () => Effect.sync(() => (killed = true)),
+    }),
+  });
+  return Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("stop-outside-profile:create"),
+      threadId,
+      projectId: ProjectId.make("project:thread-management:stop-outside-profile"),
+      title: "Freed by its user",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    for (const stop of [
+      Effect.ignore(threads.forceStopThread({ threadId })),
+      Effect.ignore(threads.stopWorkflow({ threadId, subagentId: NodeId.make("node:workflow") })),
+    ]) {
+      const refused = yield* Ref.make<string | undefined>(undefined);
+      yield* stop.pipe(
+        Effect.provideService(CapabilityLimit, {
+          ceiling: [{ source: "thread", profile: { preset: "implementer" } }],
+          refused,
+        }),
+      );
+      expect(yield* Ref.get(refused)).toContain("T3 tool profile does not allow");
+    }
     expect(killed).toBe(false);
   }).pipe(Effect.provide(layer));
 });

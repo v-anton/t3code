@@ -17,6 +17,7 @@ import {
 } from "@t3tools/contracts/chatAttachment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
+  type OrchestrationV2AppThread,
   type OrchestrationV2SearchThreadInput,
   type OrchestrationV2SearchThreadResult,
   type OrchestrationV2ProjectedTurnItem,
@@ -76,6 +77,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
+import { refusalUnderCapabilityLimit } from "./CapabilityLimit.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import { providerTurnCapabilities } from "./CommandPolicy.ts";
@@ -2085,6 +2087,11 @@ const make = Effect.gen(function* () {
     });
   });
 
+  const refusedToCaller = (thread: OrchestrationV2AppThread) =>
+    refusalUnderCapabilityLimit(thread, serverSettings, (threadId) =>
+      Effect.map(orchestrator.getThreadRecords(threadId, []), (records) => records.thread),
+    ).pipe(Effect.map((refusal) => refusal !== undefined));
+
   const forceStopThread: ThreadManagementServiceShape["forceStopThread"] = Effect.fn(
     "ThreadManagementService.forceStopThread",
   )(
@@ -2111,6 +2118,9 @@ const make = Effect.gen(function* () {
                 mode: exceeded,
               });
             }
+            return yield* new OrchestrationV2ForceStopThreadError({ threadId: input.threadId });
+          }
+          if (yield* refusedToCaller(records.thread)) {
             return yield* new OrchestrationV2ForceStopThreadError({ threadId: input.threadId });
           }
           // The run Force stop acts on: the active one, else the latest that started. Queued
@@ -2309,6 +2319,15 @@ const make = Effect.gen(function* () {
             mode: exceeded,
           });
         }
+        return yield* new OrchestrationV2StopWorkflowError({ ...input, reason: "unavailable" });
+      }
+      const refused = yield* refusedToCaller(records.thread).pipe(
+        Effect.mapError(
+          (cause) =>
+            new OrchestrationV2StopWorkflowError({ ...input, reason: "unavailable", cause }),
+        ),
+      );
+      if (refused) {
         return yield* new OrchestrationV2StopWorkflowError({ ...input, reason: "unavailable" });
       }
       const task = records.subagents.find((candidate) => candidate.id === input.subagentId);

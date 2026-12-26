@@ -770,12 +770,22 @@ const launchesThread = McpToolAccess.startsThreads(
   "stamped",
   "start-work",
   {
-    startsElsewhere: ({ scratch, projectId, workspaceStrategy }, workspace) =>
-      scratch === true ||
-      (projectId ?? workspace.projectId) !== workspace.projectId ||
-      (workspaceStrategy?.type === "existing_worktree" &&
-        workspaceStrategy.worktreePath !== workspace.worktreePath) ||
-      (workspaceStrategy?.type === "root" && workspace.worktreePath !== null),
+    startsElsewhere: (
+      { scratch, projectId, workspaceStrategy, message, attachments = [] },
+      workspace,
+    ) => {
+      if (scratch === true || (projectId ?? workspace.projectId) !== workspace.projectId) {
+        return true;
+      }
+      if (workspaceStrategy?.type === "existing_worktree") {
+        return workspaceStrategy.worktreePath !== workspace.worktreePath;
+      }
+      // Without a message, a new worktree that cannot be made leaves the thread in the project's folder.
+      const getsWorktree =
+        workspaceStrategy?.type === "worktree" &&
+        (Boolean(message?.trim()) || attachments.length > 0);
+      return workspace.worktreePath !== null && !getsWorktree;
+    },
   },
 );
 

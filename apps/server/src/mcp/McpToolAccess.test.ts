@@ -453,6 +453,10 @@ const atCeilingClient: McpInvocationContext.McpInvocationScope = {
   },
 };
 const previewOnly = { ...fullAccess, capabilities: new Set(["preview"] as const) };
+const organizationWide = (profile: CapabilityProfile): McpInvocationContext.McpInvocationScope => {
+  const ceiling: CapabilityCeiling = [{ source: "organization", profile }];
+  return { ...fullAccess, profiled: { ceiling, ceilingOf: () => ceiling } };
+};
 const keptTo = (worktreePath: string | null): McpInvocationContext.McpInvocationScope => {
   const ceiling: CapabilityCeiling = [{ source: "thread", profile: { paths: "workspace" } }];
   const workspace = { threadId: fullAccessThreadId, projectId, worktreePath };
@@ -535,6 +539,8 @@ it.layer(probeServer())("local tool access", (it) => {
     ["starts_threads", ended, {}, "parent_not_active"],
 
     ["writes_environment", fullAccess, {}, "ran"],
+    ["writes_environment", organizationWide({ deny: ["devices"] }), {}, "ran"],
+    ["writes_environment", organizationWide({ paths: "workspace" }), {}, "capability_denied"],
     ["writes_environment", supervised, {}, "capability_denied"],
     ["writes_environment", fullAccessClient, {}, "ran"],
 

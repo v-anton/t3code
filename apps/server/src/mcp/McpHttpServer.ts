@@ -1689,8 +1689,8 @@ const withDeclaredTools = Effect.fn("McpHttpServer.withDeclaredTools")(function*
           toolkit: tool.toolkit,
           effects: tool.effects,
           inspect: (payload) =>
-            decode(payload).pipe(
-              Effect.mapError(ToolFailures.invalidArguments),
+            McpToolAccess.assertOffered(tool).pipe(
+              Effect.andThen(decode(payload).pipe(Effect.mapError(ToolFailures.invalidArguments))),
               Effect.flatMap(tool.inspect),
               Effect.updateContext((request: Context.Context<McpToolAccess.InspectionServices>) =>
                 Context.merge(services, request),

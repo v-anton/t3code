@@ -289,7 +289,12 @@ export const assertTargetUnderProfile = Effect.fn("mcp.assertTargetUnderProfile"
   const { thread } = yield* threads
     .getThreadRecords(target.id, [])
     .pipe(Effect.mapError(unavailable));
-  const outside = targetOutsideWorkspace(profiled, thread);
+  const outside = yield* targetOutsideWorkspace(profiled, thread, (threadId) =>
+    Effect.match(threads.getThreadRecords(threadId, []), {
+      onSuccess: (records) => records.thread,
+      onFailure: () => null,
+    }),
+  );
   if (outside !== undefined) return yield* ToolFailures.profileRefusal(outside, "workspace_paths");
 });
 
