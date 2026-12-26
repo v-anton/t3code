@@ -73,7 +73,12 @@ and permission claims match what the protocol can enforce.
 - **Attachments stay outside the project workspace.** Never copy uploads into the project tree to
   bypass a provider's sandbox or approval rules.
 - **T3 MCP tools.** Inject the thread's authenticated MCP server so agents can reach T3 tools, and
-  keep turns working if that server is unreachable.
+  keep turns working if that server is unreachable. A session config without `t3` means the user
+  turned T3 tools off: attach only the user's servers and send no text that names a T3 tool. Text
+  that T3 writes outside an adapter goes through
+  [`t3ToolDirections.ts`](../../apps/server/src/orchestration-v2/t3ToolDirections.ts) as the prompt is
+  built, because a notice can be stored before the switch. A new notice that names a tool needs an
+  entry there.
 
 ## Model manifest
 

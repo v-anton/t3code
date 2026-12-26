@@ -35,6 +35,7 @@ This limits T3 Code's own tools only. The agent keeps its shell, its provider's 
 
 | Limit           | T3 tools the agent can use                                                             |
 | --------------- | -------------------------------------------------------------------------------------- |
+| **Off**         | None. See [Turn T3 tools off](#turn-t3-tools-off).                                     |
 | **Reviewer**    | Reads threads, pull requests, CI and issues. Changes nothing but its own thread.       |
 | **Implementer** | Also starts and steers threads, and uses the browser and devices.                      |
 | **Deployer**    | Also opens, reviews and merges pull requests, reruns CI, and creates and edits issues. |
@@ -45,7 +46,28 @@ This limits T3 Code's own tools only. The agent keeps its shell, its provider's 
 
 All the limits on a thread apply together, and each one must allow a tool. A change applies from the agent's next tool call, also in a turn that is already running. An agent that lists its tools once per session may not see tools that you give back until its session restarts. Threads that an agent starts keep its limits, on [linked machines](./remote-access.md#link-another-environment) too. T3 Code refuses to start one on a linked machine whose version cannot apply them. An agent can only narrow a limit. To widen one, change it yourself.
 
-An agent under a limit that you or it set cannot schedule tasks, or change projects, MCP servers or environment settings, because those would keep working without the limit. It can always hand in a result that it was asked for.
+An agent under a limit that you or it set cannot schedule tasks, or change projects, MCP servers or environment settings, because those would keep working without the limit. It can always hand in a result that it was asked for, except with T3 tools off.
+
+### Turn T3 tools off
+
+**Off** does more than refuse the tools. T3 Code doesn't connect its own MCP server to the agent, gives it no credential, and leaves everything about T3 tools out of its instructions. This makes the agent's prompt smaller.
+
+Your own [MCP servers and skills](./tools.md) still reach the agent, but T3 Code no longer runs those servers for it. The agent connects to each one directly:
+
+- A server that you signed in to through T3 Code needs a sign-in in the agent itself.
+- Command servers start with every session instead of on first use.
+- An ACP agent that doesn't support URL servers gets only the command servers.
+
+With T3 tools off, the agent also can't:
+
+- Start or steer other threads, or read a thread or response that you attach.
+- Link, watch or open pull requests with T3 Code's tools. You can still link one yourself.
+- Use the browser, devices or HTML renders, or schedule tasks.
+- Hand in a typed result. T3 Code refuses a message or a [workflow step](./workflows.md) that needs one, and says that T3 tools are off.
+
+The change applies from the agent's next turn, in a new session. A turn that is already running keeps its session, but its next call to a T3 tool is refused. Background commands that the agent left running can end when the new session starts. A thread that used T3 tools before keeps those calls in its history, so start a new thread if you want no trace of them.
+
+To turn T3 tools on again, choose another limit in the same place. If they are off for the provider or by a managed policy, the thread's **T3 tools** says so, and you can't turn them on for one thread.
 
 ### Choose single tools
 
@@ -67,7 +89,7 @@ A limit can also name tools or groups of tools, and it can keep T3 Code's tools 
 }
 ```
 
-- `preset` is `reviewer`, `implementer` or `deployer`. Without it, `allow` lists the only tools the agent gets.
+- `preset` is `off`, `reviewer`, `implementer` or `deployer`. With `off`, the other keys have no effect. Without a preset, `allow` lists the only tools the agent gets.
 - `allow` and `deny` take tool names, or these groups: `attachments`, `browser`, `devices`, `environment`, `feedback`, `html`, `issues`, `messages`, `orchestration`, `pull-requests`, `theme`, `widgets` and `worktrees`. `deny` wins over `allow`.
 - `"paths": "workspace"` stops T3 Code's HTML tools from opening files outside the thread's worktree or project folder, and stops file uploads in the browser. It does not limit the files an agent reads in other ways.
 

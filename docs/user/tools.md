@@ -109,6 +109,9 @@ own choice; select the project first.
 Set `"enabled": false` on a server to switch it off without removing it. The names `t3-code` and
 `t3-code-direct` are taken by T3 Code's own servers.
 
+With [T3 tools off](./permission-modes.md#turn-t3-tools-off), an agent connects to these servers
+directly, without T3 Code's sign-ins or start on demand.
+
 These servers come on top of the ones each agent loads from its own config, which T3 Code never
 edits. Claude, Codex, Grok Build, OpenCode, GitHub Copilot and the ACP agents (such as Kiro and Antigravity) get
 them. An ACP agent that doesn't support URL servers gets only the command ones, plus the servers
