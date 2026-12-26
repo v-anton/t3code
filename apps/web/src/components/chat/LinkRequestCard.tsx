@@ -117,8 +117,9 @@ function PendingLinkRequest(props: {
     peerLinkEnvironment.answerRequest.permissionAtom(props.environmentId),
   );
   const target = linkRequestTargetName(item, messages);
-  // The dialog lies over the whole window, so it closes with a card that goes out of sight.
-  if (open && host && !host.presses) setOpen(false);
+  // The dialog lies over the whole window, so it closes with a card that goes out of sight or
+  // takes no answer any more.
+  if (open && host && host.status !== "open" && host.status !== "sending") setOpen(false);
 
   const decline = async () => {
     const input = linkRequestAnswerInput(item, { type: "decline" });
