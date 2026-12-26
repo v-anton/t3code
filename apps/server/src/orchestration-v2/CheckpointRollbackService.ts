@@ -616,7 +616,13 @@ export const layer: Layer.Layer<
                 nodeId: staleCheckpoint.nodeId,
                 providerInstanceId: providerThread.providerInstanceId,
                 occurredAt: now,
-                payload: { ...staleCheckpoint, status: "stale" },
+                payload: {
+                  ...staleCheckpoint,
+                  status: "stale",
+                  ...(restoreFiles || staleCheckpoint.status !== "ready"
+                    ? {}
+                    : { filesKept: true }),
+                },
               }),
             );
           }

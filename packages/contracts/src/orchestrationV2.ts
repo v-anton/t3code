@@ -1959,6 +1959,8 @@ export const OrchestrationV2Checkpoint = Schema.Struct({
   ref: CheckpointRef,
   conversationOnly: Schema.optional(Schema.Literal(true)),
   status: Schema.Literals(["ready", "missing", "error", "stale"]),
+  /** On a stale one: the rewind that discarded it left the folder's files as they were. */
+  filesKept: Schema.optionalKey(Schema.Literal(true)),
   files: Schema.Array(OrchestrationV2CheckpointFileSummary),
   filesTotal: Schema.optionalKey(OrchestrationV2CheckpointFileTotals),
   capturedAt: Schema.DateTimeUtc,
