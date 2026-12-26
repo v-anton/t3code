@@ -58,12 +58,11 @@ export type UncheckedWorktree = typeof UncheckedWorktree.Type;
 const WorktreeConflictsStatus = Schema.Struct({
   /**
    * `pending` (the server has not looked yet), `ready` (`conflicts` and `unchecked` say all that
-   * is known) or `unavailable` (nothing is checked, see `unavailableReason`; `unchecked` has the
-   * worktrees that concerns). A string for the same reason as an unchecked worktree's.
+   * is known) or `unavailable` (nothing is checked; `unchecked` has the worktrees that concerns). A
+   * string for the same reason as an unchecked worktree's.
    */
   status: TrimmedNonEmptyString,
-  /** `git-too-old`, with the version to update to. */
-  unavailableReason: Schema.optionalKey(TrimmedNonEmptyString),
+  /** The version to update to, when `unavailable` because Git is too old. */
   requiredGitVersion: Schema.optionalKey(TrimmedNonEmptyString),
 });
 

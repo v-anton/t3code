@@ -44,10 +44,9 @@ export function applyWorktreeConflictsEvent(
   event: WorktreeConflictsEvent,
 ): WorktreeConflictsState {
   if (event.type === "snapshot") return event.state;
-  const { status, unavailableReason, requiredGitVersion } = event;
+  const { status, requiredGitVersion } = event;
   return {
     status,
-    ...(unavailableReason === undefined ? {} : { unavailableReason }),
     ...(requiredGitVersion === undefined ? {} : { requiredGitVersion }),
     conflicts: replaceEntries(state.conflicts, event.conflicts, event.removedConflictIds),
     unchecked: replaceEntries(state.unchecked, event.unchecked, event.removedUncheckedIds),

@@ -487,10 +487,10 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layer))("WorktreeConflictRea
       yield* capture("b", "b1");
       yield* start;
       yield* reactor.drain;
-      const { status, unavailableReason, unchecked } = yield* reactor.readWorktree(folder);
+      const { status, requiredGitVersion, unchecked } = yield* reactor.readWorktree(folder);
       assert.deepEqual(
-        { status, unavailableReason, peers: unchecked.map(({ peerCount }) => peerCount) },
-        { status: "unavailable", unavailableReason: "git-too-old", peers: [1] },
+        { status, requiredGitVersion, peers: unchecked.map(({ peerCount }) => peerCount) },
+        { status: "unavailable", requiredGitVersion: "2.43", peers: [1] },
       );
     }),
   );

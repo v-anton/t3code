@@ -137,10 +137,7 @@ interface Located<A> {
   readonly worktrees: ReadonlyArray<Worktree>;
 }
 
-interface RadarState extends Pick<
-  WorktreeConflictsState,
-  "status" | "unavailableReason" | "requiredGitVersion"
-> {
+interface RadarState extends Pick<WorktreeConflictsState, "status" | "requiredGitVersion"> {
   readonly conflicts: ReadonlyArray<Located<WorktreeConflict>>;
   readonly unchecked: ReadonlyArray<Located<UncheckedWorktree>>;
 }
@@ -232,9 +229,8 @@ const tellsAll = ([a, reason, peerCount]: Gap, [b, otherReason, otherCount]: Gap
   peerCount >= otherCount &&
   b.described.folders.every((folder) => a.described.folders.includes(folder));
 
-const statusOf = ({ status, unavailableReason, requiredGitVersion }: RadarState) => ({
+const statusOf = ({ status, requiredGitVersion }: RadarState) => ({
   status,
-  ...(unavailableReason === undefined ? {} : { unavailableReason }),
   ...(requiredGitVersion === undefined ? {} : { requiredGitVersion }),
 });
 
@@ -394,7 +390,6 @@ const make = Effect.gen(function* () {
       ...(gaps.some(([, reason]) => reason === "git-too-old")
         ? {
             status: "unavailable",
-            unavailableReason: "git-too-old",
             requiredGitVersion: MINIMUM_GIT_VERSION,
           }
         : { status: passed ? "ready" : "pending" }),
