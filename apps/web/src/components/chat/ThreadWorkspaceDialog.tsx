@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { canMoveToOwnProject } from "@t3tools/client-runtime/state/thread-fork";
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { foldSearchText } from "@t3tools/shared/path";
@@ -12,7 +13,7 @@ import { textDirection } from "~/textDirection";
 
 import { useProject, useProjects } from "../../state/entities";
 import { projectEnvironment } from "../../state/projects";
-import { environmentThreadShells } from "../../state/threads";
+import { environmentThreadDetails, environmentThreadShells } from "../../state/threads";
 import {
   closeThreadWorkspaceDialog,
   openThreadWorkspaceDialog,
@@ -115,6 +116,9 @@ function ThreadWorkspaceDialog({ request }: { readonly request: ThreadWorkspaceD
   const gt = useGT();
   const shell = useAtomValue(environmentThreadShells.threadWorkspaceAtom(thread));
   const current = useProject(shell ? scopeProjectRef(thread.environmentId, shell.projectId) : null);
+  const offersCurrent = useAtomValue(environmentThreadDetails.threadAtom(thread), (details) =>
+    canMoveToOwnProject(shell, details?.projection.thread),
+  );
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [search, setSearch] = useState("");
   const query = foldSearchText(search.trim());
@@ -123,7 +127,7 @@ function ThreadWorkspaceDialog({ request }: { readonly request: ThreadWorkspaceD
       project.environmentId === thread.environmentId &&
       !project.archivedAt &&
       !project.isScratch &&
-      (project.id !== shell?.projectId || shell.worktreePath !== null) &&
+      (project.id !== shell?.projectId || offersCurrent) &&
       (query === "" ||
         foldSearchText(project.title).includes(query) ||
         foldSearchText(project.workspaceRoot).includes(query)),

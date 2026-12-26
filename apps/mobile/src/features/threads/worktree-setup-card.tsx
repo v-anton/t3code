@@ -24,6 +24,8 @@ export interface WorktreeSetupCardProps {
   turnStarted: boolean;
   onCancel: () => void;
   onWorkLocally: (() => void) | null;
+  /** The next message prepares the worktree again. */
+  retriesOnSend: boolean;
 }
 
 function Elapsed({
@@ -150,6 +152,18 @@ function WorktreeSetupHeaderCard(props: WorktreeSetupCardProps & SetupDetailsCon
               animate={!detailsOpen}
             />
           ))}
+        {props.retriesOnSend && !running ? (
+          <View className="gap-1 px-1 pt-1">
+            {snapshot.phase === "failed" && snapshot.error ? (
+              <Text selectable className="text-xs text-foreground-secondary">
+                {snapshot.error}
+              </Text>
+            ) : null}
+            <Text className="text-xs text-foreground">
+              <T>Send a message to try again.</T>
+            </Text>
+          </View>
+        ) : null}
       </View>
     </View>
   );

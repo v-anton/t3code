@@ -2,6 +2,7 @@ import { CommandId, MessageId, ProjectId, type ThreadId } from "@t3tools/contrac
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
   OrchestrationV2DomainEvent,
+  OrchestrationV2InternalCommand,
   OrchestrationV2StoredEvent,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -27,6 +28,7 @@ import * as EventSink from "../../src/orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../src/orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../../src/orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "../../src/orchestration-v2/ProviderRuntimeRecoveryService.ts";
+import * as ThreadLaunchService from "../../src/orchestration-v2/ThreadLaunchService.ts";
 import * as ProviderReplayHarness from "../ProviderReplayHarness.ts";
 import * as Calls from "./Calls.ts";
 import { isRecord } from "./Match.ts";
@@ -55,7 +57,14 @@ export interface StoryOptions extends Pick<
   readonly name?: string;
   readonly defaultModel?: ModelSelection;
   readonly settings?: { readonly backgroundCompactionEnabled?: boolean };
+  /** What each attempt to give an isolated fork its worktree reports, in order. */
+  readonly forkPreparations?: ReadonlyArray<ReadonlyArray<ForkWorkspaceUpdate>>;
 }
+
+type ForkWorkspaceUpdate = Extract<
+  OrchestrationV2InternalCommand,
+  { readonly type: "thread.fork-workspace.update" }
+>["update"];
 
 export interface StoryRunner<Key extends string> {
   (...steps: ReadonlyArray<Steps>): Effect.Effect<void, StoryFailure>;
@@ -78,6 +87,7 @@ const run = Effect.fn("Story.run")(function* (
     defaultModel,
     providers,
     settings,
+    forkPreparations = [],
     ...harnessOptions
   }: StoryOptions & {
     readonly providers: ReadonlyArray<readonly [string, StubAdapter.StoryProviderConfig]>;
@@ -100,6 +110,7 @@ const run = Effect.fn("Story.run")(function* (
       )
     : undefined;
 
+  const unusedForkPreparations = [...forkPreparations];
   const layerDatabase = SqlitePersistence.layerMemory;
   const runtime = yield* Layer.build(
     Layer.merge(
@@ -123,9 +134,36 @@ const run = Effect.fn("Story.run")(function* (
           },
         },
       ),
-    ).pipe(Layer.provide(Layer.succeed(Quiescence.Quiescence, quiescence.tracker))),
+    ).pipe(
+      Layer.provide(Layer.succeed(Quiescence.Quiescence, quiescence.tracker)),
+      Layer.provide(
+        Layer.succeed(ThreadLaunchService.ForkWorkspacePreparation, {
+          prepare: ({ threadId, effectId }) =>
+            Effect.suspend(() => {
+              const updates = unusedForkPreparations.shift();
+              if (updates === undefined) {
+                return Effect.die("the story lists no result for this fork preparation");
+              }
+              return Effect.forEach(
+                updates,
+                (update) =>
+                  orchestrator.dispatch({
+                    type: "thread.fork-workspace.update",
+                    commandId: CommandId.make(`${effectId}:${update.status}`),
+                    threadId,
+                    update,
+                  }),
+                { discard: true },
+              );
+            }),
+        }),
+      ),
+    ),
   ).pipe(Effect.orDie);
-  const orchestrator = Context.get(runtime, Orchestrator.OrchestratorV2);
+  const orchestrator: Orchestrator.OrchestratorV2["Service"] = Context.get(
+    runtime,
+    Orchestrator.OrchestratorV2,
+  );
   const eventSink = Context.get(runtime, EventSink.EventSinkV2);
   const worker = Context.get(runtime, EffectWorker.OrchestrationEffectWorkerV2);
   const recovery = Context.get(

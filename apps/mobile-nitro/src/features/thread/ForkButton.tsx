@@ -1,23 +1,36 @@
 import { useAtomValue } from "@effect/atom-react";
 import { resolveV2ItemSupport } from "@t3tools/client-runtime/state/item-support";
-import { isAtomCommandInterrupted, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import {
+  isAtomCommandInterrupted,
+  runAtomCommand,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import {
+  FORK_WORKSPACE_COPY,
+  forkRefusalMessage,
+  readForkWorkspaceChoices,
+} from "@t3tools/client-runtime/state/thread-fork";
 import { canForkProjectedAssistantItem } from "@t3tools/client-runtime/state/thread-workflows";
 import { type RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
 import { msg } from "gt-i18n";
 import { memo, useMemo, useState } from "react";
+import { Platform } from "nitro-ui-core";
 import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
 
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import { randomUUID } from "../../platform/native.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
+import { serverEnvironment } from "../../state/server.ts";
 import {
+  environmentProjects,
   environmentThreadDetails,
   environmentThreadShells,
   threadEnvironment,
 } from "../../state/threads.ts";
+import { vcsEnvironment } from "../../state/vcs.ts";
 import { ActivityIndicator } from "../../ui/ActivityIndicator.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
@@ -120,11 +133,50 @@ function ForkButtonAction(props: {
   );
 }
 
+const FORK_WORKSPACE_ATOMS = {
+  configValueAtom: serverEnvironment.configValueAtom,
+  projectAtom: environmentProjects.projectAtom,
+  threadShellAtom: environmentThreadShells.threadShellAtom,
+  threadAtom: environmentThreadDetails.threadAtom,
+  vcsStatusAtom: vcsEnvironment.status,
+};
+
+/** Asks where the fork should work, when there is a choice. Undefined when dismissed. */
+async function chooseForkWorkspace(threadRef: ScopedThreadRef, sourceThreadId: ThreadId) {
+  const choices = readForkWorkspaceChoices(
+    appAtomRegistry,
+    FORK_WORKSPACE_ATOMS,
+    threadRef,
+    sourceThreadId,
+  );
+  if (choices.length === 1) return choices[0];
+  // Android gives its main slot to the last button.
+  const buttons = Platform.OS === "android" ? [...choices].reverse() : choices;
+  const index = await showAlert(
+    mNow(msg("Where should the fork work?")),
+    choices
+      .map((workspace) => FORK_WORKSPACE_COPY[workspace])
+      .map(({ label, description }) => `${mNow(label)}\n${mNow(description)}`)
+      .join("\n\n"),
+    [
+      { title: mNow(msg("Cancel")), style: "cancel" },
+      ...buttons.map((workspace) => ({ title: mNow(FORK_WORKSPACE_COPY[workspace].label) })),
+    ],
+  );
+  return buttons[index - 1];
+}
+
 export function useForkFromRun(threadRef: ScopedThreadRef) {
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const [busy, setBusy] = useState(false);
-  const fork = async ({ sourceThreadId, runId }: { sourceThreadId: ThreadId; runId: RunId }) => {
+  /** `onChosen` runs once the workspace is settled, and cancels the fork by returning false. */
+  const fork = async (
+    { sourceThreadId, runId }: { sourceThreadId: ThreadId; runId: RunId },
+    onChosen: () => boolean = () => true,
+  ) => {
     if (busy) return;
+    const workspace = await chooseForkWorkspace(threadRef, sourceThreadId);
+    if (workspace === undefined || !onChosen()) return;
     const { environmentId } = threadRef;
     const targetThreadId = ThreadId.make(randomUUID());
     const sourceTitle =
@@ -133,12 +185,13 @@ export function useForkFromRun(threadRef: ScopedThreadRef) {
     const title = mNow(msg`${{ title: sourceTitle }} fork`);
     setBusy(true);
     impactHaptic();
-    const result = await runAtomCommand(appAtomRegistry, threadEnvironment.forkFromRun, {
+    const result = await runAtomCommand(appAtomRegistry, threadEnvironment.fork, {
       environmentId,
       input: {
         sourceThreadId,
         targetThreadId,
-        runId,
+        sourcePoint: { type: "run", runId },
+        workspace,
         title,
         creationSource: "mobile",
       },
@@ -149,10 +202,14 @@ export function useForkFromRun(threadRef: ScopedThreadRef) {
     }
     if (result._tag !== "Success") {
       setBusy(false);
-      void showAlert(
-        mNow(msg("Could not confirm fork")),
-        mNow(msg("Reconnect and check the thread list before trying again.")),
-      );
+      const refusal = forkRefusalMessage(squashAtomCommandFailure(result), mNow);
+      if (refusal !== null) void showAlert(mNow(msg("Could not fork")), refusal);
+      else {
+        void showAlert(
+          mNow(msg("Could not confirm fork")),
+          mNow(msg("Reconnect and check the thread list before trying again.")),
+        );
+      }
       return;
     }
     const ready = await waitForThreadShell({ environmentId, threadId: targetThreadId });

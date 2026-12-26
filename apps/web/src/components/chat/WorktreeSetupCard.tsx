@@ -31,6 +31,8 @@ interface WorktreeSetupCardProps {
   onCancel: (() => void) | null;
   onWorkLocally: (() => void) | null;
   onOpenTerminal: (() => void) | null;
+  /** The next message prepares the worktree again. */
+  retriesOnSend?: boolean;
 }
 
 /** A finished duration, or a ticking one while setup is still running. */
@@ -336,6 +338,7 @@ export function WorktreeSetupCard({
   onCancel,
   onWorkLocally,
   onOpenTerminal,
+  retriesOnSend = false,
   embedded = false,
 }: WorktreeSetupCardProps & {
   embedded?: boolean;
@@ -380,6 +383,11 @@ export function WorktreeSetupCard({
 
       {snapshot.phase === "failed" && snapshot.error ? (
         <p className="mt-1 ml-8 text-xs text-muted-foreground">{snapshot.error}</p>
+      ) : null}
+      {retriesOnSend && (snapshot.phase === "failed" || snapshot.phase === "cancelled") ? (
+        <p className="mt-1 ml-8 text-xs text-foreground">
+          <T>Send a message to try again.</T>
+        </p>
       ) : null}
 
       <div className="mt-0.5 ml-[calc(--spacing(6)+2px-(--spacing(2)-1px))] flex flex-wrap items-center gap-0.5">

@@ -17,7 +17,10 @@ import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
 import * as Sqlite from "./persistence/Sqlite.ts";
-import { checkpointRefForScopeOrdinal } from "./orchestration-v2/CheckpointService.ts";
+import {
+  checkpointRefForScopeOrdinal,
+  forkPointCheckpointRef,
+} from "./orchestration-v2/CheckpointService.ts";
 import {
   CheckpointScopeId,
   EventId,
@@ -895,6 +898,45 @@ describe("checkpoint ref cleanup", () => {
         yield* service.runNow;
         expect(yield* listRefs()).toEqual([...root, ...intermediate, ...child].sort());
         yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at = 'deleted' WHERE thread_id = 'child'`;
+        yield* service.runNow;
+        expect(yield* listRefs()).toEqual([]);
+      }).pipe(Effect.provide(Sqlite.layerMemory)),
+    ),
+  );
+
+  it.live("keeps the files of an isolated fork until its worktree has them", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, sql, command, repo, addThread, listRefs } =
+          yield* checkpointCleanupFixture();
+        const source = yield* addThread("source", { deleted: true });
+        const setFork = (deletedAt: string | null, forkWorkspace?: object) =>
+          sql`UPDATE orchestration_v2_projection_threads SET ${sql.update({
+            deleted_at: deletedAt,
+            payload_json: JSON.stringify({
+              lineage: { parentThreadId: "source", relationshipToParent: "fork" },
+              forkWorkspace,
+            }),
+          })} WHERE thread_id = 'fork'`;
+        // Its first turn has not recorded a scope, so only the thread names its own ref.
+        for (const ref of yield* addThread("fork", { legacyOnly: true })) {
+          yield* command(repo, ["update-ref", "-d", ref]);
+        }
+        const forkPoint = yield* forkPointCheckpointRef(
+          CheckpointScopeId.make("checkpoint-scope:thread:fork:name:root"),
+        );
+        yield* command(repo, ["update-ref", forkPoint, "HEAD"]);
+
+        yield* setFork(null, { status: "preparing", sourceRef: source[1], branch: "fork" });
+        yield* service.runNow;
+        expect(yield* listRefs()).toEqual([...source, forkPoint].sort());
+
+        yield* setFork(null, { status: "ready" });
+        yield* service.runNow;
+        expect(yield* listRefs()).toEqual([forkPoint]);
+
+        // A fork moved to another checkout no longer says that it was isolated.
+        yield* setFork("deleted");
         yield* service.runNow;
         expect(yield* listRefs()).toEqual([]);
       }).pipe(Effect.provide(Sqlite.layerMemory)),

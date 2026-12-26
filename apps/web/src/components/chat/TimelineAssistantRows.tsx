@@ -31,6 +31,7 @@ import { MessageCopyButton } from "./MessageCopyButton";
 import { AssistantCitationSource } from "./AssistantCitationSource";
 import { resolveAssistantMessageCopyState } from "./MessagesTimeline.logic";
 import { cn } from "~/lib/utils";
+import { contextMenuSourceOf } from "~/contextMenuSource";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../timestampFormat";
 import { readEnvironmentThreadsWithFamily, readThreadTurnItems } from "../../state/entities";
 import { useV2ItemSupport } from "../../state/v2ItemSupport";
@@ -224,12 +225,18 @@ function AssistantForkButton({
           size="xs"
           variant="ghost"
           disabled={busy}
-          onClick={() => {
-            setBusy(true);
-            void onForkFromRun({ sourceThreadId: projectedItem.sourceThreadId, runId }).finally(
-              () => setBusy(false),
-            );
+          onClick={(event) => {
+            const { left, bottom } = event.currentTarget.getBoundingClientRect();
+            void onForkFromRun(
+              { sourceThreadId: projectedItem.sourceThreadId, runId },
+              { position: { x: left, y: bottom + 4 }, source: contextMenuSourceOf(event) },
+              () => {
+                setBusy(true);
+                return true;
+              },
+            ).finally(() => setBusy(false));
           }}
+          aria-haspopup={ctx.forkOpensMenu ? "menu" : undefined}
           aria-label={gt`Fork from this response`}
         />
       }

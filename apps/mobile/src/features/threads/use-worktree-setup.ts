@@ -11,6 +11,7 @@ import { resolveWorktreeSetupSnapshot } from "./worktree-setup-state";
 export function useWorktreeSetup(input: {
   environmentId: EnvironmentId | null;
   threadId: ThreadId | null;
+  thread: Parameters<typeof resolveVisibleWorktreeSetup>[0]["thread"];
   preparing: boolean;
   hasWorktree: boolean;
   retryablePreparation: boolean;
@@ -25,6 +26,7 @@ export function useWorktreeSetup(input: {
     input.environmentId &&
       input.threadId &&
       (input.preparing ||
+        input.thread?.forkWorkspace?.status === "preparing" ||
         live?.phase === "running" ||
         input.retryablePreparation ||
         (!live && input.hasWorktree))
@@ -47,8 +49,8 @@ export function useWorktreeSetup(input: {
   return {
     snapshot,
     visible: resolveVisibleWorktreeSetup({
+      thread: input.thread,
       live: snapshot,
-      recorded: null,
       runs: input.runs,
       userMessages: input.userMessages,
     }),

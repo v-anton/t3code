@@ -36,6 +36,8 @@ export interface WorktreeSetupCardProps {
   readonly turnStarted: boolean;
   readonly onCancel: () => void;
   readonly onWorkLocally: (() => void) | null;
+  /** The next message prepares the worktree again. */
+  readonly retriesOnSend: boolean;
 }
 
 const NO_SETUP = Atom.make(AsyncResult.initial<WorktreeSetupSnapshot | null>());
@@ -44,6 +46,7 @@ const NO_SETUP = Atom.make(AsyncResult.initial<WorktreeSetupSnapshot | null>());
 export function useWorktreeSetup(input: {
   readonly environmentId: EnvironmentId | null;
   readonly threadId: ThreadId | null;
+  readonly thread: Parameters<typeof resolveVisibleWorktreeSetup>[0]["thread"];
   readonly preparing: boolean;
   readonly hasWorktree: boolean;
   readonly retryablePreparation: boolean;
@@ -61,6 +64,7 @@ export function useWorktreeSetup(input: {
     input.environmentId &&
       input.threadId &&
       (input.preparing ||
+        input.thread?.forkWorkspace?.status === "preparing" ||
         live?.phase === "running" ||
         input.retryablePreparation ||
         (!live && input.hasWorktree))
@@ -77,8 +81,8 @@ export function useWorktreeSetup(input: {
   return {
     snapshot,
     visible: resolveVisibleWorktreeSetup({
+      thread: input.thread,
       live: snapshot,
-      recorded: null,
       runs: input.runs,
       userMessages: input.userMessages,
     }),
@@ -278,6 +282,18 @@ function WorktreeSetupHeaderCard(props: WorktreeSetupCardProps) {
               compact
             />
           ))}
+        {props.retriesOnSend && !running ? (
+          <View layout={{ paddingLeft: 4, paddingRight: 4, paddingTop: 4, gap: 4 }}>
+            {snapshot.phase === "failed" && snapshot.error ? (
+              <Text fontSize={12} color={theme.secondary}>
+                {snapshot.error}
+              </Text>
+            ) : null}
+            <Text fontSize={12} color={theme.foreground}>
+              {m(msg("Send a message to try again."))}
+            </Text>
+          </View>
+        ) : null}
       </View>
     </View>
   );

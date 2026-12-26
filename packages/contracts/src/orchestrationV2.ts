@@ -304,6 +304,43 @@ export const OrchestrationV2ThreadForkSourcePoint = Schema.Union([
 ]);
 export type OrchestrationV2ThreadForkSourcePoint = typeof OrchestrationV2ThreadForkSourcePoint.Type;
 
+/** `shared` works in the source's checkout; `isolated` gets a worktree with the fork point's files. */
+export const OrchestrationV2ThreadForkWorkspace = Schema.Literals(["isolated", "shared"]);
+export type OrchestrationV2ThreadForkWorkspace = typeof OrchestrationV2ThreadForkWorkspace.Type;
+
+/** The error `code` of a refused isolated fork. Nothing was created, and a shared fork may still work. */
+export const OrchestrationV2ForkIsolationRefusalCode = Schema.Literals([
+  "fork_isolation_not_git",
+  "fork_isolation_multiple_repositories",
+  "fork_isolation_worktree_layout",
+  "fork_isolation_submodules",
+  "fork_isolation_no_commits",
+  "fork_isolation_checkpoint_unavailable",
+  "fork_isolation_side_chat",
+]);
+export type OrchestrationV2ForkIsolationRefusalCode =
+  typeof OrchestrationV2ForkIsolationRefusalCode.Type;
+
+/**
+ * `sourceRef` is the Git ref of the fork point's files, and `branch` the new worktree's branch. The
+ * thread has its worktree path as soon as the files are in it, and is `ready` once turns may start.
+ */
+export const OrchestrationV2ForkWorkspaceState = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal("preparing"),
+    sourceRef: CheckpointRef,
+    branch: GitRefName,
+  }),
+  Schema.Struct({
+    status: Schema.Literal("failed"),
+    sourceRef: CheckpointRef,
+    branch: GitRefName,
+    error: TrimmedNonEmptyString,
+  }),
+  Schema.Struct({ status: Schema.Literal("ready") }),
+]);
+export type OrchestrationV2ForkWorkspaceState = typeof OrchestrationV2ForkWorkspaceState.Type;
+
 export const OrchestrationV2ContextTransferResolution = Schema.Union([
   Schema.Struct({
     strategy: Schema.Literal("native_fork"),
@@ -648,6 +685,11 @@ export const OrchestrationV2AppThread = Schema.Struct({
       }),
     ]),
   ),
+  /**
+   * The worktree of its own this fork asked for. No turn starts until it is `ready`, and a message
+   * to a `failed` one tries again. Absent on a fork that shares its source's checkout.
+   */
+  forkWorkspace: Schema.optional(OrchestrationV2ForkWorkspaceState),
   createdAt: Schema.DateTimeUtc,
   updatedAt: Schema.DateTimeUtc,
   archivedAt: Schema.NullOr(Schema.DateTimeUtc),
@@ -694,6 +736,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
       Schema.Struct({
         requestId: CommandId,
         message: TrimmedNonEmptyString,
+        /** As on a rejected command, such as `shared_workspace_restore`. */
+        code: Schema.optional(Schema.String),
       }),
     ),
   ),
@@ -961,6 +1005,8 @@ export type OrchestrationV2ThreadLaunchWorkspaceStrategy =
 export const ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE = "workspace_preparation_failed";
 /** On a failed run or a rejected command: background work blocks it until the user presses Stop. */
 export const ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE = "background_work_running";
+/** On a refused file restore: another thread works in the same checkout, so a fork is the way back. */
+export const ORCHESTRATION_V2_SHARED_WORKSPACE_RESTORE_CODE = "shared_workspace_restore";
 
 /** What a run returned as data: a value the server accepted against the run's `outputSchema`. */
 export const OrchestrationV2RunOutput = Schema.Struct({
@@ -4153,6 +4199,8 @@ export const OrchestrationV2Command = Schema.Union([
     sourcePoint: OrchestrationV2ThreadForkSourcePoint,
     title: Schema.optional(TrimmedNonEmptyString),
     sideChat: Schema.optional(Schema.Boolean),
+    /** Absent reads as `shared`. Side chats always share. Send it only to an `isolatedThreadForks` server. */
+    workspace: Schema.optional(OrchestrationV2ThreadForkWorkspace),
     createdAt: Schema.optional(Schema.DateTimeUtc),
   }),
   Schema.Struct({
@@ -4219,6 +4267,8 @@ export const OrchestrationV2Command = Schema.Union([
   }),
 ]);
 export type OrchestrationV2Command = typeof OrchestrationV2Command.Type;
+
+const ForkWorktree = Schema.Struct({ worktreePath: NonBlankString, branch: GitRefName });
 
 // Excluded from dispatchCommand so only the server can send these.
 const OrchestrationV2InternalCommand = Schema.Union([
@@ -4410,6 +4460,25 @@ const OrchestrationV2InternalCommand = Schema.Union([
     commandId: CommandId,
     parentThreadId: ThreadId,
     taskId: NodeId,
+  }),
+  /** Internal so no client can mark a fork's worktree ready before the fork point's files are in it. */
+  Schema.Struct({
+    type: Schema.Literal("thread.fork-workspace.update"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    /** `worktree` is null until the fork point's files are in it. */
+    update: Schema.Union([
+      Schema.Struct({
+        status: Schema.Literal("preparing"),
+        worktree: Schema.NullOr(ForkWorktree),
+      }),
+      Schema.Struct({
+        status: Schema.Literal("failed"),
+        worktree: Schema.NullOr(ForkWorktree),
+        error: TrimmedNonEmptyString,
+      }),
+      Schema.Struct({ status: Schema.Literal("ready") }),
+    ]),
   }),
   Schema.Struct({
     type: Schema.Literal("checkpoint.rollback.fail"),

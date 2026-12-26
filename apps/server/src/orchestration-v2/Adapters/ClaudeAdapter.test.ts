@@ -8180,6 +8180,94 @@ describe("ClaudeAdapter rollback", () => {
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  // Claude rejects a resume at an entry from before its newest compaction, for every later turn.
+  it.effect.each([
+    { compactionRun: "rolled_back", laterRun: "rolled_back", forkAt: "head" },
+    { compactionRun: "completed", laterRun: "rolled_back", forkAt: "compact-output" },
+    { compactionRun: "failed", laterRun: "failed", forkAt: undefined },
+  ] as const)(
+    "continues a pinned thread across a $compactionRun run's compaction with a $laterRun run after it",
+    ({ compactionRun, laterRun, forkAt }) =>
+      Effect.gen(function* () {
+        const environment = yield* savedClaudeHome(NATIVE_SESSION);
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const at = (minute: number) => `2026-12-01T00:0${minute}:00.000Z`;
+        const startedAt = (minute: number) => DateTime.makeUnsafe(at(minute));
+        yield* fileSystem.writeFileString(
+          path.join(
+            environment.CLAUDE_CONFIG_DIR,
+            "projects",
+            "-workspace",
+            `${NATIVE_SESSION}.jsonl`,
+          ),
+          [
+            { type: "user", uuid: "prompt", parentUuid: null, timestamp: at(1) },
+            { type: "assistant", uuid: "head", parentUuid: "prompt", timestamp: at(1) },
+            {
+              type: "system",
+              subtype: "compact_boundary",
+              uuid: "boundary",
+              parentUuid: null,
+              logicalParentUuid: "head",
+              timestamp: at(3),
+            },
+            {
+              type: "user",
+              isCompactSummary: true,
+              uuid: "summary",
+              parentUuid: "boundary",
+              timestamp: at(3),
+            },
+            { type: "user", uuid: "compact-output", parentUuid: "summary", timestamp: at(3) },
+            {
+              type: "attachment",
+              uuid: "attachment",
+              parentUuid: "compact-output",
+              timestamp: at(3),
+            },
+            { type: "user", uuid: "later-prompt", parentUuid: "attachment", timestamp: at(5) },
+            { type: "assistant", uuid: "later", parentUuid: "later-prompt", timestamp: at(5) },
+          ]
+            .map((entry) => encodeJsonString(entry))
+            .join("\n"),
+        );
+        const h = yield* makeClaudeHarness({
+          environment,
+          query: { onForkSession: () => Effect.succeed({ sessionId: "forked-session" }) },
+        });
+
+        const providerThread = yield* h.runtime.resolveRewoundHead!({
+          threadId: h.threadId,
+          title: "Rewound thread",
+          providerThread: {
+            ...h.providerThread,
+            nativeConversationHeadRef: {
+              driver: ClaudeAdapter.CLAUDE_PROVIDER,
+              nativeId: "head",
+              strength: "weak",
+            },
+          },
+          runs: [
+            { startedAt: startedAt(0), status: "completed" },
+            { startedAt: startedAt(2), status: compactionRun },
+            { startedAt: startedAt(4), status: laterRun },
+          ],
+        });
+        assert.deepEqual(
+          h.claude.forkCalls().map((call) => call.options?.upToMessageId),
+          forkAt === undefined ? [] : [forkAt],
+        );
+
+        yield* h.startTurn("Continue.", { providerThread, nativeThreadHasTurns: true });
+        assert.equal(
+          h.claude.latestOptions()?.resume,
+          forkAt === undefined ? NATIVE_SESSION : "forked-session",
+        );
+        assert.isUndefined(h.claude.latestOptions()?.resumeSessionAt);
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect.each(["before", "after", "result-only reply"] as const)(
     "checks the provider wake fork boundary (%s)",
     (scenario) =>

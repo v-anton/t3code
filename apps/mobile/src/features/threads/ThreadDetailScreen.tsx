@@ -1182,7 +1182,10 @@ function ThreadDetailBody(
     props.queuedRunEdit === null &&
     props.activePendingApproval === null &&
     props.activePendingUserInput === null;
-  const { fork, busy: forking } = useForkFromRun(props.environmentId, props.selectedThread.title);
+  const { fork, busy: forking } = useForkFromRun(
+    { environmentId: props.environmentId, threadId: props.selectedThread.id },
+    props.selectedThread.title,
+  );
   const forkTargetAtom = environmentThreadDetails.latestForkTargetAtom(
     canRunThreadCommand ? props.selectedThreadDetailRef : null,
   );
@@ -1205,7 +1208,7 @@ function ThreadDetailBody(
     );
     if (pending?.approvals.length || pending?.userInputs.length) return;
     if (!target) Dialog.alert(messages(FORK_UNAVAILABLE));
-    else if (consumeCommand()) fork(target);
+    else fork(target, () => stillOnSourcePage() && consumeCommand());
   };
   const freshSessionAvailable =
     canRunThreadCommand &&

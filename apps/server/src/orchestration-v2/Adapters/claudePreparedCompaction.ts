@@ -1,6 +1,9 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- An incremental digest of a streamed file.
 import * as NodeCrypto from "node:crypto";
 
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import * as DateTime from "effect/DateTime";
+
 import { field } from "../unknownField.ts";
 
 // Reads Claude Code's undocumented session transcript. Anything this does not recognize makes
@@ -646,6 +649,41 @@ export function claudeCursorInTranscript(
     if (uuid !== undefined && field(forkedFrom, "messageUuid") === cursor) copied ??= uuid;
   }
   return { uuid: copied, sources: [...sources] };
+}
+
+/**
+ * Where a conversation rewound to `head` continues when a compaction follows it; undefined when none
+ * does. Removed turns stay in the transcript, so `runs` tells them from kept ones. Without `forkAt`,
+ * all that follows the last kept compaction was kept, and the conversation resumes at its end.
+ */
+export function claudeResumeAcrossCompaction(
+  entries: Entries,
+  head: string,
+  runs: ReadonlyArray<Pick<OrchestrationV2Run, "startedAt" | "status">>,
+): { readonly forkAt: string | undefined } | undefined {
+  const index = entries?.findIndex((entry) => uuidOf(entry) === head) ?? -1;
+  if (!entries || index < 0) return undefined;
+  const later = entries.slice(index + 1).filter(isChainEntry);
+  if (!later.some(isCompactionEntry)) return undefined;
+  const starts = runs
+    .flatMap((run) =>
+      run.startedAt === null
+        ? []
+        : [{ at: DateTime.toEpochMillis(run.startedAt), kept: run.status !== "rolled_back" }],
+    )
+    .toSorted((left, right) => left.at - right.at);
+  const isKept = (entry: Entry) => {
+    const writtenAt = Date.parse(String(field(entry, "timestamp")));
+    return starts.findLast((run) => run.at <= writtenAt)?.kept === true;
+  };
+  const keptCompaction = later.findLastIndex((entry) => isCompactionEntry(entry) && isKept(entry));
+  if (keptCompaction < 0) return { forkAt: head };
+  const removed = later.findIndex((entry, at) => at > keptCompaction && !isKept(entry));
+  if (removed < 0) return { forkAt: undefined };
+  const lastKept = later
+    .slice(keptCompaction, removed)
+    .findLast((entry) => field(entry, "type") === "user" || field(entry, "type") === "assistant");
+  return { forkAt: (lastKept && uuidOf(lastKept)) ?? head };
 }
 
 /** The entry copied from `sourceUuid` of `sourceSessionId`, when this transcript holds one. */

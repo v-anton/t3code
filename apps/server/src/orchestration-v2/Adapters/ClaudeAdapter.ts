@@ -45,6 +45,7 @@ import {
   claudeTranscriptReader,
   type ClaudeTranscriptReadOptions,
   claudePreparedCompactionTail,
+  claudeResumeAcrossCompaction,
   detachClaudeCompactionTask,
   isUnusedClaudeCompaction,
 } from "./claudePreparedCompaction.ts";
@@ -515,6 +516,7 @@ const CLAUDE_ROOT_REFUSAL =
   "--dangerously-skip-permissions cannot be used with root/sudo privileges for security reasons";
 // Claude Code's answer to a --resume whose session store is gone, as a result error and on stderr.
 const CLAUDE_CONVERSATION_NOT_FOUND = "No conversation found with session ID:";
+const CLAUDE_RESUME_MESSAGE_NOT_FOUND = "No message found with message.uuid of:";
 // Startup failures Claude Code always reports as a result, so they keep being handled as one. It
 // reports the others only when CLAUDE_CODE_STARTUP_FAILURE_RESULTS asks, and those stay process exits.
 const CLAUDE_UNREQUESTED_STARTUP_RESULTS: ReadonlySet<string> = new Set([
@@ -5927,7 +5929,11 @@ function isClaudeConversationNotFoundResult(message: SDKMessage): boolean {
   return (
     message.type === "result" &&
     message.subtype !== "success" &&
-    message.errors.some((error) => error.startsWith(CLAUDE_CONVERSATION_NOT_FOUND))
+    message.errors.some(
+      (error) =>
+        error.startsWith(CLAUDE_CONVERSATION_NOT_FOUND) ||
+        error.startsWith(CLAUDE_RESUME_MESSAGE_NOT_FOUND),
+    )
   );
 }
 
@@ -19525,6 +19531,45 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                         providerThreadId: rollbackInput.providerThread.id,
                         cause,
                       }),
+                ),
+              ),
+          ),
+          // Claude loads only what follows its newest compaction and refuses to resume before it.
+          resolveRewoundHead: Effect.fn("ClaudeAdapter.resolveRewoundHead")(
+            function* ({ threadId, title, providerThread, runs }) {
+              const head = yield* getNativeConversationHeadId(providerThread);
+              if (head === undefined) return providerThread;
+              const nativeThreadId = yield* getNativeThreadId(providerThread);
+              // An unreadable transcript leaves the resume to the CLI.
+              const transcript = yield* readTranscript(nativeThreadId).pipe(
+                Effect.orElseSucceed(() => undefined),
+              );
+              const resume = claudeResumeAcrossCompaction(transcript?.entries, head, runs);
+              if (resume === undefined) return providerThread;
+              const { sessionId } =
+                resume.forkAt === undefined
+                  ? { sessionId: nativeThreadId }
+                  : yield* queryRunner.forkSession({
+                      sessionId: nativeThreadId,
+                      options: { upToMessageId: resume.forkAt, title },
+                      environment: adapterOptions.environment,
+                      threadId,
+                      providerSessionId: input.providerSessionId,
+                    });
+              return {
+                ...adoptProviderThread(providerThread, sessionId),
+                updatedAt: yield* DateTime.now,
+              };
+            },
+            (effect, { providerThread }) =>
+              effect.pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProviderAdapter.ProviderAdapterRollbackThreadError({
+                      driver: CLAUDE_PROVIDER,
+                      providerThreadId: providerThread.id,
+                      cause,
+                    }),
                 ),
               ),
           ),

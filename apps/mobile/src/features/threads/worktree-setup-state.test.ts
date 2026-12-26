@@ -43,7 +43,7 @@ describe("mobile worktree setup handoff", () => {
     expect(
       resolveVisibleWorktreeSetup({
         live: done,
-        recorded: null,
+        thread: null,
         runs: [],
         userMessages: [firstMessage],
       }),
@@ -51,14 +51,14 @@ describe("mobile worktree setup handoff", () => {
     expect(
       resolveVisibleWorktreeSetup({
         live: done,
-        recorded: null,
+        thread: null,
         runs: [firstRun],
         userMessages: [firstMessage],
       }),
     ).toBeNull();
     const afterFirstMessageEdit = {
       live: done,
-      recorded: null,
+      thread: null,
       userMessages: [firstMessage],
       runs: [firstRun, run("first", running.startedAt, null)],
     };
@@ -74,7 +74,7 @@ describe("mobile worktree setup handoff", () => {
     expect(
       resolveVisibleWorktreeSetup({
         live: settled,
-        recorded: null,
+        thread: null,
         runs: [],
         userMessages: [firstMessage],
       }),
@@ -82,9 +82,19 @@ describe("mobile worktree setup handoff", () => {
     expect(
       resolveVisibleWorktreeSetup({
         live: settled,
-        recorded: null,
+        thread: null,
         runs: [],
         userMessages: [firstMessage, { id: "follow-up", createdAt: "2026-09-17T00:01:00.000Z" }],
+      }),
+    ).toBeNull();
+    // A fork's setup starts before its first message, which goes ahead without the setup.
+    const fork = { id: threadId, createdAt: DateTime.makeUnsafe(running.startedAt) };
+    expect(
+      resolveVisibleWorktreeSetup({
+        live: settled,
+        thread: { ...fork, forkWorkspace: { status: "ready" } },
+        runs: [],
+        userMessages: [{ id: "first-in-fork", createdAt: "2026-09-17T00:01:00.000Z" }],
       }),
     ).toBeNull();
   });

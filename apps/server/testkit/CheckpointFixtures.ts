@@ -159,6 +159,8 @@ export function checkpointStoreTestLayer(
     hasCheckpointRef: () => Effect.succeed(false),
     copyCheckpointRef: () => Effect.succeed(false),
     copyCheckpointRefIfUnchanged: () => Effect.succeed(false),
+    readForkPoint: () => Effect.succeed(null),
+    keepIgnoredFiles: unused("CheckpointStore.keepIgnoredFiles"),
     prepareRestore: () => Effect.undefined,
     restoreCheckpoint: unused("CheckpointStore.restoreCheckpoint"),
     saveIndex: unused("CheckpointStore.saveIndex"),

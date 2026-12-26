@@ -77,6 +77,11 @@ export interface VcsRestoreCheckpointInput {
   readonly currentCheckpointRef?: CheckpointRef;
   /** Read-only workspace probe collected under the same lock by `prepareRestore`. */
   readonly prepared?: VcsPreparedRestore;
+  /**
+   * `cwd` was just created for this checkpoint, without submodules, and nothing has used it. It
+   * holds nothing to clean, and Git may take minutes to write a large change.
+   */
+  readonly intoNewWorktree?: boolean;
 }
 
 export const CHECKPOINT_DIFF_MAX_OUTPUT_BYTES = 10_000_000;
@@ -111,6 +116,13 @@ export interface VcsDeleteCheckpointRefsInput {
   readonly checkpointRefs: ReadonlyArray<CheckpointRef>;
 }
 
+export interface VcsForkPoint {
+  /** The user's commit the checkpoint was taken on, null when the repository had none. */
+  readonly head: string | null;
+  /** The checkpoint records nested repositories, whose own files it does not hold. */
+  readonly hasSubmodules: boolean;
+}
+
 export interface VcsCheckpointOps {
   readonly prepareCheckpoint?: (cwd: string) => Effect.Effect<void>;
   /** The range from `previousCheckpointRef`, or null when there is none to compare with. */
@@ -134,8 +146,22 @@ export interface VcsCheckpointOps {
    * nothing, when the source is absent or the folder holds populated submodules (their own refs).
    */
   readonly copyCheckpointRef: (
-    input: Omit<VcsListAuthoredPathsInput, "range">,
+    input: Omit<VcsListAuthoredPathsInput, "range"> & {
+      /** The caller knows the commit holds no submodules, so the folder's own do not matter. */
+      readonly ignoreSubmodules?: boolean;
+    },
   ) => Effect.Effect<boolean, VcsError>;
+  /** What a new worktree needs to start from a checkpoint, or null when the ref is absent. */
+  readonly readForkPoint: (
+    input: Pick<VcsRestoreCheckpointInput, "cwd" | "checkpointRef">,
+  ) => Effect.Effect<VcsForkPoint | null, VcsError>;
+  /**
+   * After a restore, keeps the checkpoint's new files that its ignore rules hide in the index as
+   * intent-to-add, as the user had force-added them. A later capture would drop them otherwise.
+   */
+  readonly keepIgnoredFiles: (
+    input: Pick<VcsRestoreCheckpointInput, "cwd" | "checkpointRef">,
+  ) => Effect.Effect<void, VcsError>;
   /**
    * Names `fromCheckpointRef`'s commit `toCheckpointRef` too when a capture of the folder would
    * record the files that commit holds, for the price of one status instead of staging them all.

@@ -8,6 +8,7 @@ import { makeTurnCommandMetadata } from "../../lib/commandMetadata";
 import { buildProjectThreadStartTurnInput } from "../../lib/projectThreadStartTurn";
 import { armAgentAwarenessLiveActivityForLocalWork } from "../agent-awareness/remoteRegistration";
 import { useWorktreeSetup } from "./use-worktree-setup";
+import { forkWorktreePending } from "@t3tools/client-runtime/state/thread-fork";
 import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setup";
 import { AppBar, type AppBarMenu, type AppBarMenuItem } from "../../components/ui/AppBar";
 import {
@@ -1331,6 +1332,7 @@ function ThreadRouteContent(
   const { visible: worktreeSetup } = useWorktreeSetup({
     environmentId: selectedThread?.environmentId ?? null,
     threadId: selectedThread?.id ?? null,
+    thread: selectedThreadDetail?.thread ?? null,
     preparing:
       composer.selectedThreadActivityRun?.status === "preparing" ||
       selectedThread?.runtime?.status === "preparing" ||
@@ -1369,7 +1371,9 @@ function ThreadRouteContent(
   const awaitingBootstrapTurn =
     worktreeSetup !== null
       ? worktreeSetup.phase === "running" && !worktreeSetupAgentStarted(worktreeSetup)
-      : (selectedThreadDetail?.runs.some((run) => run.status === "preparing") ?? false);
+      : selectedThreadDetail !== null &&
+        (selectedThreadDetail.thread.forkWorkspace?.status === "preparing" ||
+          selectedThreadDetail.runs.some((run) => run.status === "preparing"));
   const cancelWorktreeSetup = useAtomCommand(vcsEnvironment.cancelWorktreeSetup);
   const handleCancelWorktreeSetup = () => {
     if (!selectedThread) return;
@@ -1724,7 +1728,13 @@ function ThreadRouteContent(
                 snapshot: worktreeSetup,
                 turnStarted: setupTurnStartedAt !== null,
                 onCancel: () => void handleCancelWorktreeSetup(),
-                onWorkLocally: setupMessage && selectedThreadProject ? handleWorkLocally : null,
+                onWorkLocally:
+                  setupMessage &&
+                  selectedThreadProject &&
+                  selectedThreadDetail?.thread.forkWorkspace === undefined
+                    ? handleWorkLocally
+                    : null,
+                retriesOnSend: forkWorktreePending(selectedThreadDetail?.thread),
               }
             : null
         }
