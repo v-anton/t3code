@@ -34,6 +34,7 @@ import {
 import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedTaskModes.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
+import { describeLeftOut } from "../../../orchestration-v2/MergeBackChanges.ts";
 import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
@@ -334,11 +335,22 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
                 sourceThreadId: projection.thread.id,
                 targetThreadId,
                 sourcePoint,
+                ...(input.includeChanges === true ? { includeChanges: true } : {}),
                 createdBy: "agent",
                 creationSource: "mcp",
               })
               .pipe(Effect.mapError(dispatchFailure));
-            return { sequence: result.sequence, targetThreadId };
+            const changes = result.storedEvents.flatMap(({ event }) =>
+              event.type === "context-transfer.created" ? (event.payload.changes ?? []) : [],
+            )[0];
+            const note =
+              changes !== undefined && "laterTurns" in changes ? describeLeftOut(changes) : "";
+            return {
+              sequence: result.sequence,
+              targetThreadId,
+              ...(changes === undefined ? {} : { changes }),
+              ...(note === "" ? {} : { note }),
+            };
           }
           const targetThreadId = ThreadId.make(`${commandId}:fork`);
           const title = firstLineTitle(input.title);

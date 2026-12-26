@@ -18,6 +18,7 @@ import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import type { CheckpointRef } from "@t3tools/contracts/baseSchemas";
 import type { WorktreeSubmodules } from "@t3tools/contracts/environment";
 import {
   GitCommandError,
@@ -74,7 +75,7 @@ import * as CheckpointTargetedRestore from "./checkpointTargetedRestore.ts";
 import { releaseIndexLock } from "./gitIndexLock.ts";
 import * as VcsDriver from "./VcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
-import type { PreparedCheckout } from "./worktreeCheckoutCache.ts";
+import { overlapsAsFolder, type PreparedCheckout } from "./worktreeCheckoutCache.ts";
 
 export interface ExecuteGitInput {
   readonly operation: string;
@@ -1353,8 +1354,9 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
 
   // A checkpoint taken after a branch switch has a second parent: the checkpoint before it with
   // the switch applied, which is where that turn started. Other ranges start at `from` itself.
-  const resolveTurnStart = (input: VcsDriver.VcsListAuthoredPathsInput) =>
-    execute({
+  const resolveTurnStart = (input: VcsDriver.VcsListAuthoredPathsInput) => {
+    if (input.startsAtFrom === true) return Effect.succeed<string>(input.fromCheckpointRef);
+    return execute({
       operation: "GitVcsDriver.checkpoints.resolveTurnStart",
       cwd: input.cwd,
       args: [
@@ -1376,6 +1378,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           : input.fromCheckpointRef;
       }),
     );
+  };
 
   // Nested checkouts have their own checkpoints; unexcluded, the outer one records them as gitlinks.
   const excludedPathspecs = (excludePaths: ReadonlyArray<string> | undefined) =>
@@ -3030,6 +3033,95 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     return true;
   });
 
+  /** What `to` has differently than `from`: an index entry per path, mode 000000 where it is gone. */
+  const readTreeChanges = Effect.fnUntraced(function* (
+    operation: string,
+    cwd: string,
+    from: string,
+    to: string,
+  ) {
+    const changes = yield* execute({
+      operation,
+      cwd,
+      args: [
+        "diff-tree",
+        "-r",
+        "-z",
+        "--no-renames",
+        "--ignore-submodules=none",
+        `${from}^{tree}`,
+        `${to}^{tree}`,
+      ],
+      maxOutputBytes: VcsDriver.CHECKPOINT_DIFF_MAX_OUTPUT_BYTES,
+      outputMode: "error",
+    });
+    if (changes.stdoutInvalidUtf8) {
+      return yield* new VcsProcessExitError({
+        operation,
+        command: "git diff-tree",
+        cwd,
+        exitCode: 0,
+        detail: "A changed file's name is not UTF-8.",
+      });
+    }
+    // Pairs of `:<mode> <mode> <oid> <oid> <status>` and a path.
+    const fields = changes.stdout.split("\0");
+    return new Map(
+      fields.flatMap((name, index): Array<[string, string]> => {
+        if (index % 2 === 0) return [];
+        const [, mode, , oid] = fields[index - 1]!.split(" ");
+        return [[name, `${mode} ${oid}\t${name}\0`]];
+      }),
+    );
+  });
+
+  /** Saves the files of `tree`, with `entries` put over them, without using the folder's index. */
+  const writeComposedCheckpoint = Effect.fnUntraced(function* (input: {
+    readonly operation: string;
+    readonly cwd: string;
+    readonly tree: string;
+    readonly entries: ReadonlyArray<string>;
+    readonly parent?: string;
+    /** In seconds. Given, so saving the same files again gives the same commit. */
+    readonly date: string;
+    readonly ref: CheckpointRef;
+  }) {
+    const { operation, cwd } = input;
+    const directory = yield* fileSystem
+      .makeTempDirectoryScoped({ prefix: "t3code-diff-base-" })
+      .pipe(
+        Effect.mapError(
+          (cause) => new VcsCheckpointStorageError({ operation, cwd, stage: "isolate", cause }),
+        ),
+      );
+    const git = (args: ReadonlyArray<string>, stdin?: string) =>
+      execute({
+        operation,
+        cwd,
+        args: [...indexConfig, "-c", "index.sparse=false", ...durableWrite, ...args],
+        env: {
+          ...checkpointIdentity,
+          GIT_AUTHOR_DATE: `@${input.date} +0000`,
+          GIT_COMMITTER_DATE: `@${input.date} +0000`,
+          GIT_INDEX_FILE: path.join(directory, "index"),
+        },
+        ...(stdin === undefined ? {} : { stdin }),
+      }).pipe(Effect.map((result) => result.stdout.trim()));
+    yield* git(["-c", "core.hooksPath=/dev/null", "read-tree", `${input.tree}^{tree}`]);
+    yield* git(
+      ["-c", "core.hooksPath=/dev/null", "update-index", "-z", "--index-info"],
+      input.entries.join(""),
+    );
+    const commit = yield* git([
+      "commit-tree",
+      yield* git(["write-tree"]),
+      ...(input.parent === undefined ? [] : ["-p", input.parent]),
+      "-m",
+      `t3 diff base ref=${input.ref}`,
+    ]);
+    yield* git([...updateRef, input.ref, commit]);
+  }, Effect.scoped);
+
   const checkpoints: VcsDriver.VcsCheckpointOps = {
     prepareCheckpoint,
     // A kept index that turns out stale costs one more capture, rebuilt as before.
@@ -4168,6 +4260,75 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           ? []
           : yield* listCommitPaths(["--no-walk=unsorted", "--stdin"], `${ownCommits.join("\n")}\n`);
       return new Set([...pathLists.flat(), ...ownCommitPaths].filter((path) => path.length > 0));
+    }),
+
+    rebaseCheckpoint: Effect.fn("GitVcsDriver.checkpoints.rebaseCheckpoint")(function* (input) {
+      const operation = "GitVcsDriver.checkpoints.rebaseCheckpoint";
+      const read = (args: ReadonlyArray<string>, allowNonZeroExit = false) =>
+        execute({ operation, cwd: input.cwd, args, allowNonZeroExit }).pipe(
+          Effect.map((result) => result.stdout.trim()),
+        );
+      const [commit = "", capturedAt = "", start = ""] = (yield* read([
+        "log",
+        "--no-walk",
+        "--format=%H %ct %P",
+        `${input.checkpointRef}^{commit}`,
+      ])).split(" ");
+      // Empty for a branch without commits, and below without a shared commit.
+      const head = yield* read(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], true);
+      const shared =
+        head === "" || start === ""
+          ? ""
+          : yield* read(["merge-base", head, `${input.sharedWithRef}^1`], true);
+      if (shared === "" || (yield* read(["merge-base", shared, start], true)) === shared) {
+        yield* execute({
+          operation,
+          cwd: input.cwd,
+          args: [...durableWrite, ...updateRef, input.rebasedRef, commit],
+        });
+        return;
+      }
+      const [edits, commits] = yield* Effect.all(
+        [
+          readTreeChanges(operation, input.cwd, start, commit),
+          readTreeChanges(operation, input.cwd, start, shared),
+        ],
+        { concurrency: 2 },
+      );
+      // An index holds no file and folder of one name: adding either drops the other.
+      const replaced = overlapsAsFolder(
+        [...commits].flatMap(([name, entry]) => (entry.startsWith("000000 ") ? [] : [name])),
+      );
+      yield* writeComposedCheckpoint({
+        operation,
+        cwd: input.cwd,
+        tree: shared,
+        entries: [...edits].flatMap(([name, entry]) =>
+          commits.has(name) || replaced(name) ? [] : [entry],
+        ),
+        parent: shared,
+        // listAuthoredPaths tells newer commits from older ones by it.
+        date: capturedAt,
+        ref: input.rebasedRef,
+      });
+    }),
+
+    writeDiffBase: Effect.fn("GitVcsDriver.checkpoints.writeDiffBase")(function* (input) {
+      const operation = "GitVcsDriver.checkpoints.writeDiffBase";
+      const changes = yield* readTreeChanges(
+        operation,
+        input.cwd,
+        input.toCheckpointRef,
+        input.fromCheckpointRef,
+      );
+      yield* writeComposedCheckpoint({
+        operation,
+        cwd: input.cwd,
+        tree: input.toCheckpointRef,
+        entries: [...changes].flatMap(([name, entry]) => (input.paths.has(name) ? [entry] : [])),
+        date: "0",
+        ref: input.baseRef,
+      });
     }),
 
     ...CheckpointConflicts.make(execute, gitVersion, fileSystem, path, checkpointIdentity),

@@ -301,6 +301,8 @@ export interface MergeThreadBackInput extends CommandMetadata {
   readonly sourceThreadId: ThreadId;
   readonly targetThreadId: ThreadId;
   readonly runId: RunId;
+  /** Also bring the fork's file changes. Offer it only where `mergeBackChoices` does. */
+  readonly includeChanges: boolean;
 }
 
 export interface ResumeThreadQueueInput extends ThreadCommandInput {
@@ -1311,6 +1313,7 @@ export const mergeThreadBack = Effect.fn("EnvironmentCommands.mergeThreadBack")(
     sourceThreadId: input.sourceThreadId,
     targetThreadId: input.targetThreadId,
     sourcePoint: { type: "run", runId: input.runId },
+    ...(input.includeChanges ? { includeChanges: true } : {}),
   });
 });
 

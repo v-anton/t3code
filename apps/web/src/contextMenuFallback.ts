@@ -764,12 +764,12 @@ export function showContextMenuFallback<T extends string>(
       submenuTriggerStack[level] = parentTrigger;
 
       requestAnimationFrame(() => {
+        // A fixed menu near the right edge shrinks to the space left; measure its real width.
+        menu.style.width = "max-content";
         if (!parentTrigger) {
           clampMenuPosition(menu, preferredLeft, preferredTop, view);
           return;
         }
-        // A fixed menu near the right edge shrinks to the space left; measure its real width.
-        menu.style.width = "max-content";
         const { width } = menu.getBoundingClientRect();
         const roomLeft = parentTrigger.getBoundingClientRect().left - 4;
         const roomRight = view.innerWidth - preferredLeft;

@@ -814,7 +814,11 @@ export const Thread = {
       }),
   }),
 
-  mergeBack: (sourceThreadId: ThreadId, targetThreadId: ThreadId): CommandBuilder => ({
+  mergeBack: (
+    sourceThreadId: ThreadId,
+    targetThreadId: ThreadId,
+    options: { readonly includeChanges?: boolean } = {},
+  ): CommandBuilder => ({
     _tag: "CommandBuilder",
     label: `thread.merge_back (${sourceThreadId} → ${targetThreadId})`,
     threadId: targetThreadId,
@@ -826,6 +830,7 @@ export const Thread = {
         sourceThreadId: source,
         targetThreadId: target,
         sourcePoint: { type: "latest_stable" },
+        ...options,
         createdBy: "user",
         creationSource: "web",
       }),

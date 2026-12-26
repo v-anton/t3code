@@ -4,6 +4,7 @@ import { sourceControlClients } from "@t3tools/client-runtime/source-control-cli
 import type { ThreadOutline } from "@t3tools/client-runtime/state/models";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { resolveMergeBackTargetThreadId } from "@t3tools/client-runtime/state/thread-relationships";
+import { MERGE_BACK_COPY, mergeBackChoices } from "@t3tools/client-runtime/state/thread-merge-back";
 import { resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
 import { resolveQuickAction } from "@t3tools/client-runtime/state/vcs";
 import {
@@ -14,10 +15,12 @@ import {
   threadPullRequestKeyOf,
   truncateEnd,
 } from "@t3tools/client-runtime/thread-pull-requests";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { VcsStatusResult } from "@t3tools/contracts/git";
 import { msg, plural, part, select } from "gt-i18n";
 import { useRef } from "react";
+import { Platform } from "nitro-ui-core";
 import type { StackNavigationProp } from "nitro-ui-navigation";
 
 import { m as mNow, type MessageResolver, useMessages } from "../../../i18n/messages.ts";
@@ -25,6 +28,7 @@ import type { DetailRoutes } from "../../../routes.ts";
 import { commandError } from "../../../state/forge.ts";
 import { useReconciledThreadPullRequests } from "../../../state/pullRequestObservations.ts";
 import { appAtomRegistry } from "../../../state/registry.ts";
+import { serverEnvironment } from "../../../state/server.ts";
 import { environmentServerConfigsAtom } from "../../../state/threadList.ts";
 import {
   environmentThreadShells,
@@ -44,6 +48,34 @@ import {
   termKind,
   useThreadGit,
 } from "./threadGit.ts";
+
+/** Asks whether a fork's file changes come along, when they can. Undefined when dismissed. */
+async function chooseMergeBack(threadRef: ScopedThreadRef, targetThreadId: ThreadId) {
+  const { environmentId } = threadRef;
+  const choices = mergeBackChoices({
+    mergeBackChanges: appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId))
+      ?.environment.capabilities.mergeBackChanges,
+    fork: appAtomRegistry.get(environmentThreadShells.threadShellAtom(threadRef)),
+    target: appAtomRegistry.get(
+      environmentThreadShells.threadShellAtom({ environmentId, threadId: targetThreadId }),
+    ),
+  });
+  if (choices.length === 1) return choices[0];
+  // Android gives its main slot to the last button.
+  const buttons = Platform.OS === "android" ? [...choices].reverse() : choices;
+  const index = await showAlert(
+    mNow(msg("What should merge back?")),
+    choices
+      .map((choice) => MERGE_BACK_COPY[choice])
+      .map(({ label, description }) => `${mNow(label)}\n${mNow(description)}`)
+      .join("\n\n"),
+    [
+      { title: mNow(msg("Cancel")), style: "cancel" },
+      ...buttons.map((choice) => ({ title: mNow(MERGE_BACK_COPY[choice].label) })),
+    ],
+  );
+  return buttons[index - 1];
+}
 
 export function compactStatus(status: VcsStatusResult | null, resolve: MessageResolver): string {
   if (status === null) return resolve(msg("Checking status"));
@@ -198,6 +230,8 @@ export function useThreadGitMenu(input: {
   const mergingBack = useRef(false);
   const mergeBack = async () => {
     if (mergingBack.current || mergeBackTarget === null || mergeBackRun === null) return;
+    const choice = await chooseMergeBack(threadRef, mergeBackTarget);
+    if (choice === undefined || mergingBack.current) return;
     mergingBack.current = true;
     const result = await runAtomCommand(
       appAtomRegistry,
@@ -208,6 +242,7 @@ export function useThreadGitMenu(input: {
           sourceThreadId: threadRef.threadId,
           targetThreadId: mergeBackTarget,
           runId: mergeBackRun.id,
+          includeChanges: choice === "changes",
           creationSource: "mobile",
         },
       },

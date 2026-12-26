@@ -203,7 +203,7 @@ const ThreadConfigureTool = Tool.make("t3_thread_configure", {
 const ThreadTransferTool = Tool.make("t3_thread_transfer", {
   ...commandTool,
   description:
-    "Move context between threads. Omit `threadId` for this thread. fork: copy it from `sourcePoint` (default latest stable run) into a new idle thread with the same setup. `workspace`: isolated (a worktree with that point's files) or shared (the source's folder); default isolated if the source has a worktree. merge_back: merge it from `sourcePoint` into a related same-project `targetThreadId`. status: its transfers.",
+    "Move context between threads. Omit `threadId` for this thread. `sourcePoint`: default latest stable run. fork: copy it into a new idle thread with the same setup. `workspace`: isolated (a worktree with that point's files) or shared (the source's folder); default isolated if the source has a worktree. merge_back: merge it into a related same-project `targetThreadId`; `includeChanges` adds a fork's file changes and whether they would conflict there, applying nothing. status: its transfers.",
   parameters: Schema.Struct({
     action: Schema.Literals(["fork", "merge_back", "status"]),
     environmentId: OrchestratorMcpEnvironmentTarget,
@@ -212,6 +212,7 @@ const ThreadTransferTool = Tool.make("t3_thread_transfer", {
     targetThreadId: Schema.optional(ThreadId),
     title: Schema.optional(TrimmedNonEmptyString),
     workspace: Schema.optional(OrchestrationV2ThreadForkWorkspace),
+    includeChanges: Schema.optional(Schema.Boolean),
   }),
   success: Schema.Union([
     Schema.Struct({
@@ -219,6 +220,8 @@ const ThreadTransferTool = Tool.make("t3_thread_transfer", {
       targetThreadId: ThreadId,
       workspace: Schema.optional(OrchestrationV2ThreadForkWorkspace),
       sharedBecause: Schema.optional(Schema.String),
+      changes: OrchestrationV2ContextTransfer.fields.changes,
+      note: Schema.optional(Schema.String),
     }),
     Schema.Struct({
       transfers: Schema.Array(

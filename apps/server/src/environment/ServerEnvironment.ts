@@ -238,6 +238,7 @@ export const make = Effect.gen(function* () {
       issues: true,
       linkedThreadRefreshes: true,
       isolatedThreadForks: true,
+      mergeBackChanges: true,
       worktreeConflicts: true,
       issueLinkedThreads: true,
       gitLabIssueSummaries: true,

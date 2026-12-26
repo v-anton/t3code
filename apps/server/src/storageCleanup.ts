@@ -60,6 +60,7 @@ import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManag
 import {
   checkpointRefForScopeOrdinal,
   FORK_POINT_REF_NAME,
+  MERGE_BACK_REF_NAME,
   ROOT_CHECKPOINT_SCOPE_NAME,
 } from "./orchestration-v2/CheckpointService.ts";
 import { providerThreadLogPath } from "./provider/EventNdjsonLogger.ts";
@@ -3198,7 +3199,8 @@ const make = Effect.gen(function* () {
             (/^(0|[1-9]\d*)$/.test(ref.slice(ordinalStart)) ||
               (scopeIdByPrefix.has(ref.slice(0, ordinalStart)) &&
                 (/^[1-9]\d*-start$/.test(ref.slice(ordinalStart)) ||
-                  ref.slice(ordinalStart) === FORK_POINT_REF_NAME)))
+                  ref.slice(ordinalStart) === FORK_POINT_REF_NAME ||
+                  MERGE_BACK_REF_NAME.test(ref.slice(ordinalStart)))))
           );
         });
         if (refs.length > 0) {

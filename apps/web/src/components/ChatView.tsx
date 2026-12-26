@@ -155,10 +155,13 @@ import {
 } from "@t3tools/client-runtime/state/subagentRuntime";
 import {
   getUserQueuedThreadRuns,
-  hasPendingMergeBack,
   threadCanSteer,
   threadSupportsProviderHandoff,
 } from "@t3tools/client-runtime/state/thread-workflows";
+import {
+  describePendingMergeBack,
+  hasPendingMergeBack,
+} from "@t3tools/client-runtime/state/thread-merge-back";
 import { resolvePendingHandoff } from "@t3tools/client-runtime/handoff";
 import { HandoffRow, PendingMergeBackRow } from "./chat/V2LifecycleRow";
 import {
@@ -3099,6 +3102,11 @@ export default function ChatView(props: ChatViewProps) {
   const mergeBackPending =
     !isSendBusy &&
     hasPendingMergeBack(serverProjection?.thread.id, serverProjection?.contextTransfers);
+  const mergeBackOutcome = describePendingMergeBack(
+    serverProjection?.thread.id,
+    serverProjection?.contextTransfers,
+    messages,
+  );
   const compactThreadUnavailable =
     !canOperateThread ||
     !activeThread ||
@@ -4027,7 +4035,7 @@ export default function ChatView(props: ChatViewProps) {
         {pendingHandoff}
         {mergeBackPending ? (
           <div className="chat-content-lane">
-            <PendingMergeBackRow />
+            <PendingMergeBackRow outcome={mergeBackOutcome} />
           </div>
         ) : null}
         <ThreadNow key={routeThreadKey} attention={attentionNow} work={workNow} goal={goalNow} />

@@ -102,6 +102,8 @@ export interface VcsDiffCheckpointsInput {
   readonly excludePaths?: ReadonlyArray<string>;
   /** The refs' range as their capture returned it; the refs are then not read. */
   readonly range?: VcsCheckpointRange;
+  /** Compares from `fromCheckpointRef` itself, not from where a turn began after a branch switch. */
+  readonly startsAtFrom?: boolean;
 }
 
 export interface VcsListAuthoredPathsInput {
@@ -110,6 +112,24 @@ export interface VcsListAuthoredPathsInput {
   readonly toCheckpointRef: CheckpointRef;
   /** The refs' range as their capture returned it; the refs are then not read. */
   readonly range?: VcsCheckpointRange;
+  /** Compares from `fromCheckpointRef` itself, not from where a turn began after a branch switch. */
+  readonly startsAtFrom?: boolean;
+}
+
+export interface VcsRebaseCheckpointInput {
+  readonly cwd: string;
+  readonly checkpointRef: CheckpointRef;
+  readonly sharedWithRef: CheckpointRef;
+  readonly rebasedRef: CheckpointRef;
+}
+
+export interface VcsWriteDiffBaseInput {
+  readonly cwd: string;
+  readonly fromCheckpointRef: CheckpointRef;
+  readonly toCheckpointRef: CheckpointRef;
+  /** From the repository root, as a diff of the two names them; a rename needs both its names. */
+  readonly paths: ReadonlySet<string>;
+  readonly baseRef: CheckpointRef;
 }
 
 export interface VcsDeleteCheckpointRefsInput {
@@ -226,7 +246,7 @@ export interface VcsCheckpointOps {
    * nothing, when the source is absent or the folder holds populated submodules (their own refs).
    */
   readonly copyCheckpointRef: (
-    input: Omit<VcsListAuthoredPathsInput, "range"> & {
+    input: Omit<VcsListAuthoredPathsInput, "range" | "startsAtFrom"> & {
       /** The caller knows the commit holds no submodules, so the folder's own do not matter. */
       readonly ignoreSubmodules?: boolean;
     },
@@ -249,7 +269,7 @@ export interface VcsCheckpointOps {
    * without a capture.
    */
   readonly copyCheckpointRefIfUnchanged: (
-    input: Omit<VcsListAuthoredPathsInput, "range"> & {
+    input: Omit<VcsListAuthoredPathsInput, "range" | "startsAtFrom"> & {
       /** Folders below `cwd` left out, as in a capture. */
       readonly excludePaths?: ReadonlyArray<string>;
     },
@@ -269,6 +289,17 @@ export interface VcsCheckpointOps {
   readonly listAuthoredPaths: (
     input: VcsListAuthoredPathsInput,
   ) => Effect.Effect<ReadonlySet<string> | null, VcsError>;
+  /**
+   * Saves `checkpointRef` as `rebasedRef`, moved onto the newest commit in the history of both
+   * `cwd`'s HEAD and `sharedWithRef`. Files those commits changed are as they left them; the
+   * checkpoint's other uncommitted edits stay. Nothing newer in common saves it unchanged.
+   */
+  readonly rebaseCheckpoint: (input: VcsRebaseCheckpointInput) => Effect.Effect<void, VcsError>;
+  /**
+   * Saves `toCheckpointRef`'s files as `baseRef`, with `paths` as `fromCheckpointRef` has them. A
+   * plain diff from it then shows those paths alone, also once no history tells who changed what.
+   */
+  readonly writeDiffBase: (input: VcsWriteDiffBaseInput) => Effect.Effect<void, VcsError>;
   /** Merges two checkpoints of one repository without writing to it or running its programs. */
   readonly checkConflicts: (input: VcsCheckConflictsInput) => Effect.Effect<VcsConflictCheck>;
   /** Reads refs and trees only, and never fetches. */

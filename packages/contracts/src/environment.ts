@@ -114,6 +114,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   sideChats: Schema.optionalKey(Schema.Boolean),
   /** Honors `workspace: "isolated"` on a fork; older servers drop it and would share the checkout. */
   isolatedThreadForks: Schema.optionalKey(Schema.Boolean),
+  /** Honors `includeChanges` on a merge-back; older servers drop it and bring the conversation only. */
+  mergeBackChanges: Schema.optionalKey(Schema.Boolean),
   /** Serves `subscribeWorktreeConflicts`. Without it nothing is known about conflicts. */
   worktreeConflicts: Schema.optionalKey(Schema.Boolean),
   vcsBranchStatus: Schema.optionalKey(Schema.Boolean),

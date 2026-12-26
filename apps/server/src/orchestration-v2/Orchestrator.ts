@@ -37,6 +37,7 @@ import {
   type OrchestrationV2ContextHandoff,
   type OrchestrationV2ContextSourcePoint,
   type OrchestrationV2ContextTransfer,
+  type OrchestrationV2MergeBackChanges,
   type OrchestrationV2ContextTransferResolution,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2DelegatedCompletionCohort,
@@ -242,6 +243,7 @@ import {
   type GuestShareCommand,
 } from "./GuestShareDecider.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
+import * as MergeBackChanges from "./MergeBackChanges.ts";
 import { withCommandMetrics } from "../observability/Metrics.ts";
 import type { OrchestrationEffectRequestV2, PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -528,9 +530,20 @@ type RunInterruptCommand = Extract<OrchestrationV2Command, { readonly type: "run
   readonly allowAlreadySettled?: true;
 };
 type ThreadForkCommand = Extract<OrchestrationV2Command, { readonly type: "thread.fork" }>;
+type ThreadMergeBackCommand = Extract<
+  OrchestrationV2Command,
+  { readonly type: "thread.merge_back" }
+> & {
+  /** Read from Git before the decision, for the run `sourcePoint` then names. */
+  readonly changes?: OrchestrationV2MergeBackChanges;
+};
 type DispatchCommand =
-  | Exclude<OrchestrationV2ServerCommand, { readonly type: "run.interrupt" }>
-  | RunInterruptCommand;
+  | Exclude<
+      OrchestrationV2ServerCommand,
+      { readonly type: "run.interrupt" } | { readonly type: "thread.merge_back" }
+    >
+  | RunInterruptCommand
+  | ThreadMergeBackCommand;
 
 export interface OrchestratorV2DispatchResult {
   readonly sequence: number;
@@ -1655,6 +1668,18 @@ function runForSourcePoint(
   }
 }
 
+const forkTransferBetween = (
+  projection: Pick<OrchestrationV2ThreadProjection, "contextTransfers">,
+  sourceThreadId: ThreadId,
+  forkThreadId: ThreadId,
+) =>
+  projection.contextTransfers.findLast(
+    (transfer) =>
+      transfer.type === "fork" &&
+      transfer.sourceThreadId === sourceThreadId &&
+      transfer.targetThreadId === forkThreadId,
+  );
+
 const DELEGATED_CHILD_RUN_WINDOW = 20;
 
 type DelegatedChildControls = ProjectionRecords<
@@ -2082,6 +2107,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const contextHandoffService = yield* ContextHandoffServiceV2;
   const eventSink = yield* EventSinkV2;
   const commandReceipts = yield* CommandReceiptStoreV2;
+  const mergeBackChanges = yield* MergeBackChanges.MergeBackChanges;
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const projects = yield* ProjectStore.ProjectStoreV2;
   const taskFolderStore = yield* TaskFolderStore.TaskFolderStore;
@@ -7871,8 +7897,85 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  // Reads Git, so it runs before the lock the decision takes. The decision refuses what this skips.
+  const withMergeBackChanges = Effect.fn("Orchestrator.withMergeBackChanges")(function* <A, E, R>(
+    command: ThreadMergeBackCommand,
+    dispatch: (command: ThreadMergeBackCommand) => Effect.Effect<A, E, R>,
+  ) {
+    const receipt = commandReceipts
+      .getByCommandId(command.commandId)
+      .pipe(mapDispatchError(command));
+    if (Option.isSome(yield* receipt)) return yield* dispatch(command);
+    const source = yield* findThread(command.sourceThreadId);
+    const target = yield* findThread(command.targetThreadId);
+    if (source === null || target === null || source.deletedAt !== null) {
+      return yield* dispatch(command);
+    }
+    const projection = yield* projectionStore
+      .getThreadRecords(source.id, ["runs", "checkpoints", "contextTransfers"])
+      .pipe(mapDispatchError(command));
+    const run = runForSourcePoint(projection, command.sourcePoint);
+    const project = Option.getOrUndefined(
+      yield* projects.get(target.projectId).pipe(mapDispatchError(command)),
+    );
+    if (run === null || project === undefined) return yield* dispatch(command);
+    const cwd = target.worktreePath ?? project.workspaceRoot;
+    yield* effectOutbox
+      .awaitSettled(`effect:checkpoint.capture:${run.id}`)
+      .pipe(mapDispatchError(command));
+    yield* awaitLatestRunCapture(target.id);
+    const changes = yield* mergeBackChanges.prepare({
+      commandId: command.commandId,
+      runId: run.id,
+      forkTurn: run.ordinal,
+      laterTurns: projection.runs.filter(
+        (other) =>
+          other.ordinal > run.ordinal &&
+          other.status !== "queued" &&
+          other.status !== "rolled_back" &&
+          !cancelledBeforeStart(other),
+      ).length,
+      forkedAfterRunId: forkTransferBetween(projection, target.id, source.id)?.sourcePoint.runId,
+      source: { threadId: source.id, cwd: source.worktreePath ?? project.workspaceRoot },
+      target: { threadId: target.id, cwd },
+    });
+    return yield* dispatch({
+      ...command,
+      sourcePoint: { type: "run", runId: run.id },
+      changes,
+    }).pipe(
+      Effect.onError(() =>
+        receipt.pipe(
+          // Cut off after its commit, the merge-back stands and needs its refs.
+          Effect.flatMap((stored) =>
+            Option.exists(stored, ({ status }) => status === "accepted")
+              ? Effect.void
+              : mergeBackChanges.discard({ cwd, changes }),
+          ),
+          Effect.ignore({ log: "Warn" }),
+        ),
+      ),
+    );
+  });
+
+  // A merge-back replaced before its delivery is never read, so nothing names its refs anymore.
+  const dropReplacedMergeBacks = Effect.fnUntraced(
+    function* ({ storedEvents }: OrchestratorV2DispatchResult) {
+      for (const { event } of storedEvents) {
+        if (event.type !== "context-transfer.updated") continue;
+        const { changes, status, targetThreadId } = event.payload;
+        if (status !== "superseded" || changes === undefined) continue;
+        const target = yield* findThread(targetThreadId);
+        const project = target && Option.getOrNull(yield* projects.get(target.projectId));
+        const cwd = target?.worktreePath ?? project?.workspaceRoot;
+        if (cwd !== undefined) yield* mergeBackChanges.discard({ cwd, changes });
+      }
+    },
+    Effect.ignore({ log: "Warn" }),
+  );
+
   const dispatchThreadMergeBack = Effect.fn("orchestrationV2.dispatch.threadMergeBack")(function* (
-    command: Extract<OrchestrationV2Command, { readonly type: "thread.merge_back" }>,
+    command: ThreadMergeBackCommand,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
   ) {
     yield* Effect.annotateCurrentSpan({
@@ -7980,11 +8083,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
 
-    const forkTransfer = sourceProjection.contextTransfers.findLast(
-      (transfer) =>
-        transfer.type === "fork" &&
-        transfer.sourceThreadId === command.targetThreadId &&
-        transfer.targetThreadId === command.sourceThreadId,
+    const forkTransfer = forkTransferBetween(
+      sourceProjection,
+      command.targetThreadId,
+      command.sourceThreadId,
     );
     if (forkTransfer === undefined) {
       return yield* new OrchestratorDispatchError({
@@ -8018,6 +8120,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       targetThreadId: command.targetThreadId,
       sourcePoint: contextSourcePointForRun(sourceProjection, sourceRun),
       basePoint: forkTransfer.sourcePoint,
+      ...(command.includeChanges === true
+        ? { changes: command.changes ?? { status: "unavailable", reason: "failed" } }
+        : {}),
       sourceProviderInstanceId: sourceRun.providerInstanceId,
       targetProviderInstanceId: targetProjection.thread.modelSelection.instanceId,
       targetRunId: null,
@@ -20711,6 +20816,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       yield* ensureLaunchWorktree(command);
     }
+    if (command.type === "thread.merge_back") {
+      const mergeBack = (prepared: ThreadMergeBackCommand) =>
+        threadDispatch
+          .withLock(commandThreadId(prepared), dispatchWithReceiptEffect(prepared))
+          .pipe(Effect.tap(dropReplacedMergeBacks));
+      return yield* command.includeChanges === true
+        ? withMergeBackChanges(command, mergeBack)
+        : mergeBack(command);
+    }
     const dispatch = threadDispatch.withLock(
       commandThreadId(command),
       dispatchWithReceiptEffect(command),
@@ -21991,6 +22105,7 @@ export const layer: Layer.Layer<
   | BackgroundCompactions
   | CheckpointServiceV2
   | CheckpointStore.CheckpointStore
+  | MergeBackChanges.MergeBackChanges
   | FileSystem.FileSystem
   | Path.Path
   | CommandPolicyV2

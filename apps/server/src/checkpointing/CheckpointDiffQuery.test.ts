@@ -357,7 +357,7 @@ it.effect("shares the turn and full-thread diff budget across real Git batches",
       (file) =>
         Effect.gen(function* () {
           yield* fs.makeDirectory(path.dirname(path.join(cwd, file)), { recursive: true });
-          yield* fs.writeFileString(path.join(cwd, file), `${"x".repeat(12_000)}\n`);
+          yield* fs.writeFileString(path.join(cwd, file), `${"字".repeat(3_500)}\n`);
         }),
       { concurrency: 16, discard: true },
     );
@@ -407,10 +407,9 @@ it.effect("shares the turn and full-thread diff budget across real Git batches",
     assert.lengthOf(turnPatchSizes, 2);
     assert.deepEqual(patchSizes, turnPatchSizes);
     assert.isBelow(turnPatchSizes[0]!, 10_000_000);
-    assert.strictEqual(
-      turnPatchSizes.reduce((sum, size) => sum + size, 0),
-      10_000_001,
-    );
+    const readBytes = turnPatchSizes.reduce((sum, size) => sum + size, 0);
+    assert.isAbove(readBytes, 10_000_000);
+    assert.isAtMost(readBytes, 10_000_004);
   }).pipe(Effect.provide(layerGitStore())),
 );
 
