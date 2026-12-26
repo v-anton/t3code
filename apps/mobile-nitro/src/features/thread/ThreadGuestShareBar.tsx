@@ -160,8 +160,7 @@ export function ThreadGuestPendingMessage(props: {
 
   const resolve = async (decision: "send" | "dismiss") => {
     if (busy || !canOperate) return;
-    const again = decision === "send" ? "allow" : "decline";
-    if (host && !host.begin(() => host.presses?.current?.[again]?.())) return;
+    if (host && !host.begin(() => void resolve(decision))) return;
     setBusy(true);
     const result = await runAtomCommand(
       appAtomRegistry,

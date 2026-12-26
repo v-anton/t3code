@@ -157,7 +157,9 @@ export function WorkflowQuestionCard(props: {
                 defaultValue={reason.text}
                 placeholder={m(msg("Why, in a sentence. It goes with whichever answer you pick."))}
                 onBeforeTextChange={(edit) =>
-                  busy === null && props.canAnswer ? edit.proposedText : edit.text
+                  busy === null && host?.status !== "sending" && props.canAnswer
+                    ? edit.proposedText
+                    : edit.text
                 }
                 onTextChanged={(change) => setReason({ for: reason.for, text: change.text })}
                 layout={{ height: 44 }}
