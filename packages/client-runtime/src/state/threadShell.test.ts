@@ -381,12 +381,16 @@ describe("v2 thread shell lists", () => {
         latestRunCompletedAt: v2Now,
       }),
     ).toBe("user_input");
-    // It never woke. One that is queued is still about to.
+    // It never woke.
     const disposeParent = registry.mount(parent);
     expect(requestWith({ status: "completed", latestRunRequestedAt: before })).toBeNull();
     vi.advanceTimersByTime(2 * 60_000);
     expect(registry.get(parent)?.pendingSubagentRequest).toBe("user_input");
-    expect(requestWith({ status: "queued", latestRunRequestedAt: v2Now })).toBeNull();
+    // A run queued since is about to start, and one the server never starts holds nothing back.
+    const queuedAt = DateTime.add(v2Now, { minutes: 1 });
+    expect(requestWith({ status: "queued", latestRunRequestedAt: queuedAt })).toBeNull();
+    vi.advanceTimersByTime(60_000);
+    expect(registry.get(parent)?.pendingSubagentRequest).toBe("user_input");
     disposeParent();
     registry.set(snapshotAtom(environmentId), {
       ...v2ShellSnapshot,

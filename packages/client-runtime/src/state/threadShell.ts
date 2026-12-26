@@ -246,24 +246,25 @@ interface CoordinatorClock {
 /** The thread that gave a task out, on the task's machine or on a linked one. */
 interface TaskCoordinator extends CoordinatorClock {
   readonly thread: OrchestrationV2ThreadShell;
-  /** Set for a linked one: how far its clock runs ahead of the one that dates the question. */
+  /** For a linked one, how far its clock runs ahead of the one that dates the question. */
   readonly linkedAhead?: number;
 }
 
-// The server can fail to wake a coordinator, and a linked one hears of a question over a link
-// that can be down. So a wake holds a question back for this long and no longer, unless the
-// task's own machine has it queued.
+// The server can fail to wake a coordinator or never start the run it queued, and a linked one
+// hears of a question over a link that can be down. So a wake holds a question back for this long
+// and no longer.
 const WAKE_MS = 2 * 60_000;
 
 /** Until when a plain question is left to the task's coordinator, on the coordinator's clock. */
 function leftToCoordinatorUntil(ask: ThreadAsk, coordinator: TaskCoordinator): number {
-  const { thread, linkedAhead } = coordinator;
+  const { thread, linkedAhead = 0 } = coordinator;
   if (ask.asks !== "user_input" || ask.request === null) return 0;
   // A live coordinator can answer child questions; an idle one needs the user.
   if (isChildRunLive(thread)) return Infinity;
-  const askedAt = DateTime.toEpochMillis(ask.request.createdAt) + (linkedAhead ?? 0);
+  const askedAt = DateTime.toEpochMillis(ask.request.createdAt) + linkedAhead;
   if (!wakeIsPending(thread, askedAt)) return 0;
-  return thread.status === "queued" && linkedAhead === undefined ? Infinity : askedAt + WAKE_MS;
+  const queuedAt = thread.latestRunRequestedAt;
+  return Math.max(askedAt, queuedAt ? DateTime.toEpochMillis(queuedAt) : 0) + WAKE_MS;
 }
 
 /**
