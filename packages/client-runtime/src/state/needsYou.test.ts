@@ -723,7 +723,11 @@ describe("the queue's focus and answers", () => {
     // Sent as it went, or pressed for the entry before it: the text stays until the user leaves.
     const send = { ...allow, key: "Enter", modifier: "mod", target: "text" } as const;
     expect(needsYouKeyAction(gone, send, approvalBody(), 2_000)).toBeNull();
-    expect(needsYouKeyAction(gone, allow, approvalBody(), 499)).toBeNull();
+    // Meant as an answer, it lands just after the entry went.
+    expect(needsYouKeyAction(gone, allow, approvalBody(), 1_499)).toBeNull();
+    expect(needsYouKeyAction(apply(gone, list(1_400, b, c)), allow, null, 1_500)).toEqual({
+      type: "next",
+    });
 
     const next = apply(gone, { type: "next", now: 2_000 });
     expect(next.focused).toBe(b);

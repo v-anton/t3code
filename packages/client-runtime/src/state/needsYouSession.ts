@@ -225,11 +225,11 @@ function listed(
     typed: keeping(session.typed, asksTheSame),
   };
   if (focused === null) return openLinked(next, loading, now);
-  if (!byId.has(focused.id)) {
-    return session.answered.has(focused.id) ? finish(next, focused.id, now) : next;
-  }
-  // Back on the list, or another thing to read: a press meant for what was there must not answer.
-  return isListed(session, focused.id) && asksTheSame(focused.id)
+  const waits = byId.has(focused.id);
+  if (!waits && session.answered.has(focused.id)) return finish(next, focused.id, now);
+  // Gone, back on the list, or another thing to read: a press meant for what was there must not
+  // answer or leave.
+  return waits === isListed(session, focused.id) && asksTheSame(focused.id)
     ? next
     : { ...next, answersFrom: now + SETTLE_MS };
 }
