@@ -7478,9 +7478,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   )(function* (
     command: OrchestrationV2ServerCommand,
     events: ReadonlyArray<OrchestrationV2DomainEvent>,
+    effects: ReadonlyArray<PendingOrchestrationEffectV2>,
   ) {
     const caller = yield* CapabilityLimit;
     if (caller === undefined) return events;
+    // A steer that misses its turn joins the queue, and runs on the provider that one leaves.
+    for (const { request, threadId } of effects) {
+      if (request.type === "provider-turn.steer") {
+        yield* refuseQueueOutsideCapabilityLimit(command, threadId);
+      }
+    }
     const planned = underCapabilityLimit(caller, events);
     if ("refusal" in planned) {
       if (caller.refused !== undefined) yield* Ref.set(caller.refused, planned.refusal);
@@ -20135,7 +20142,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const plan = yield* dispatchOnce(command, cascadeIds, pendingRestartStop).pipe(
       Effect.tap((planned) => refuseAboveRuntimeModeCeiling(command, planned.events)),
       Effect.flatMap((planned) =>
-        plannedUnderCapabilityLimit(command, planned.events).pipe(
+        plannedUnderCapabilityLimit(command, planned.events, planned.effects).pipe(
           Effect.map((events) => ({ ...planned, events })),
         ),
       ),

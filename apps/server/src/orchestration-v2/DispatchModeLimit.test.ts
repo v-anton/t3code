@@ -1,5 +1,17 @@
 import { assert, it } from "@effect/vitest";
-import { CommandId, EventId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  EventId,
+  MessageId,
+  NodeId,
+  ProjectId,
+  ProviderSessionId,
+  ProviderThreadId,
+  ProviderTurnId,
+  RunAttemptId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   CAPABILITY_PROFILES_MAX,
@@ -11,6 +23,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CapabilityLimit } from "./CapabilityLimit.ts";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
@@ -18,6 +31,8 @@ import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import * as PersistenceFixtures from "../../testkit/PersistenceFixtures.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
@@ -325,7 +340,24 @@ const layerWithProfiles = Layer.mergeAll(
     { name: "capability-limit" },
     ProviderAdapterRegistry.layerFromAdapters([
       adapter,
-      { ...adapter, instanceId: reviewerInstanceId },
+      {
+        ...adapter,
+        instanceId: reviewerInstanceId,
+        openSession: ({ providerSessionId }) =>
+          Effect.map(
+            DateTime.now,
+            (now) =>
+              ({
+                instanceId: reviewerInstanceId,
+                driver: adapter.driver,
+                providerSessionId,
+                providerSession: PersistenceFixtures.makeProviderSession(providerSessionId, now, {
+                  providerInstanceId: reviewerInstanceId,
+                }),
+                events: Stream.never,
+              }) as unknown as ProviderAdapter.ProviderAdapterSessionRuntime,
+          ),
+      },
     ]),
     {
       databaseLayer: layerProfileDatabase,
@@ -658,6 +690,129 @@ it.layer(layerWithProfiles)("CapabilityLimit", (it) => {
       assert.deepEqual(
         left.map(({ status }) => status),
         ["interrupted", "queued"],
+      );
+    }),
+  );
+
+  it.effect("steers no turn while a message for a provider outside its profile waits", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread:steered");
+      const modelSelection = { instanceId: reviewerInstanceId, model: "gpt-5" };
+      const onReviewer = { providerInstanceId: reviewerInstanceId };
+      const sessionId = ProviderSessionId.make("session:steered");
+      const providerThreadId = ProviderThreadId.make("provider-thread:steered");
+      const runId = RunId.make("run:steered");
+      const nodeId = NodeId.make("node:steered");
+      const attemptId = RunAttemptId.make("attempt:steered");
+      const turnId = ProviderTurnId.make("turn:steered");
+      yield* orchestrator.dispatch(threadCreate(threadId, { modelSelection }));
+      yield* sessions.open({
+        threadId,
+        providerSessionId: sessionId,
+        modelSelection,
+        runtimePolicy: { cwd: process.cwd(), ...supervised },
+      });
+      const event = { threadId, occurredAt: now };
+      yield* projections.apply({
+        ...event,
+        id: EventId.make("steered:session"),
+        type: "provider-session.attached",
+        payload: PersistenceFixtures.makeProviderSession(sessionId, now, onReviewer),
+      });
+      yield* projections.apply({
+        ...event,
+        id: EventId.make("steered:provider-thread"),
+        type: "provider-thread.updated",
+        payload: PersistenceFixtures.makeProviderThread(threadId, providerThreadId, now, {
+          ...onReviewer,
+          providerSessionId: sessionId,
+        }),
+      });
+      yield* projections.apply({
+        ...event,
+        id: EventId.make("steered:run"),
+        type: "run.created",
+        payload: PersistenceFixtures.makeRun(threadId, runId, now, {
+          ...onReviewer,
+          modelSelection,
+          providerThreadId,
+          rootNodeId: nodeId,
+          activeAttemptId: attemptId,
+          status: "running",
+        }),
+      });
+      yield* projections.apply({
+        ...event,
+        id: EventId.make("steered:node"),
+        type: "node.updated",
+        payload: PersistenceFixtures.makeNode(threadId, nodeId, now, {
+          runId,
+          kind: "root_turn",
+          countsForRun: true,
+          providerThreadId,
+          providerTurnId: turnId,
+        }),
+      });
+      yield* projections.apply({
+        ...event,
+        id: EventId.make("steered:attempt"),
+        type: "run-attempt.created",
+        payload: {
+          id: attemptId,
+          runId,
+          attemptOrdinal: 1,
+          rootNodeId: nodeId,
+          ...onReviewer,
+          providerThreadId,
+          providerTurnId: turnId,
+          reason: "initial",
+          status: "running",
+          startedAt: now,
+          completedAt: null,
+        },
+      });
+      yield* projections.apply({
+        ...event,
+        id: EventId.make("steered:turn"),
+        type: "provider-turn.updated",
+        payload: {
+          id: turnId,
+          providerThreadId,
+          nodeId,
+          runAttemptId: attemptId,
+          nativeTurnRef: null,
+          ordinal: 1,
+          status: "running",
+          startedAt: now,
+          completedAt: null,
+        },
+      });
+
+      const steer = (id: string) =>
+        orchestrator
+          .dispatch({
+            ...sendMessage(threadId, `steered-${id}`),
+            createdBy: "agent",
+            creationSource: "mcp",
+            dispatchMode: { type: "steer_active", targetRunId: runId },
+          })
+          .pipe(under({ preset: "reviewer" }, "provider"));
+      yield* steer("alone");
+      yield* orchestrator.dispatch({
+        ...sendMessage(threadId, "steered-users"),
+        dispatchMode: { type: "queue_after_active" },
+        modelSelection: { instanceId, model: "gpt-5" },
+      });
+      const refused = yield* Effect.flip(steer("behind"));
+      assert.equal(refused._tag, "OrchestratorCapabilityRefusedError");
+      const { messages } = yield* orchestrator.getThreadRecords(threadId, ["messages"]);
+      assert.deepEqual(
+        messages.map(({ text }) => text),
+        ["steered-alone", "steered-users"],
       );
     }),
   );
