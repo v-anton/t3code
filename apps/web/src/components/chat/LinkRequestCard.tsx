@@ -15,6 +15,7 @@ import {
   linkRequestTargetName,
   rankMachinesByHint,
 } from "@t3tools/client-runtime/link-request";
+import type { RequestAnswerHost } from "@t3tools/client-runtime/state/request-answer-host";
 import { answerNotSentMessage } from "@t3tools/client-runtime/state/needs-you-copy";
 import {
   isAtomCommandInterrupted,
@@ -51,7 +52,6 @@ import { Dialog } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { Radio, RadioGroup } from "../ui/radio-group";
 import { WizardFooter, WizardHeader, WizardPanel, WizardPopup, WizardSteps } from "../ui/wizard";
-import type { RequestAnswerHost } from "./requestAnswerHost";
 import { WorkLogRow } from "./WorkLog";
 
 /** Whether the agent left the machine for the user to pick. */

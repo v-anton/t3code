@@ -1,8 +1,10 @@
 import { guestMessagesSince, pendingGuestMessageCount } from "@t3tools/contracts/guestShare";
 import * as Option from "effect/Option";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 
 import { nextFocusKey, stepFocusKey } from "../listFocus.ts";
+import { arrayElementsEqual } from "./entities.ts";
 import { compareNeedsYouEntries, type NeedsYouBody, type NeedsYouEntry } from "./needsYou.ts";
 
 /**
@@ -333,6 +335,53 @@ export function createNeedsYouSessionAtom(
 export const needsYouNotResumable = (body: NeedsYouBody | null | undefined): boolean =>
   (body?.kind === "approval" && body.approval.responseCapability === "not_resumable") ||
   (body?.kind === "question" && body.question.responseCapability === "not_resumable");
+
+/** Why the request shown takes no answer, other than a rest that passes. */
+export type NeedsYouStanding =
+  | "gone"
+  | "unreachable"
+  /** A step the user does elsewhere. */
+  | "action"
+  | "not-resumable"
+  | "failed"
+  | "loading"
+  /** Read, and this client has no way to show it. */
+  | "unknown"
+  | "read-only";
+
+export function needsYouStanding(
+  entry: NeedsYouEntry,
+  /** Null for a card that is kept while another request shows. */
+  status: NeedsYouFocusStatus | null,
+  result: AsyncResult.AsyncResult<NeedsYouBody | null, unknown>,
+  canAnswer: boolean,
+): NeedsYouStanding | null {
+  if (status === "gone" || status === "unreachable") return status;
+  if (entry.kind === "action") return "action";
+  const loaded = AsyncResult.value(result);
+  const body = Option.getOrNull(loaded);
+  if (needsYouNotResumable(body)) return "not-resumable";
+  if (AsyncResult.isFailure(result) && body === null && !result.waiting) return "failed";
+  if (Option.isNone(loaded)) return "loading";
+  if (body === null && !("runId" in entry)) return "unknown";
+  return canAnswer ? null : "read-only";
+}
+
+/**
+ * The secret and link cards that were looked at and still wait. What is typed in one is nowhere
+ * else, so a screen keeps them mounted. `before` is what this gave last, and comes back unchanged.
+ */
+export function needsYouOpenCards(
+  session: NeedsYouSession,
+  before: ReadonlyArray<NeedsYouEntry>,
+): ReadonlyArray<NeedsYouEntry> {
+  const cards = needsYouRows(session).filter(
+    (entry) =>
+      entry.kind === "card" &&
+      (entry.id === session.focused?.id || before.some((card) => card.id === entry.id)),
+  );
+  return arrayElementsEqual(before, cards) ? before : cards;
+}
 
 /** Whether `body` is what `entry` asks. A screen can still hold the one it showed before. */
 function isBodyOf(entry: NeedsYouEntry, body: NeedsYouBody): boolean {

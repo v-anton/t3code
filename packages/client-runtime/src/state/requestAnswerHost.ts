@@ -1,16 +1,25 @@
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { answerNotSentMessage } from "@t3tools/client-runtime/state/needs-you-copy";
+import type { M } from "gt-i18n";
+
+import { thrownErrorMessage } from "../errors/translatable.ts";
+import { answerNotSentMessage } from "./needsYouCopy.ts";
 import {
   type AtomCommandResult,
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
+} from "./runtime.ts";
 
-import type { MessageResolver } from "~/i18n/messages";
+/** What the queue's keys press on the card it shows. A card leaves out what it has no answer for. */
+export interface RequestAnswerPresses {
+  readonly allow?: () => void;
+  readonly decline?: () => void;
+  readonly send?: () => void;
+  /** The answer at this place, counted from 0. */
+  readonly option?: (index: number) => void;
+}
 
 /**
  * Where a request card shows outside its thread, such as the Needs you queue. The host says when
- * an answer counts and hears how it went. Its keys press the button marked with `data-answer`.
+ * an answer counts and hears how it went.
  */
 export interface RequestAnswerHost {
   /** Answers do nothing for now, so the card's buttons look inactive. */
@@ -21,12 +30,17 @@ export interface RequestAnswerHost {
   readonly begin: (retry?: () => void) => boolean;
   /** Null once the answer landed, or why it did not. */
   readonly settle: (error: string | null) => void;
+  /**
+   * The native apps' cards put here what the keys press. The web app looks up the button marked
+   * with `data-answer`.
+   */
+  readonly presses?: { current: RequestAnswerPresses | null };
 }
 
 /** Why an answer did not land, or null when it did. */
 export function answerFailure(
   result: AtomCommandResult<unknown, unknown>,
-  resolve: MessageResolver,
+  resolve: M,
 ): string | null {
   if (result._tag === "Success") return null;
   const failure = isAtomCommandInterrupted(result)

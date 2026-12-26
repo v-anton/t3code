@@ -1,7 +1,7 @@
 import { RegistryContext, useAtomSet, useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { linkRequestDisplay } from "@t3tools/client-runtime/link-request";
 import type { NeedsYouEntry } from "@t3tools/client-runtime/state/needs-you";
+import { createNeedsYouAnswers } from "@t3tools/client-runtime/state/needs-you-answers";
 import { needsYouRelation } from "@t3tools/client-runtime/state/needs-you-copy";
 import {
   createNeedsYouSessionAtom,
@@ -10,10 +10,9 @@ import {
   needsYouFocusStatus,
   needsYouKeyAction,
   needsYouNotResumable,
+  needsYouOpenCards,
   needsYouRows,
-  needsYouTakesAnswer,
 } from "@t3tools/client-runtime/state/needs-you-session";
-import type { AuthMcpClientAccess } from "@t3tools/contracts/auth";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
 import { Link, useNavigate, useRouter, useSearch } from "@tanstack/react-router";
@@ -39,7 +38,6 @@ import { hasCommandForKeyDown, registerCommands } from "../../shortcuts/dispatch
 import { readThreadShell, useProjects } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
 import { needsYou } from "../../state/needsYou";
-import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { accessConfig } from "../auth/ConnectAgentSurface";
 import { KeyHint } from "../KeyHint";
@@ -121,7 +119,7 @@ export function NeedsYouPage() {
   );
   const session = useAtomValue(sessionAtom);
   const send = useAtomSet(sessionAtom);
-  const readLinkCard = useAtomCommand(needsYou.readLinkCard, { reportFailure: false });
+  const [answers] = useState(() => createNeedsYouAnswers(registry, needsYou, sessionAtom));
 
   const [wide, setWide] = useState(false);
   const list = useRef<HTMLDivElement>(null);
@@ -129,7 +127,6 @@ export function NeedsYouPage() {
   const requestScroll = useRef<HTMLDivElement>(null);
   // Where in the history the list was when a request opened over it, for the way back.
   const openedFrom = useRef<number | null>(null);
-  const retries = useRef(new Map<string, () => void>());
   // Held with the entry as it was read: one that asks something else has nothing picked.
   const [armed, setArmed] = useState<{ readonly entry: NeedsYouEntry; readonly index: number }>();
 
@@ -141,14 +138,8 @@ export function NeedsYouPage() {
   // What is typed in a secret or link card is nowhere else, so a card looked at stays as long as
   // it waits.
   const [cards, setCards] = useState<ReadonlyArray<NeedsYouEntry>>([]);
-  const kept = rows.filter(
-    (entry) =>
-      entry.kind === "card" &&
-      (entry.id === focused?.id || cards.some((card) => card.id === entry.id)),
-  );
-  if (kept.length !== cards.length || kept.some((card, index) => card !== cards[index])) {
-    setCards(kept);
-  }
+  const kept = needsYouOpenCards(session, cards);
+  if (kept !== cards) setCards(kept);
 
   const watchWidth = useStableCallback((element: HTMLElement | null) => {
     if (element === null) return;
@@ -200,53 +191,24 @@ export function NeedsYouPage() {
       params: buildThreadRouteParams(resolveThreadOpenRoute(ref, readThreadShell(ref), false)),
     });
 
-  const readBody = (entry: NeedsYouEntry) =>
-    Option.getOrNull(AsyncResult.value(registry.get(needsYou.bodyAtom(entry))));
-
-  /** A machine that refused the link says so only in the card: the answer itself went through. */
-  const linkFailure = async (entry: NeedsYouEntry) => {
-    const body = readBody(entry);
-    if (body?.kind !== "link") return null;
-    const { id, threadId } = body.item;
-    const card = await readLinkCard({
-      environmentId: entry.environmentId,
-      input: { id, threadId },
-    });
-    if (card._tag === "Failure" || card.value?.linkStatus !== "failed") return null;
-    const access = (kind: AuthMcpClientAccess) => m(accessConfig[kind].label);
-    const display = linkRequestDisplay(card.value, "local", access, m);
-    return display.kind === "answered" ? display.label : null;
-  };
-
   const actions: NeedsYouActions = {
     begin: (entry, retry) => {
-      const current = registry.get(sessionAtom);
-      if (current.focused?.id !== entry.id) return false;
-      if (!needsYouTakesAnswer(current, readBody(entry), Date.now())) return false;
-      if (retry) retries.current.set(entry.id, retry);
+      if (!answers.begin(entry, retry)) return false;
       // The button that sent it turns inactive, which would drop the focus.
       if (document.activeElement?.closest("button") && request.current?.matches(":focus-within")) {
         focusQueue();
       }
       setArmed(undefined);
-      send({ type: "sending", id: entry.id });
       return true;
     },
-    settle: async (entry, failure) => {
-      const { id } = entry;
-      const error = failure ?? (await linkFailure(entry));
-      const now = Date.now();
-      if (error !== null) return send({ type: "failed", id, error, now });
-      const answered = () => send({ type: "answered", id, now });
-      // Someone who went on to another request keeps their place in it.
-      if (registry.get(sessionAtom).focused?.id === id) show(answered);
-      else answered();
-      // Without a date from the server, nothing else says that other messages took their place.
-      if (entry.kind === "guest" && entry.since === null) {
-        registry.refresh(needsYou.bodyAtom(entry));
-      }
-    },
-    retry: (entry) => retries.current.get(entry.id)?.(),
+    settle: (entry, failure) =>
+      answers.settle(
+        entry,
+        failure,
+        { resolve: m, access: (kind) => m(accessConfig[kind].label) },
+        show,
+      ),
+    retry: answers.retry,
     typed: (entry, text) => send({ type: "typed", id: entry.id, text }),
     next: () => go({ type: "next", now: Date.now() }),
     open: (entry) =>
@@ -326,7 +288,7 @@ export function NeedsYouPage() {
         repeat: event.repeat,
         target: text ? "text" : control ? "control" : "queue",
       },
-      entry && readBody(entry),
+      entry && answers.readBody(entry),
       Date.now(),
     );
     if (action === null) return false;

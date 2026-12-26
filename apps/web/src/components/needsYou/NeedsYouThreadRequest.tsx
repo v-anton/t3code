@@ -2,6 +2,10 @@ import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environ
 import type { NeedsYouEntry } from "@t3tools/client-runtime/state/needs-you";
 import { answerNotSentMessage } from "@t3tools/client-runtime/state/needs-you-copy";
 import { NEEDS_YOU_SETTLE_MS } from "@t3tools/client-runtime/state/needs-you-session";
+import {
+  answerFailure,
+  type RequestAnswerHost,
+} from "@t3tools/client-runtime/state/request-answer-host";
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
 import type { PendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
@@ -19,7 +23,6 @@ import { useEnvironmentScope } from "../../state/session";
 import { textDirection } from "../../textDirection";
 import { ComposerBanner } from "../chat/ComposerBanner";
 import { ComposerPendingUserInputPanel } from "../chat/ComposerPendingUserInputPanel";
-import { answerFailure, type RequestAnswerHost } from "../chat/requestAnswerHost";
 import { PendingApprovalCard } from "../chat/TimelinePendingApprovalRow";
 import {
   usePendingThreadRequests,

@@ -7,9 +7,10 @@ import {
   type NeedsYouFocusStatus,
   type NeedsYouSession,
   needsYouAnswersFrom,
-  needsYouNotResumable,
+  needsYouStanding,
   needsYouTakesAnswer,
 } from "@t3tools/client-runtime/state/needs-you-session";
+import type { RequestAnswerHost } from "@t3tools/client-runtime/state/request-answer-host";
 import { workflowReasonAtom } from "@t3tools/client-runtime/state/workflow-reasons";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -33,7 +34,6 @@ import { ExpandedImageDialog } from "../chat/ExpandedImageDialog";
 import type { ExpandedImagePreview } from "../chat/ExpandedImagePreview";
 import { GuestMessageList } from "../chat/GuestShareControls";
 import { LinkRequestCard } from "../chat/LinkRequestCard";
-import type { RequestAnswerHost } from "../chat/requestAnswerHost";
 import { SecretRequestCard } from "../chat/SecretRequestCard";
 import { Button } from "../ui/button";
 import { Skeleton } from "../ui/skeleton";
@@ -266,8 +266,7 @@ export function NeedsYouRequest({
   const m = useMessages();
   const bodyAtom = needsYou.bodyAtom(entry);
   const result = useAtomValue(bodyAtom);
-  const loaded = AsyncResult.value(result);
-  const body = Option.getOrNull(loaded);
+  const body = Option.getOrNull(AsyncResult.value(result));
   const canAnswer = useCanAnswer(entry);
   const read = useDeadlinePassed(needsYouAnswersFrom(session, body));
   const reason = useAtomValue(
@@ -275,84 +274,87 @@ export function NeedsYouRequest({
       ? workflowReasonAtom(entry.environmentId, entry.question)
       : NO_REASON,
   );
-  const gone = status === "gone";
-  const away = status === "unreachable";
+  const standing = needsYouStanding(entry, status, result, canAnswer);
+  const gone = standing === "gone";
+  const away = standing === "unreachable";
   const openButton = <OpenButton entry={entry} onOpen={() => actions.open(entry)} />;
   const typed = gone ? (session.typed.get(entry.id) ?? reason?.text ?? "").trim() : "";
   const error = session.errors.get(entry.id);
 
-  const standing = () => {
-    if (gone) {
-      return (
-        <Notice
-          action={
-            <Button size="sm" disabled={!read} onClick={actions.next}>
-              {gt({ context: "button that goes to the next request" })`Next`}
-            </Button>
-          }
-        >
-          {error === undefined ? (
-            <T>This no longer waits for you. It was answered somewhere else, or it ended.</T>
-          ) : (
-            <span role="alert" className="text-destructive-foreground">
-              {error}
-            </span>
-          )}
-        </Notice>
-      );
-    }
-    if (away) return <AwayNotice environmentId={entry.environmentId} action={openButton} />;
-    if (entry.kind === "action") {
-      return (
-        <Notice action={openButton}>
-          {needsYouAsks(entry, null, m)}
-          <span className="block text-xs text-muted-foreground">
-            <T>The agent goes on once you have done this. Nothing here needs an answer.</T>
-          </span>
-        </Notice>
-      );
-    }
-    if (needsYouNotResumable(body)) {
-      return (
-        <Notice action={openButton}>
-          <T>The agent that asked is gone, so this can no longer be answered here.</T>
-        </Notice>
-      );
-    }
-    if (AsyncResult.isFailure(result) && body === null && !result.waiting) {
-      return (
-        <Notice
-          action={
-            <span className="flex gap-2">
-              <Button size="sm" onClick={() => appAtomRegistry.refresh(bodyAtom)}>
-                <T>Try again</T>
+  const notice = () => {
+    switch (standing) {
+      case "gone":
+        return (
+          <Notice
+            action={
+              <Button size="sm" disabled={!read} onClick={actions.next}>
+                {gt({ context: "button that goes to the next request" })`Next`}
               </Button>
-              {openButton}
+            }
+          >
+            {error === undefined ? (
+              <T>This no longer waits for you. It was answered somewhere else, or it ended.</T>
+            ) : (
+              <span role="alert" className="text-destructive-foreground">
+                {error}
+              </span>
+            )}
+          </Notice>
+        );
+      case "unreachable":
+        return <AwayNotice environmentId={entry.environmentId} action={openButton} />;
+      case "action":
+        return (
+          <Notice action={openButton}>
+            {needsYouAsks(entry, null, m)}
+            <span className="block text-xs text-muted-foreground">
+              <T>The agent goes on once you have done this. Nothing here needs an answer.</T>
             </span>
-          }
-        >
-          <T>Could not load this request.</T>
-        </Notice>
-      );
+          </Notice>
+        );
+      case "not-resumable":
+        return (
+          <Notice action={openButton}>
+            <T>The agent that asked is gone, so this can no longer be answered here.</T>
+          </Notice>
+        );
+      case "failed":
+        return (
+          <Notice
+            action={
+              <span className="flex gap-2">
+                <Button size="sm" onClick={() => appAtomRegistry.refresh(bodyAtom)}>
+                  <T>Try again</T>
+                </Button>
+                {openButton}
+              </span>
+            }
+          >
+            <T>Could not load this request.</T>
+          </Notice>
+        );
+      case "loading":
+        return <BodySkeleton />;
+      case "unknown":
+        return (
+          <Notice action={openButton}>
+            <T>This request cannot be shown here.</T>
+          </Notice>
+        );
+      case "read-only":
+        return (
+          <p className="text-sm text-muted-foreground">
+            <T>You can read this but not answer it here.</T>
+          </p>
+        );
+      case null:
+        return null;
     }
-    if (Option.isNone(loaded)) return <BodySkeleton />;
-    if (body === null && !("runId" in entry)) {
-      return (
-        <Notice action={openButton}>
-          <T>This request cannot be shown here.</T>
-        </Notice>
-      );
-    }
-    return canAnswer ? null : (
-      <p className="text-sm text-muted-foreground">
-        <T>You can read this but not answer it here.</T>
-      </p>
-    );
   };
 
   return (
     <>
-      {standing()}
+      {notice()}
       {/* A secret or link card shows its own error, beside the button that sends it again. */}
       {error === undefined || gone || away || entry.kind === "card" ? null : (
         <Notice

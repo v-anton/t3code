@@ -14,6 +14,7 @@ import {
   type SecretRequestReply,
   type SecretRequestSource,
 } from "@t3tools/client-runtime/secret-request";
+import type { RequestAnswerHost } from "@t3tools/client-runtime/state/request-answer-host";
 import { answerNotSentMessage } from "@t3tools/client-runtime/state/needs-you-copy";
 import {
   isAtomCommandInterrupted,
@@ -49,7 +50,6 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group"
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SecretSourceSelect } from "../settings/SecretSourceInput";
-import type { RequestAnswerHost } from "./requestAnswerHost";
 import { WorkLogRow } from "./WorkLog";
 
 export function SecretRequestCard(props: {
