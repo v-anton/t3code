@@ -433,7 +433,6 @@ export class OrchestratorThreadAboveModeLimitError extends Schema.TaggedError<Or
   }
 }
 
-/** The profile of the agent that sent the command does not cover what it would do. */
 export class OrchestratorCapabilityRefusedError extends Schema.TaggedError<OrchestratorCapabilityRefusedError>()(
   "OrchestratorCapabilityRefusedError",
   { commandId: CommandId, threadId: ThreadId, reason: Schema.String },
@@ -7441,7 +7440,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
   });
 
-  /** Read under the lock like the mode limit: the user can lift a thread's profile meanwhile. */
   const refuseOutsideCapabilityLimit = Effect.fn(
     "orchestrationV2.dispatch.refuseOutsideCapabilityLimit",
   )(function* (
@@ -7462,7 +7460,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
   });
 
-  /** The planned events under the caller's profile: what they create carries it, what they change stays in it. */
   const plannedUnderCapabilityLimit = Effect.fn(
     "orchestrationV2.dispatch.plannedUnderCapabilityLimit",
   )(function* (

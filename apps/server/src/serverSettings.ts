@@ -410,7 +410,7 @@ export class ServerSettingsService extends Context.Service<
 
     /**
      * True while the settings file cannot be read but names a T3 tool profile: the defaults that
-     * stand in for it have none, and a limit must not vanish with a typo. Absent reads false.
+     * stand in for it have none, and a limit must not vanish with a typo.
      */
     readonly hidesCapabilityProfile?: Effect.Effect<boolean, ServerSettingsError>;
 

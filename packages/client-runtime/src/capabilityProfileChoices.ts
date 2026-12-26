@@ -9,7 +9,6 @@ import type { ServerConfig } from "@t3tools/contracts/server";
 import * as Schema from "effect/Schema";
 import { type M, mSource, msg, type Msg } from "gt-i18n";
 
-/** `custom` stands for every limit the other choices cannot express. */
 export type CapabilityProfileChoice = "none" | CapabilityPreset | "custom";
 
 export interface CapabilityProfileOption {
@@ -17,7 +16,6 @@ export interface CapabilityProfileOption {
   readonly label: string;
   readonly description?: string;
   readonly selected: boolean;
-  /** Shown while it is current, and cannot be picked. */
   readonly disabled: boolean;
 }
 
@@ -46,7 +44,6 @@ const PRESETS: Readonly<
   },
 };
 
-/** Older servers would drop the limit, so the controls show only where the server applies it. */
 export const supportsCapabilityProfiles = (
   config: Pick<ServerConfig, "environment"> | null | undefined,
 ): boolean => config?.environment.capabilities.mcpCapabilityProfileHeader === true;
@@ -66,7 +63,6 @@ export function capabilityProfileChoice(
 
 const isCapabilityPreset = Schema.is(CapabilityPreset);
 
-/** What picking an option saves. Undefined for `custom`, which cannot be picked. */
 export function capabilityProfilesForChoice(id: string): CapabilityProfiles | undefined {
   if (id === "none") return [];
   return isCapabilityPreset(id) ? [{ preset: id }] : undefined;
@@ -106,7 +102,6 @@ export function capabilityProfileOptions(
   ];
 }
 
-/** An administrator's limit applies with the user's own, so no choice lifts it. */
 function managedCapabilityProfileNote(
   policy: ManagedPolicySummary | undefined,
   resolve: M,
@@ -122,7 +117,6 @@ function managedCapabilityProfileNote(
       );
 }
 
-/** The limit on every thread of a provider instance. Null where the server cannot apply one. */
 export function providerCapabilityProfileSetting(
   config: Pick<ServerConfig, "environment" | "managedPolicy"> | null | undefined,
   instance: ProviderInstanceConfig,
@@ -140,7 +134,6 @@ export function providerCapabilityProfileSetting(
   };
 }
 
-/** Saves a picked option on the instance. `none` drops the key, and `custom` changes nothing. */
 export function withProviderCapabilityProfile(
   instance: ProviderInstanceConfig,
   id: string,

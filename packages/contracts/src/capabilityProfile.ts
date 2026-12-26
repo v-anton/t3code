@@ -45,7 +45,6 @@ export const CapabilityProfile = Schema.Struct({
 });
 export type CapabilityProfile = typeof CapabilityProfile.Type;
 
-/** How `delegate_task` asks for a profile on its child. Other tools that start threads refer to it. */
 export const RequestedCapabilityProfile = CapabilityProfile.annotate({
   description:
     "Omit unless the user asks to limit its T3 tools. Narrows yours, never widens. reviewer reads and reports; implementer adds threads, browser and devices; deployer adds PRs, CI and issues. allow/deny name T3 tools or toolkits. Shell and native tools stay unlimited: not a sandbox.",

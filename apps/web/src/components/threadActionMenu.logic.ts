@@ -128,7 +128,6 @@ export interface ThreadActionMenuState {
   readonly isPinned: boolean;
   readonly isSettled: boolean;
   readonly autoSettleEnabled: boolean;
-  /** What limits the thread's T3 tools. Absent where the environment cannot apply a limit. */
   readonly capabilityProfiles?: ReadonlyArray<CapabilityProfile>;
   readonly isSnoozed: boolean;
   readonly canSnoozeNow: boolean;

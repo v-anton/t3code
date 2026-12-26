@@ -177,7 +177,6 @@ export interface SetThreadToolOverridesInput extends ThreadCommandInput {
 }
 
 export interface SetThreadCapabilityProfilesInput extends ThreadCommandInput {
-  /** Replaces every limit on the thread, inherited ones included. Empty lifts them. */
   readonly capabilityProfiles: CapabilityProfiles;
 }
 

@@ -49,14 +49,12 @@ export interface SearchableTool {
   readonly isEnabled?: () => boolean;
 }
 
-/** The client a check goes by when a request names none. */
 export const enabledWhenFallbackClient = {
   protocolVersion: "2025-06-18",
   capabilities: {},
   clientInfo: { name: "t3-code", version: packageJson.version },
 } as const;
 
-/** Whether the tool is there at all for this caller, as its `EnabledWhen` says for lists and calls. */
 export const isToolRegistrationEnabled = (
   annotations: Context.Context<never>,
   initializePayload?: (typeof McpSchema.Initialize.payloadSchema)["Type"],

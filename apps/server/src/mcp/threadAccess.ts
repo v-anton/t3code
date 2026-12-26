@@ -190,7 +190,6 @@ export const dispatchFailure = (
 export interface CallerLimits {
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
-  /** The caller's T3 tool profile, which a call to a linked environment must carry too. */
   readonly ceiling: CapabilityCeiling;
 }
 
@@ -271,7 +270,6 @@ export const assertTargetWithinLimits = (
     ),
   );
 
-/** A profiled caller acts on a thread only when the thread's own profile allows no more than its own. */
 export const assertTargetUnderProfile = (
   { scope: { profiled } }: Pick<Caller, "scope">,
   target: Pick<OrchestrationV2ThreadShell, "id" | "capabilityProfiles" | "providerInstanceId">,
@@ -283,7 +281,6 @@ export const assertTargetUnderProfile = (
   return message === undefined ? Effect.void : Effect.fail(ToolFailures.profileRefusal(message));
 };
 
-/** The profile a caller asks for on a thread it starts, as that thread stores it. */
 export const requestedProfiles = Effect.fnUntraced(function* (
   profile: CapabilityProfile | undefined,
 ) {

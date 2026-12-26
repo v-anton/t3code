@@ -265,7 +265,6 @@ const make = Effect.gen(function* () {
     issuedAt: 0,
   });
 
-  /** The import there puts the thread back under every profile it is under here. */
   const profiledScopeFor = Effect.fn("ThreadHandoff.profiledScopeFor")(function* (
     thread: OrchestrationV2AppThread,
   ) {

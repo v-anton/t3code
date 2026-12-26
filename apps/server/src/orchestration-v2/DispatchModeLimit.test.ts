@@ -339,7 +339,6 @@ const layerWithProfiles = Layer.mergeAll(
 );
 
 const profileProjectId = ProjectId.make("project:dispatch-mode-limit");
-/** The profile an agent's call runs under, in a thread that works in the project's own folder. */
 const under = (profile: CapabilityProfile, source: "thread" | "provider" = "thread") =>
   Effect.provideService(CapabilityLimit, {
     ceiling: [{ source, profile }],
@@ -378,7 +377,6 @@ it.layer(layerWithProfiles)("CapabilityLimit", (it) => {
       yield* orchestrator.dispatch(threadCreate(childId)).pipe(under(implementer));
       assert.deepEqual(yield* profilesOf(childId), [implementer]);
 
-      // Asking for more than the caller has leaves the caller's limit on it too.
       const widerId = ThreadId.make("thread:profiled-wider");
       const deployer = { preset: "deployer" } as const;
       yield* orchestrator
@@ -393,7 +391,6 @@ it.layer(layerWithProfiles)("CapabilityLimit", (it) => {
         .pipe(under(implementer));
       assert.deepEqual(yield* profilesOf(narrowerId), [reviewer]);
 
-      // A provider's profile holds the caller, not the child, which can run on another provider.
       const providerChildId = ThreadId.make("thread:profiled-by-provider");
       yield* orchestrator
         .dispatch(threadCreate(providerChildId))
@@ -476,7 +473,6 @@ it.layer(layerWithProfiles)("CapabilityLimit", (it) => {
       assert.equal(shell?.modelSelection.instanceId, reviewerInstanceId);
       assert.equal(shell?.modelSelection.model, "gpt-5-codex");
 
-      // A queued message moves the thread only when it starts, so its run is what names the provider.
       yield* orchestrator.dispatch(sendMessage(threadId, "running"));
       const queue = (selected: ProviderInstanceId, id: string) =>
         orchestrator

@@ -13,7 +13,7 @@ import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerSettings } from "@t3tools/contracts/settings";
 import {
   capabilityCeilingWithin,
-  limitsPaths,
+  pathLimit,
   mergeCapabilityProfiles,
   type CapabilityCeiling,
 } from "@t3tools/shared/capabilityProfile";
@@ -21,33 +21,22 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import type * as Ref from "effect/Ref";
 
-/** An agent whose T3 tools a profile limits, for as long as one of its calls runs. */
 export interface ProfiledCaller {
   readonly ceiling: CapabilityCeiling;
-  /** Where the calling thread works; absent for a call from a linked environment. */
   readonly workspace?:
     | { readonly projectId: ProjectId; readonly worktreePath: string | null }
     | undefined;
 }
 
 export interface CapabilityLimitValue extends ProfiledCaller {
-  /** Set to what a refusal says, since handlers replace the errors of the commands they send. */
   readonly refused?: Ref.Ref<string | undefined>;
 }
 
-/**
- * The profile of the agent whose call this fiber runs. The orchestrator reads it under the thread
- * lock, so no tool can start or drive a thread that may do more, whichever tool it is.
- */
 export const CapabilityLimit = Context.Reference<CapabilityLimitValue | undefined>(
   "t3/orchestration-v2/CapabilityLimit",
   { defaultValue: () => undefined },
 );
 
-/**
- * Runs `effect` within `profiles` too, as when an agent asks for them on a thread it starts: a
- * retried key can land on one whose user has lifted them since.
- */
 export const alsoWithinProfiles =
   (profiles: CapabilityProfiles | undefined) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
@@ -63,7 +52,6 @@ export const alsoWithinProfiles =
           }),
         );
 
-/** Every profile a thread is under right now. */
 export const capabilityCeilingOf = (
   thread: {
     readonly capabilityProfiles?: CapabilityProfiles | undefined;
@@ -88,11 +76,9 @@ export const UNREADABLE_CEILING: CapabilityCeiling = [
   { source: "unreadable", profile: UNREADABLE_CAPABILITY_PROFILE },
 ];
 
-/** What the threads this caller starts are stamped with. The organization's profile is on them anyway. */
 export const inheritedProfiles = (caller: ProfiledCaller) =>
   caller.ceiling.flatMap(({ source, profile }) => (source === "organization" ? [] : [profile]));
 
-/** Why a caller may not act on a thread, or undefined when its profile covers the thread's. */
 export const targetCapabilityRefusal = (
   caller: ProfiledCaller,
   threadId: ThreadId,
@@ -105,10 +91,7 @@ export const targetCapabilityRefusal = (
 const ELSEWHERE =
   "This thread's T3 tool profile keeps it to its own workspace, so the threads it starts work there or in a new worktree of the same project. Leave out the project and worktree, or tell the user what you needed.";
 
-/**
- * A planned command's events with each thread they create under the caller's profile, or why the
- * caller may not create one. Judged by events, so every command that creates a thread is covered.
- */
+/** Judges the planned events, not the command, so every command that creates a thread is covered. */
 export const underCapabilityLimit = (
   caller: ProfiledCaller,
   events: ReadonlyArray<OrchestrationV2DomainEvent>,
@@ -116,7 +99,7 @@ export const underCapabilityLimit = (
   | { readonly events: ReadonlyArray<OrchestrationV2DomainEvent> }
   | { readonly refusal: string } => {
   const inherited = inheritedProfiles(caller);
-  const staysInWorkspace = limitsPaths(caller.ceiling) !== undefined;
+  const staysInWorkspace = pathLimit(caller.ceiling) !== undefined;
   const stamped: Array<OrchestrationV2DomainEvent> = [];
   for (const event of events) {
     if (event.type !== "thread.created") {

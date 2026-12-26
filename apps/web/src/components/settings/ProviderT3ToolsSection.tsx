@@ -15,7 +15,6 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { SaveMark, useSaveFeedback } from "./SaveFeedback";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 
-/** The limit on the T3 tools of every thread on a provider instance. */
 export function ProviderT3ToolsSection({
   environmentId,
   instance,

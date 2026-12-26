@@ -54,10 +54,6 @@ const sampleOf = (schema: JsonSchema, full: boolean, name: string, root: JsonSch
   }
 };
 
-/**
- * Calls a tool's own schema describes: with only what it requires, with everything, and with each
- * value of an enumerated argument such as `action`, on the calling thread and on another.
- */
 const samplesOf = (schema: JsonSchema, callerThreadId: ThreadId): ReadonlyArray<Arguments> => {
   const properties = Object.entries((schema.properties ?? {}) as Record<string, JsonSchema>);
   const minimal = sampleOf(schema, false, "", schema) as Arguments;
@@ -68,8 +64,7 @@ const samplesOf = (schema: JsonSchema, callerThreadId: ThreadId): ReadonlyArray<
     ...properties.flatMap(([name, { enum: values }]) =>
       Array.isArray(values)
         ? values.flatMap((value) => [minimal, full].map((base) => ({ ...base, [name]: value })))
-        : // Arguments that rule each other out, such as `url` and `target`, decode only alone.
-          [{ ...minimal, [name]: full[name] }],
+        : [{ ...minimal, [name]: full[name] }],
     ),
   ];
   return [
@@ -82,7 +77,6 @@ const samplesOf = (schema: JsonSchema, callerThreadId: ThreadId): ReadonlyArray<
 
 const instanceId = ProviderInstanceId.make("codex");
 
-/** `some` tools let some calls through. Agreement alone would also hold if nothing were refused. */
 const PROFILES = {
   reviewer: {
     profiles: [{ preset: "reviewer" }],
@@ -103,7 +97,6 @@ const PROFILES = {
     none: ["schedule_task", "t3_project_create", "t3_environment_preferences_update"],
   },
   "a tool and a toolkit": {
-    // `schedule_task` is named, but what it starts would run on without the profile.
     profiles: [{ allow: ["t3_queue", "issues", "schedule_task"], deny: ["set_issue_state"] }],
     all: ["t3_queue", "create_issue", "t3_submit_output"],
     some: [],
@@ -119,10 +112,6 @@ const PROFILES = {
   }
 >;
 
-/**
- * Tools a reviewer may call although they do not tell clients they are read-only. The hint only
- * advises a client whether to ask, so the declaration decides. The other way round has no entries.
- */
 const ALLOWED_TO_REVIEWER_BUT_NOT_READ_ONLY = {
   preview_snapshot: "save=true writes a PNG to T3's own folder; the page is only read",
   task_status: "marks the caller's own task result as delivered",
@@ -157,7 +146,6 @@ interface Reply {
   readonly error?: { readonly code: number; readonly message: string };
 }
 
-// Calls the profile lets through end at this, before their handlers: the matrix is about the gate.
 const layerUnreachableThreads = Layer.effect(
   ThreadManagement.ThreadManagementService,
   Effect.map(ThreadManagement.ThreadManagementService, (real) =>
@@ -168,7 +156,6 @@ const layerUnreachableThreads = Layer.effect(
   ),
 );
 
-/** Pull request tools are offered only where the project's forge serves them. */
 const layerEveryProjectOnForge = Layer.effect(
   PullRequestService.PullRequestService,
   Effect.map(PullRequestService.PullRequestService, (real) =>
@@ -254,7 +241,6 @@ const textOf = ({ result, error }: Reply) =>
 const INVALID_PARAMS = -32602;
 const refusedByProfile = (reply: Reply) => textOf(reply).includes("T3 tool profile");
 
-/** Every T3 tool on a real `/mcp`, with handlers out of reach. Returns the services behind it. */
 const serveTools = Effect.fnUntraced(function* (
   settingsUnreadable: Effect.Effect<boolean, ServerSettingsError> = Effect.succeed(false),
 ) {
@@ -434,7 +420,6 @@ it.live(
       const before = yield* openSession(services, threadId, { providerInstanceId });
       expect(refusedByProfile(yield* before.call(...reads))).toBe(false);
       expect(refusedByProfile(yield* before.call(...delegates))).toBe(true);
-      // The name may be one a newer version gave to a tool this one has.
       yield* limitProvider({ deny: ["renamed_tool"] });
       expect(refusedByProfile(yield* before.call(...reads))).toBe(true);
 

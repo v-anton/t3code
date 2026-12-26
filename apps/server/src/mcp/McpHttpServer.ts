@@ -291,7 +291,6 @@ const invalidCapabilityProfile = HttpServerResponse.jsonUnsafe(
   { status: 400, headers: { "cache-control": "no-store" } },
 );
 
-/** The profiles a request asks to be held to; undefined when the header is malformed. */
 const requestedCeiling = (
   request: HttpServerRequest.HttpServerRequest,
 ): CapabilityCeiling | undefined => {
@@ -387,10 +386,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       threadGroups: false,
     })),
   );
-  /**
-   * What limits the caller's T3 tools on this request. Read every time, so a user's change holds
-   * from the next call on a session that is already running, whatever its credential was issued for.
-   */
+  /** Read on every request, so a user's change holds from the next call of a session already open. */
   const resolveProfile = Effect.fnUntraced(function* (
     { thread }: McpInvocationContext.McpInvocationScope,
     requested: CapabilityCeiling,
@@ -1662,10 +1658,6 @@ const withAdvertisedSchemas = Effect.fn("McpHttpServer.withAdvertisedSchemas")(f
   return yield* registration.pipe(Effect.provideService(McpServer.McpServer, advertisingServer));
 });
 
-/**
- * Puts each tool's declaration on its registration, where lists, search and dry runs find it. A dry
- * run decodes arguments as a call does, and has the services the call's own handler has.
- */
 const withDeclaredTools = Effect.fn("McpHttpServer.withDeclaredTools")(function* <
   Tools extends Record<string, Tool.Any>,
   A,
@@ -1685,7 +1677,6 @@ const withDeclaredTools = Effect.fn("McpHttpServer.withDeclaredTools")(function*
       const tool = declared.get(options.tool.name);
       const parameters = decoded[options.tool.name]?.parametersSchema;
       if (tool === undefined || !Schema.isSchema(parameters)) return server.addTool(options);
-      // Effect's toolkit decodes a call's arguments the same way, with the services of the call.
       const decode = Schema.decodeUnknownEffect(parameters as Schema.Decoder<object>);
       return server.addTool({
         ...options,
@@ -2023,7 +2014,6 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
     McpSchema.EnabledWhen,
     McpInvocationContext.hiddenFromOutsideClients,
   ).pipe(
-    // The tool it names is decided on its own when the call goes back through the server.
     Context.add(McpToolAccess.ToolDeclaration, {
       name: McpToolExposure.TOOL_CALL,
       toolkit: "orchestration",

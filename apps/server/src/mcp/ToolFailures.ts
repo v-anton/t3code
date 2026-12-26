@@ -35,11 +35,9 @@ export const declaredFailureCode = (error: unknown) => {
   return typeof tag === "string" ? tag : undefined;
 };
 
-/** Arguments a tool's schema turns down, for a dry run. A call gets the same from the MCP server. */
 export const invalidArguments = (cause: { readonly message: string }) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message: cause.message });
 
-/** What refused a call: the tools a T3 tool profile allows, or the folder it keeps their files to. */
 export type ProfileControl = "tool_profile" | "workspace_paths";
 
 /**

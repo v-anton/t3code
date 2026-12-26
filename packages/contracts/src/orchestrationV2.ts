@@ -674,7 +674,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
-  /** What limits the T3 tools this thread's agent can use. Absent or empty: nothing does. */
+  /** T3 tool profiles set on this thread. Its provider instance and the organization can limit it too. */
   capabilityProfiles: Schema.optional(StoredCapabilityProfiles),
   lastVisitedAt: Schema.NullOr(Schema.DateTimeUtc).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
@@ -2897,7 +2897,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
-  /** What limits the T3 tools this thread's agent can use. Absent or empty: nothing does. */
+  /** T3 tool profiles set on this thread. Its provider instance and the organization can limit it too. */
   capabilityProfiles: Schema.optional(StoredCapabilityProfiles),
   lastVisitedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   opens: Schema.optional(LenientThreadOpens),

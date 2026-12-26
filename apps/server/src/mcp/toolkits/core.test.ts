@@ -371,7 +371,6 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
     expect(yield* withLocalImage("html_render", fullAccess, localImagePages[0]!)).toContain(
       "could not be read: /t3-missing-dir/private.png",
     );
-    // A profile that keeps files to the workspace names the folder it means: the thread's worktree.
     const keptTo = (worktreePath: string | null) => ({
       ...fullAccess,
       profiled: {

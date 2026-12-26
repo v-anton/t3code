@@ -21,7 +21,7 @@ import type * as Toolkit from "effect/ai/Toolkit";
 import type { CapabilityToolkit } from "@t3tools/contracts/capabilityProfile";
 import {
   decideCapability,
-  limitsPaths,
+  pathLimit,
   type ClassifiedTool,
   type ToolEffect,
 } from "@t3tools/shared/capabilityProfile";
@@ -62,11 +62,9 @@ const refuseOutsideConstruction = (token: symbol) => {
   }
 };
 
-/** What a tool can touch, and what one call of it does touch once its arguments are known. */
 interface Effects<in P> {
   readonly possible: ReadonlyArray<ToolEffect>;
   readonly of: (params: P, callerThreadId: ThreadId | undefined) => ToolEffect;
-  /** Whether a call hands host files on by path, to something that opens them itself. */
   readonly handsOverFiles?: ((params: P) => boolean) | undefined;
 }
 
@@ -75,11 +73,8 @@ const always = (effect: ToolEffect): Effects<unknown> => ({
   of: () => effect,
 });
 
-/** What a dry run reports beyond the access checks, from the same functions the handler calls. */
 export interface CallFacts {
-  /** The real path of the file the call would open. */
   readonly path?: string | undefined;
-  /** Why T3 Code would ask a person before the call goes through. */
   readonly approval?: string | undefined;
 }
 
@@ -102,7 +97,6 @@ let declare: <
   RC extends Effect.Services<typeof writingCaller>,
 >(declaration: {
   readonly effects: Effects<P>;
-  /** Every access check of the call. A dry run runs it without the handler. */
   readonly check: (params: P) => Effect.Effect<C, EC, RC>;
   readonly handle: (params: P, checked: C) => Effect.Effect<A, E, R>;
   readonly remote: RemoteCheck<P> | undefined;
@@ -262,7 +256,6 @@ export const readsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A
     remote: undefined,
   });
 
-/** Acts as the calling thread. `effect` says what that touches: the rule alone does not tell. */
 export const actsAsCaller = <P, A, E, R>(
   effect: Exclude<ToolEffect, "environment">,
   handle: (params: P, activeRunId: RunId | null) => Effect.Effect<A, E, R>,
@@ -277,8 +270,8 @@ export const actsAsCaller = <P, A, E, R>(
 
 /**
  * Changes something that belongs to no thread, such as a pending upload or a
- * scheduled task, as `effect` says. Work a linked environment started may not:
- * none of it carries the link's origin, so none of it is that link's.
+ * scheduled task. Work a linked environment started may not: none of it
+ * carries the link's origin, so none of it is that link's.
  */
 export const writes = <P, A, E, R>(
   effect: Extract<ToolEffect, "own-thread" | "external" | "environment">,
@@ -337,7 +330,6 @@ export const writesWithCapability = <P, A, E, R>(handle: (params: P) => Effect.E
     remote: () => writingCaller,
   });
 
-/** `effects` is for a tool that does more to its threads than change them, such as forking one. */
 export const writesThreads = <P, A, E, R>(
   threads: (params: P) => ReadonlyArray<ThreadId | undefined>,
   handle: (params: P) => Effect.Effect<A, E, R>,
@@ -414,7 +406,6 @@ export const startsThreads = <P, A, E, R>(
   },
   handle: (params: P, modes: StartedModes) => Effect.Effect<A, E, R>,
   linked: "stamped" | { readonly refused: string },
-  /** `environment` for threads that start long after the call, with nothing to carry its profile. */
   effect: Extract<ToolEffect, "start-work" | "environment"> = "start-work",
 ) => {
   const started = Effect.fn("McpToolAccess.started")(function* (caller: Caller, params: P) {
@@ -493,7 +484,6 @@ export const afterForwarding = <P, A, E, R, E2, R2>(
     inspectedOf(declaration),
   );
 
-/** `declaration`, with what a dry run of it reports besides its access checks. */
 export const withFacts = <P, A, E, R, RF>(
   declaration: Declaration<(params: P) => Effect.Effect<A, E, R>>,
   facts: (params: P) => Effect.Effect<CallFacts, FactsFailure, RF>,
@@ -504,7 +494,6 @@ export const withFacts = <P, A, E, R, RF>(
     forwardedOf(declaration) as Forwarded<P, A, E, R> | undefined,
     {
       ...inspectedOf(declaration),
-      // Its services are the handler's own, which the registration holds for both.
       facts: facts as (params: P) => Effect.Effect<CallFacts, FactsFailure>,
     },
   );
@@ -584,39 +573,27 @@ const checkedHandlers = <Handlers>(declarations: Declarations<Handlers>): Handle
 
 export type InspectionServices = Effect.Services<typeof writingCaller>;
 
-/** A served tool as its declaration classifies it, and what a call would meet before its handler. */
 export interface DeclaredTool extends ClassifiedTool {
-  /**
-   * Every check of a call with these decoded arguments, and never the handler: fails as the call
-   * would. `elsewhere` when the call goes on to a linked environment, which checks it again.
-   */
   readonly inspect: (
     params: object,
   ) => Effect.Effect<CallFacts & { readonly elsewhere?: true }, FactsFailure, InspectionServices>;
 }
 
-/** What `toLayer` tells the registration of its tools, which annotates each served tool with it. */
 export class DeclaredTools extends Context.Service<
   DeclaredTools,
   ReadonlyMap<string, DeclaredTool>
 >()("t3/mcp/McpToolAccess/DeclaredTools") {}
 
-/** The annotation on a served tool. Lists, search, calls and dry runs all decide from it. */
 export const ToolDeclaration = Context.Reference<DeclaredTool | undefined>(
   "t3/mcp/McpToolAccess/ToolDeclaration",
   { defaultValue: () => undefined },
 );
 
-/** The annotations of a served tool by name, for a tool that answers about others. */
 export class ServedTools extends Context.Service<
   ServedTools,
   { readonly annotationsOf: (tool: string) => Context.Context<never> | undefined }
 >()("t3/mcp/McpToolAccess/ServedTools") {}
 
-/**
- * Whether a caller's profile lets it make some call of a served tool. A tool without a declaration
- * is refused under any profile.
- */
 export const isWithinProfile = (
   scope: McpInvocationContext.McpInvocationScope | undefined,
   annotations: Context.Context<never>,
@@ -627,7 +604,6 @@ export const isWithinProfile = (
   return declared !== undefined && decideCapability(ceiling, declared).allowed;
 };
 
-/** Refuses a call its caller's profile does not allow. Runs before anything else, forwarding included. */
 const assertWithinProfile = Effect.fnUntraced(function* (
   tool: ClassifiedTool,
   effects: Effects<never>,
@@ -639,7 +615,7 @@ const assertWithinProfile = Effect.fnUntraced(function* (
   const effect = effects.of(params as never, scope.thread?.threadId);
   const decision = decideCapability(ceiling, { ...tool, effects: [effect] });
   if (!decision.allowed) return yield* ToolFailures.profileRefusal(decision.message);
-  if (limitsPaths(ceiling) === undefined) return;
+  if (pathLimit(ceiling) === undefined) return;
   if (effects.handsOverFiles?.(params as never) === true) return yield* filesHandedOver;
   if (
     effect === "start-work" &&
@@ -650,7 +626,6 @@ const assertWithinProfile = Effect.fnUntraced(function* (
   }
 });
 
-/** Runs a profiled caller's handler where every command it sends is held to the profile. */
 const underProfile = Effect.fnUntraced(function* <A, E, R>(handler: Effect.Effect<A, E, R>) {
   const { profiled } = yield* McpInvocationContext.McpInvocationContext;
   if (profiled === undefined) return yield* handler;
@@ -702,7 +677,6 @@ const linksUnavailable = new OrchestratorMcpFailure({
   message: "This environment cannot reach linked environments.",
 });
 
-/** What a caller's credential grants for these toolkits only while the user's settings do. */
 const TOOLKIT_CAPABILITY: Partial<Record<CapabilityToolkit, "preview" | "device">> = {
   browser: "preview",
   devices: "device",
@@ -793,7 +767,6 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
   return handlers as Toolkit.HandlersFrom<Tools>;
 });
 
-/** What a dry run of each tool meets, in the order a call does. */
 const declaredTools = <Tools extends Record<string, Tool.Any>>(
   toolkitId: CapabilityToolkit,
   toolkit: Toolkit.Toolkit<Tools>,
@@ -831,7 +804,6 @@ const declaredTools = <Tools extends Record<string, Tool.Any>>(
     }),
   );
 
-/** `toolkitId` is the name a capability profile allows or denies the whole toolkit by. */
 export const toLayer = <Tools extends Record<string, Tool.Any>, EX = never, RX = never>(
   toolkitId: CapabilityToolkit,
   toolkit: Toolkit.Toolkit<Tools>,

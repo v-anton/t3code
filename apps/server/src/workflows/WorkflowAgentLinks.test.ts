@@ -269,7 +269,6 @@ it.effect("starts a thread there by the project's folder, with the step's key as
     });
     // The link's own access is the ceiling, not a mode narrower than it.
     assert.equal(launch?.runtimeMode, "full-access");
-    // This environment's organization limits every agent a run here starts.
     assert.deepStrictEqual(launch?.ceiling, [{ source: "organization", profile: organization }]);
   }),
 );

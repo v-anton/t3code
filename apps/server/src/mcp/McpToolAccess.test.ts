@@ -22,7 +22,7 @@ import {
   capabilityCeilingWithin,
   type ClassifiedTool,
   decideCapability,
-  limitsPaths,
+  pathLimit,
   mergeCapabilityProfiles,
   type ToolEffect,
 } from "@t3tools/shared/capabilityProfile";
@@ -403,7 +403,6 @@ const call = (
     Effect.provideService(McpSchema.McpServerClient, mcpClient),
   );
 
-/** What a dry run of the same call says: the code of the refusal, or that T3 lets it through. */
 const dryRun = (
   tool: string,
   scope: McpInvocationContext.McpInvocationScope,
@@ -799,7 +798,7 @@ it("a thread counts as inside a profile only when it can do nothing the profile 
   const reachOf = (ceiling: ReadonlyArray<CapabilityLimit>) =>
     new Set([
       ...calls.flatMap((call, index) => (decideCapability(ceiling, call).allowed ? [index] : [])),
-      ...(limitsPaths(ceiling) === undefined ? ["any path"] : []),
+      ...(pathLimit(ceiling) === undefined ? ["any path"] : []),
     ]);
   const limits = profiles.flatMap((profile) =>
     (["thread", "organization"] as const).map((source) => {

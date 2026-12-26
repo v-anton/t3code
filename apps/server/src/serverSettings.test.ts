@@ -479,7 +479,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
-  // Reading either as no profile would hand the provider's agents every T3 tool.
   it.effect("a T3 tool profile it cannot read stays a limit", () =>
     Effect.gen(function* () {
       const instanceId = ProviderInstanceId.make("codex");

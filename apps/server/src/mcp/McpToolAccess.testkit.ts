@@ -60,7 +60,6 @@ export const liveThreadShell = (
   };
 };
 
-/** What `/mcp` reads each request's calling thread from. */
 export const liveProjectionsLayer = Layer.effect(
   ProjectionStore.ProjectionStoreV2,
   Effect.map(ProjectionStore.ProjectionStoreV2, (real) =>
