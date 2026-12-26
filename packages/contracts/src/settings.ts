@@ -20,6 +20,7 @@ import {
   CliArgsString,
   ForwardCompatibleOptional,
   IsoDateTime,
+  NonNegativeInt,
   OmittedWhenNull,
   ProjectId,
   ThreadId,
@@ -44,6 +45,7 @@ import {
   DEFAULT_TEXT_GENERATION_REASONING_EFFORT,
   ProviderOptionSelections,
 } from "./model.ts";
+import { MemorySettings, NativeMemoryMode } from "./memory.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { ProjectScript, type ProjectMutation } from "./project.ts";
 import { DEFAULT_RUNTIME_MODE, RuntimeMode } from "./providerPolicy.ts";
@@ -1345,6 +1347,7 @@ export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "speechProjectCustomWords",
   "mcpServers",
   "disabledSkills",
+  "memoryEnabled",
 ] as const;
 export type ProjectScopedServerSettingKey = (typeof PROJECT_SCOPED_SERVER_SETTING_KEYS)[number];
 
@@ -1389,6 +1392,8 @@ export const ProjectSettingsOverrides = Schema.Struct({
   // Sparse: merged per name over the environment's value, not a replacement.
   mcpServers: ForwardCompatibleOptional(McpServerProjectOverrides),
   disabledSkills: ForwardCompatibleOptional(DisabledSkillsProjectOverride),
+  /** Overrides `memory.enabled`; the other memory settings belong to the environment. */
+  memoryEnabled: Schema.optionalKey(Schema.Boolean),
 } satisfies Record<ProjectScopedServerSettingKey | "providerInstances", unknown>);
 export type ProjectSettingsOverrides = typeof ProjectSettingsOverrides.Type;
 
@@ -1834,6 +1839,7 @@ export const ServerSettings = Schema.Struct({
   ),
   /** Skill names hidden from every agent on this environment. */
   disabledSkills: DisabledSkills.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  memory: MemorySettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
 });
 export type ServerSettings = typeof ServerSettings.Type;
 
@@ -1870,6 +1876,7 @@ const SPARSE_NESTED_SETTINGS_KEYS: ReadonlySet<string> = new Set([
   "cloudSpeechCredentials",
   "observability",
   "sourceControlWritingStyle",
+  "memory",
 ]);
 
 const LEGACY_PROJECT_OVERRIDE_KEYS = [
@@ -2565,6 +2572,19 @@ export const ServerSettingsPatch = Schema.Struct({
     Schema.Struct({ projectId: ProjectId, name: McpServerName, server: McpServerProjectOverride }),
   ),
   disabledSkills: Schema.optionalKey(DisabledSkills),
+  memory: Schema.optionalKey(
+    Schema.Struct({
+      enabled: Schema.optionalKey(Schema.Boolean),
+      autoExtractEnabled: Schema.optionalKey(Schema.Boolean),
+      dailyExtractCap: Schema.optionalKey(NonNegativeInt),
+      markdownExportEnabled: Schema.optionalKey(Schema.Boolean),
+      nativeMode: Schema.optionalKey(NativeMemoryMode),
+      // Merge per instance; null removes an entry.
+      providerNativeModes: Schema.optionalKey(
+        Schema.Record(ProviderInstanceId, Schema.NullOr(NativeMemoryMode)),
+      ),
+    }),
+  ),
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 

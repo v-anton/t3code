@@ -37,6 +37,7 @@ import { OrchestrationV2LinkedSender } from "@t3tools/contracts/orchestrationV2"
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { PreviewAutomationError } from "@t3tools/contracts/previewAutomation";
 import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ServerSettings as ServerSettingsValues } from "@t3tools/contracts/settings";
 
 import packageJson from "../../package.json" with { type: "json" };
 import * as PendingUploadOwners from "../assets/PendingUploadOwners.ts";
@@ -49,6 +50,8 @@ import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as MilestoneEvents from "../milestones/MilestoneEvents.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as MemoryService from "../memory/MemoryService.ts";
+import { isThreadEligibleForMemory } from "../memory/MemoryDeliveryService.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as PullRequestWatchService from "../pullRequest/PullRequestWatchService.ts";
@@ -74,6 +77,7 @@ import {
   MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH,
   MAX_TOOL_OUTPUT_IMAGES,
 } from "@t3tools/shared/toolOutput";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveT3McpToolId, type T3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import {
@@ -87,6 +91,8 @@ import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import * as PreviewControlsHandlers from "./toolkits/previewControls/handlers.ts";
 import * as FeedbackHandlers from "./toolkits/feedback/handlers.ts";
 import { FeedbackToolkit } from "./toolkits/feedback/tools.ts";
+import * as MemoryHandlers from "./toolkits/memory/handlers.ts";
+import { MemoryToolkit } from "./toolkits/memory/tools.ts";
 import * as Feedback from "../feedback/FeedbackService.ts";
 import { EnvironmentToolkit } from "./toolkits/environment/tools.ts";
 import * as EnvironmentHandlers from "./toolkits/environment/handlers.ts";
@@ -339,20 +345,42 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     { error: "linked_environments_off", message: linksDisabled },
     { status: 403, headers: { "cache-control": "no-store" } },
   );
-  const settingsFlags = serverSettings.getSettings.pipe(
-    Effect.map((settings) => ({
-      agentFeedback: settings.agentFeedback.mode,
-      workflows: settings.workflowsEnabled,
-      threadGroups: settings.threadGroupsEnabled,
-    })),
-    Effect.orElseSucceed(() => ({
-      agentFeedback: "off" as const,
-      workflows: false,
-      threadGroups: false,
-    })),
-  );
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
   const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
+  const memories = yield* Effect.serviceOption(MemoryService.MemoryService);
+  const memoryEnabledFor = Effect.fnUntraced(
+    function* (settings: ServerSettingsValues, threadId: ThreadId | undefined) {
+      if (Option.isNone(memories)) return false;
+      if (threadId === undefined) return settings.memory.enabled;
+      const hasProjectOverrides = Object.values(settings.projectSettingsOverrides).some(
+        (overrides) => overrides.memoryEnabled !== undefined,
+      );
+      if (!settings.memory.enabled && !hasProjectOverrides) return false;
+      if (Option.isNone(projections)) return false;
+      const thread = yield* projections.value.findThread(threadId);
+      if (thread === null || !isThreadEligibleForMemory(thread)) return false;
+      if (!resolveProjectSettings(settings, thread.projectId).settings.memory.enabled) return false;
+      return !(yield* memories.value.isThreadOptedOut(threadId));
+    },
+    Effect.orElseSucceed(() => false),
+  );
+  const settingsFlags = (threadId: ThreadId | undefined) =>
+    serverSettings.getSettings.pipe(
+      Effect.flatMap((settings) =>
+        Effect.map(memoryEnabledFor(settings, threadId), (memory) => ({
+          agentFeedback: settings.agentFeedback.mode,
+          workflows: settings.workflowsEnabled,
+          threadGroups: settings.threadGroupsEnabled,
+          memory,
+        })),
+      ),
+      Effect.orElseSucceed(() => ({
+        agentFeedback: "off" as const,
+        workflows: false,
+        threadGroups: false,
+        memory: false,
+      })),
+    );
   const sessions = yield* Effect.serviceOption(SessionStore.SessionStore);
   // Auth runs once per request, so a response that streams on ends when the outside client's
   // session is revoked or expires. `events/stream` ends itself first with
@@ -473,7 +501,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     );
     if (asked === undefined) return invalidModeLimit;
     const limited = McpInvocationContext.withRuntimeModeCeiling(asked, runtimeModeCeiling);
-    const { agentFeedback, workflows, threadGroups } = yield* settingsFlags;
+    const flags = yield* settingsFlags(limited.thread?.threadId);
     if (limited.client?.linked === true && linksDisabled !== undefined) {
       return linkedEnvironmentsOff;
     }
@@ -488,9 +516,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
           ? request.headers[McpInvocationContext.QUESTION_CURSOR_HEADER]
           : undefined,
       linkedEnvironments: linksDisabled === undefined,
-      agentFeedback,
-      workflows,
-      threadGroups,
+      ...flags,
       origin,
       ...(forge === undefined ? {} : { forge }),
       ...(toolExposure === undefined ? {} : { toolExposure }),
@@ -1713,6 +1739,8 @@ const layerFeedbackToolkit = servedToolkitRegistration(
   ),
 );
 
+export const layerMemoryToolkit = servedToolkitRegistration(MemoryToolkit, MemoryHandlers.layer);
+
 export const layerAttachmentToolkit = servedToolkitRegistration(
   AttachmentToolkit,
   AttachmentHandlers.layer,
@@ -1788,6 +1816,7 @@ export const layerTools = Layer.mergeAll(
   layerDeviceToolkit,
   layerHtmlToolkit,
   layerMessageToolkit,
+  layerMemoryToolkit,
 );
 
 const enabledWhenFallbackClient = {

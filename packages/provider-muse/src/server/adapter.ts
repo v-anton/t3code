@@ -37,7 +37,11 @@ import * as Stream from "effect/Stream";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import { T3_CODE_BROWSER_TOOL_INSTRUCTIONS } from "@t3tools/provider-core/server/orchestrationInstructions";
+import {
+  prependMemoryHints,
+  T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
+  t3MemorySessionInstructions,
+} from "@t3tools/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import { museModelCapabilities, resolveMuseReasoningEffort } from "./modelCatalog.ts";
 import {
@@ -263,6 +267,23 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
       let thread: OrchestrationV2ProviderThread | undefined;
       let hasT3Mcp = false;
       let hasBrowserTools = false;
+      const memoryDelivery = (() => {
+        let delivered = false;
+        return {
+          resetAfterCompaction: () => {
+            delivered = false;
+          },
+          claimForTurn: (turnInput: ProviderAdapter.ProviderAdapterTurnInput) => {
+            if (delivered) return undefined;
+            const text = t3MemorySessionInstructions({ ...turnInput, hasT3Mcp });
+            if (text !== undefined) delivered = true;
+            return text;
+          },
+          releaseFailedTurn: (claimed: string | undefined) => {
+            if (claimed !== undefined) delivered = false;
+          },
+        };
+      })();
       let active: ActiveTurn | undefined;
       let lastProviderTurn: OrchestrationV2ProviderTurn | undefined;
       let latestSubscriptionUsage: MuseSubscriptionUsage | undefined;
@@ -1347,6 +1368,8 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
         const itemEvent = ["item/started", "item/updated", "item/completed"].includes(method)
           ? (yield* decode(MuseItemEvent, params)).item
           : undefined;
+        if (itemEvent?.kind === "compaction" && itemEvent.status === "completed")
+          memoryDelivery.resetAfterCompaction();
         if (itemEvent) {
           const owner = observedChildren.get(itemEvent.itemId);
           if (owner && owner !== active && itemEvent.turnId === owner.nativeId) {
@@ -1990,10 +2013,11 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
       });
       const prompt = Effect.fnUntraced(function* (
         message: ProviderAdapter.ProviderAdapterTurnMessage,
+        memoryHints?: string,
       ) {
         const parts: SendUserTurnOptions<unknown>["input"] = [];
         const text = yield* providerMessageTextWithAttachmentPaths({
-          text: message.text,
+          text: prependMemoryHints(message.text, memoryHints),
           attachments: message.attachments,
           resolveAttachmentPath: providerHost.resolveAttachmentPath,
           resolveExtractedTextPath: providerHost.resolveExtractedTextPath,
@@ -2053,7 +2077,8 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           turnInput.message.creationSource === "provider";
         const adopted = continuation ? wake : undefined;
         const effort = continuation ? undefined : yield* selectionEffort(turnInput.modelSelection);
-        const parts = compact || continuation ? [] : yield* prompt(turnInput.message);
+        const parts =
+          compact || continuation ? [] : yield* prompt(turnInput.message, turnInput.memoryHints);
         const targetModel = continuation
           ? undefined
           : yield* resolveModel(turnInput.modelSelection);
@@ -2147,6 +2172,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
               (root) => museCanonicalPath(root).pipe(Effect.flatMap(museWorkspaceRoot)),
             );
             yield* turnInput.onPromptOffer ?? Effect.void;
+            const memoryInstructions = memoryDelivery.claimForTurn(turnInput);
             const result = yield* request(
               "turn/start",
               {
@@ -2161,7 +2187,8 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
                         reasoningEffort: effort,
                         runtimePolicy: turnInput.runtimePolicy,
                       }) +
-                      (hasBrowserTools ? `\n${T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()}\n` : ""),
+                      (hasBrowserTools ? `\n${T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()}\n` : "") +
+                      (memoryInstructions === undefined ? "" : `\n${memoryInstructions}\n`),
                   },
                   ...parts,
                 ],
@@ -2174,7 +2201,14 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
               },
               true,
               nativeId,
-            ).pipe(Effect.flatMap((value) => decode(MuseTurnStartResult, value)));
+            ).pipe(
+              Effect.flatMap((value) => decode(MuseTurnStartResult, value)),
+              Effect.onError(() =>
+                Effect.sync(() => {
+                  memoryDelivery.releaseFailedTurn(memoryInstructions);
+                }),
+              ),
+            );
             if (result.turnId !== nativeId) {
               yield* eventPermit.withPermits(1)(
                 failHost(new Error("Muse admitted an unowned turn")),

@@ -375,6 +375,7 @@ interface OpenAgyOptions {
   readonly flavorOverrides?: Partial<AcpAdapterFlavor>;
   readonly enableContinuation?: boolean;
   readonly ensureThread?: boolean;
+  readonly memory?: AdapterHarness.OpenHarnessOptions["memory"];
   readonly runtime?:
     | FakeAcpRuntimeOptions
     | ((index: number, input: AntigravityAdapterRuntimeInput) => FakeAcpRuntimeOptions);
@@ -495,6 +496,7 @@ const openAgyHarness = Effect.fn("openAgyHarness")(function* (options: OpenAgyOp
     runtimeMode: options.runtimeMode ?? "full-access",
     interactionMode: options.interactionMode ?? "default",
     ...(options.cwd ? { cwd: options.cwd } : {}),
+    ...(options.memory ? { memory: options.memory } : {}),
     ...(options.runtimePolicy ? { runtimePolicy: options.runtimePolicy } : {}),
     ...(options.initialNativeThreadId
       ? { initialNativeThreadId: options.initialNativeThreadId }
@@ -3355,6 +3357,43 @@ describe("AntigravityAdapter session system prompt", () => {
         assert.include(sent, "<pull_request_linking>");
         assert.isUndefined(agy.controller().attachedInput().sessionMeta?.(agyInit("1.5.1")));
       }).pipe(Effect.provide(layerSession)),
+  );
+});
+
+describe("AntigravityAdapter memory", () => {
+  it.effect("fixes the memory index for the session and sends hints with the message", () =>
+    Effect.gen(function* () {
+      const memory = { memoryEnabled: true, memoryManifest: "MEMORY INDEX" };
+      const appended: Array<string | undefined> = [];
+      const runtime = (_index: number, input: AntigravityAdapterRuntimeInput) => {
+        appended.push(input.sessionSystemPromptAppend);
+        return {};
+      };
+      const agy = yield* openAgyHarness({ enableContinuation: false, memory, runtime });
+      assert.include(appended[0], "<pull_request_linking>");
+      assert.include(appended[0], "`t3_memory`");
+      assert.include(appended[0], "MEMORY INDEX");
+
+      yield* agy.thread.turn("Install it", {
+        memory: {
+          memoryEnabled: true,
+          memoryManifest: "MEMORY INDEX",
+          memoryHints: "<t3_memory_hint>Use /goal here</t3_memory_hint>",
+        },
+      });
+      yield* agy.thread.turn("Test it", { memory });
+      assert.lengthOf(appended, 1);
+      const [first, second] = agy
+        .controller()
+        .prompts()
+        .map(({ prompt }) => encodeJson(prompt));
+      assert.include(first, "<t3_memory_hint>");
+      assert.notInclude(first, " /goal");
+      assert.notInclude(second, "<t3_memory_hint>");
+
+      yield* openAgyHarness({ enableContinuation: false, runtime });
+      assert.notInclude(appended[1], "t3_memory");
+    }).pipe(Effect.provide(layerSession)),
   );
 });
 

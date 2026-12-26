@@ -95,11 +95,12 @@ const startTurn = Effect.fn("MuseTest.startTurn")(function* (
   thread: AdapterHarness.ThreadHandle,
   fake: FakeMuse,
   text = "Hello Muse",
+  options?: AdapterHarness.StartTurnOptions,
 ) {
-  const turn = yield* thread.startTurn(text);
+  const turn = yield* thread.startTurn(text, options);
   const call = yield* fake.takeCall("turn/start");
   const providerTurn = yield* turn.awaitStarted();
-  return { turn, nativeId: call.commandId!, providerTurn };
+  return { turn, nativeId: call.commandId!, providerTurn, input: call.params.input };
 });
 
 const assertFails = Effect.fn("MuseTest.assertFails")(function* <A, E, R>(
@@ -167,6 +168,58 @@ describe("MuseAdapter", () => {
         assert.match(turnInputJson, /t3_feedback/);
         assert.equal(turnInputJson.includes("## T3 Code browser"), browser);
       }
+    }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
+  );
+
+  it.effect("sends the memory index once until Muse compacts, and hints with their message", () =>
+    Effect.gen(function* () {
+      const sessions = yield* McpProviderSessions.McpProviderSessions;
+      yield* sessions.set({
+        environmentId: EnvironmentId.make("test-environment"),
+        threadId: THREAD_ID,
+        providerSessionId: "test-session",
+        providerInstanceId: INSTANCE_ID,
+        endpoint: "http://127.0.0.1:43210/mcp",
+        authorizationHeader: "Bearer thread-scoped-test-token",
+        browserToolsAvailable: false,
+      });
+      const fake = yield* makeMuse();
+      fake.host.initializeResult.grantedCapabilities.push("sessionMcp");
+      const { thread } = yield* openMuse(fake);
+      const send = Effect.fn("MuseTest.sendWithMemory")(function* (
+        memory?: AdapterHarness.StartTurnOptions["memory"],
+        compacts = false,
+      ) {
+        const { turn, nativeId, input } = yield* startTurn(
+          thread,
+          fake,
+          "Hello Muse",
+          memory === undefined ? {} : { memory },
+        );
+        if (compacts) {
+          yield* fake.emit("item/completed", {
+            turnId: nativeId,
+            item: {
+              itemId: "compaction-1",
+              turnId: nativeId,
+              kind: "compaction",
+              revision: 1,
+              status: "completed",
+            },
+          });
+        }
+        yield* fake.emit("turn/completed", { turnId: nativeId, terminal: "completed" });
+        yield* turn.awaitTerminal();
+        return JSON.stringify(input);
+      });
+      const memory = { memoryEnabled: true, memoryManifest: "MEMORY INDEX" };
+      assert.notMatch(yield* send(), /t3_memory|MEMORY/);
+      const first = yield* send({ ...memory, memoryHints: "MEMORY HINT" });
+      assert.include(first, "`t3_memory`");
+      assert.include(first, "MEMORY INDEX");
+      assert.include(first, JSON.stringify("MEMORY HINT\n\nHello Muse"));
+      assert.notMatch(yield* send(memory, true), /t3_memory|MEMORY/);
+      assert.include(yield* send({ ...memory, memoryManifest: "NEW INDEX" }), "NEW INDEX");
     }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
   );
 

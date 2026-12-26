@@ -18,6 +18,7 @@ import { isSettingsConfigPending } from "@t3tools/client-runtime/state/shared-se
 import { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgroundActivitySettings";
 import {
   clearProjectSettingsOverrides,
+  projectOverridePatch,
   resolveProjectSettings,
   resolveWorktreeCleanup,
   type ProjectSettingSource,
@@ -47,8 +48,18 @@ const SERVER_KEYS = new Set<string>(Object.keys(ServerSettings.fields));
 const CLIENT_KEYS = new Set<string>(Object.keys(ClientSettingsSchema.fields));
 const PROJECT_SCOPED_KEYS = new Set<string>(PROJECT_SCOPED_SERVER_SETTING_KEYS);
 
-export function isProjectScopedSettingKey(key: string): key is ProjectScopedServerSettingKey {
+function isProjectScopedSettingKey<Key extends string>(
+  key: Key,
+): key is Key & ProjectScopedServerSettingKey {
   return PROJECT_SCOPED_KEYS.has(key);
+}
+
+export function projectOverrideKey(
+  key: keyof ServerSettings,
+  field?: SettingField,
+): ProjectScopedServerSettingKey | undefined {
+  if (key === "memory") return field === "enabled" ? "memoryEnabled" : undefined;
+  return isProjectScopedSettingKey(key) ? key : undefined;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -234,21 +245,44 @@ export const narrowSettingsScope = (
 export function scopedSettingsAreMixed(
   targets: readonly Pick<ScopedSettingsTarget, "settings">[],
   keys: readonly (keyof ServerSettings)[],
+  field?: SettingField,
 ): boolean {
   const first = targets[0];
   return (
     first !== undefined &&
     targets.some((candidate) =>
-      keys.some((key) => !Equal.equals(first.settings[key], candidate.settings[key])),
+      keys.some(
+        (key) =>
+          !Equal.equals(
+            pickSettingField(first.settings[key], field),
+            pickSettingField(candidate.settings[key], field),
+          ),
+      ),
     )
   );
+}
+
+export function scopedSettingSource(
+  target: Pick<ScopedSettingsTarget, "settings" | "sources">,
+  environmentSettings: ServerSettings | undefined,
+  key: keyof ServerSettings,
+  field?: SettingField,
+): ProjectSettingSource {
+  const overrideKey = projectOverrideKey(key, field);
+  if (overrideKey === undefined) return "environment";
+  const source = target.sources[overrideKey];
+  return source === "project" &&
+    overrideKey === key &&
+    !overrideChangesField(target.settings[key], environmentSettings?.[key], field)
+    ? "environment"
+    : source;
 }
 
 export type ScopedSettingSource = ProjectSettingSource | "mixed";
 
 export function scopedSettingsSource(
   targets: readonly Pick<ScopedSettingsTarget, "sources">[],
-  keys: readonly (keyof ServerSettings)[],
+  keys: readonly (keyof ServerSettings | ProjectScopedServerSettingKey)[],
 ): ScopedSettingSource {
   const scoped = keys.filter(isProjectScopedSettingKey);
   if (scoped.length === 0 || targets.length === 0) return "environment";
@@ -327,7 +361,8 @@ export function planScopedSettingsPatch(
   const serverPatch = Object.fromEntries(
     Object.entries(patch).filter(([key]) => SERVER_KEYS.has(key)),
   ) as ServerSettingsPatch;
-  const serverKeys = Object.keys(serverPatch);
+  const overridePatch = projectOverridePatch(serverPatch);
+  const serverKeys = Object.keys(isProjectScope ? overridePatch : serverPatch);
   const { connectedEnvironments } = selectScopedSettingsEnvironments(scope, environments, null);
   // Client settings are stored per device, so a project has nowhere to keep an override.
   const unscopableKeys = isProjectScope
@@ -350,7 +385,7 @@ export function planScopedSettingsPatch(
               // value.
               const effective = resolveProjectSettings(settings, projectId).settings;
               const next: Record<string, unknown> = { ...current };
-              for (const [key, value] of Object.entries<unknown>(serverPatch)) {
+              for (const [key, value] of Object.entries(overridePatch)) {
                 if (key === "worktreeCleanup" && serverPatch.worktreeCleanup != null) {
                   next[key] =
                     serverPatch.worktreeCleanup.mode === "custom"
@@ -476,7 +511,7 @@ function clearProjectOverrideField(
   const next: Record<string, unknown> = { ...current };
   for (const key of keys) {
     const override = next[key];
-    const inherited: unknown = settings[key];
+    const inherited: unknown = key === "memoryEnabled" ? settings.memory.enabled : settings[key];
     if (
       typeof override === "object" &&
       override !== null &&
@@ -529,7 +564,7 @@ export interface ProjectOverrideEntry {
 }
 
 /** For a row that edits one field of an object setting, an override counts only when that field differs. */
-export function overrideChangesField(
+function overrideChangesField(
   override: unknown,
   inherited: unknown,
   field: SettingField | undefined,
@@ -543,16 +578,19 @@ export function listProjectOverrides(
   keys: readonly (keyof ServerSettings)[],
   field?: SettingField,
 ): readonly ProjectOverrideEntry[] {
-  const scoped = keys.filter(isProjectScopedSettingKey);
-  if (scoped.length === 0) return [];
+  if (keys.every((key) => projectOverrideKey(key, field) === undefined)) return [];
   return environments.flatMap((environment) => {
     const settings = environment.serverConfig?.settings;
     if (!settings) return [];
     return Object.entries(settings.projectSettingsOverrides).flatMap(([projectId, entry]) =>
-      scoped.some(
-        (key) =>
-          Object.hasOwn(entry, key) && overrideChangesField(entry[key], settings[key], field),
-      )
+      keys.some((key) => {
+        const overrideKey = projectOverrideKey(key, field);
+        return (
+          overrideKey !== undefined &&
+          Object.hasOwn(entry, overrideKey) &&
+          (overrideKey !== key || overrideChangesField(entry[overrideKey], settings[key], field))
+        );
+      })
         ? [{ environmentId: environment.environmentId, projectId: projectId as ProjectId }]
         : [],
     );

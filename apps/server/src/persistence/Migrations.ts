@@ -530,6 +530,9 @@ const migrationEntries = [
     () => import("./Migrations/184_LatestAuthoredMessageIndex.ts"),
   ],
   [185, "FewerEventIndexWrites", () => import("./Migrations/185_FewerEventIndexWrites.ts")],
+  [186, "UniversalMemory", () => import("./Migrations/186_UniversalMemory.ts")],
+  [187, "MemoryExtractions", () => import("./Migrations/187_MemoryExtractions.ts")],
+  [188, "MemoryThreadOptOut", () => import("./Migrations/188_MemoryThreadOptOut.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

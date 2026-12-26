@@ -216,7 +216,10 @@ export function makeAntigravityAcpAdapterFlavor(
             ...input,
             ...(profileMcpLogFile === undefined ? {} : { profileMcpLogFile }),
             clientFileReads: true,
-            sessionSystemPromptAppend: PULL_REQUEST_LINKING_INSTRUCTIONS,
+            sessionSystemPromptAppend:
+              input.memoryInstructions === undefined
+                ? PULL_REQUEST_LINKING_INSTRUCTIONS
+                : `${PULL_REQUEST_LINKING_INSTRUCTIONS}\n\n${input.memoryInstructions}`,
             eagerMcpServers: ["t3-code"],
           }),
         )
@@ -405,7 +408,7 @@ export function makeAntigravityAcpAdapterFlavor(
     mcpOverHttp: true,
     // Antigravity freezes its toolbox per turn, so optional T3 tools run through `tool_call`.
     deferMcpTools: "proxy",
-    sessionCarriesPullRequestLinking: antigravityAppendsSystemPrompt,
+    sessionCarriesSystemPromptAppend: antigravityAppendsSystemPrompt,
     makeRuntime,
     buildAttachmentPrompt: ({ text, attachments, resolveAttachmentPath, promptCapabilities }) =>
       buildAntigravityPrompt({

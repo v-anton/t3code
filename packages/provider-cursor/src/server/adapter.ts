@@ -70,7 +70,10 @@ import {
   rewriteCursorSkillMentions,
 } from "./skills.ts";
 import { cursorWorkspaceMcpServers } from "./workspaceMcpServers.ts";
-import { t3OrchestrationPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
+import {
+  prependMemoryHints,
+  t3OrchestrationPrompt,
+} from "@t3tools/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
@@ -1153,6 +1156,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           readonly device: boolean;
           readonly browser: boolean;
           readonly backgroundWait: boolean;
+          readonly memory: boolean;
           readonly runtime: string | undefined;
         } | null>(null);
         // Servers the team MCP policy rejected, left out of later turns so they skip the failed start.
@@ -2683,6 +2687,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                   device: false,
                   browser: false,
                   backgroundWait: false,
+                  memory: false,
                   runtime: undefined,
                 });
                 yield* Ref.update(interruptedPrompt, (current) =>
@@ -3101,6 +3106,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             readonly device: boolean;
             readonly browser: boolean;
             readonly backgroundWait: boolean;
+            readonly memory: boolean;
             readonly runtime: string | undefined;
           },
           interrupted: string | undefined,
@@ -3111,9 +3117,9 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           }
           const newText = t3OrchestrationPrompt({
             prompt: yield* providerMessageTextWithAttachmentPaths({
-              text: yield* resolveCursorSkillText(
-                rawText,
-                turnInput.runtimePolicy.cwd ?? undefined,
+              text: prependMemoryHints(
+                yield* resolveCursorSkillText(rawText, turnInput.runtimePolicy.cwd ?? undefined),
+                turnInput.memoryHints,
               ),
               attachments: turnInput.message.attachments,
               resolveAttachmentPath: host.resolveAttachmentPath,
@@ -3127,6 +3133,9 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             browserInstructionsDelivered: delivered.browser,
             providerInstructions: CURSOR_BACKGROUND_WAIT_INSTRUCTIONS,
             providerInstructionsDelivered: delivered.backgroundWait,
+            memoryRouting: turnInput.memoryEnabled === true,
+            memoryManifest: turnInput.memoryManifest,
+            memoryDelivered: delivered.memory,
           });
           const userText =
             interrupted === undefined
@@ -3230,6 +3239,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                     device: false,
                     browser: false,
                     backgroundWait: false,
+                    memory: false,
                     runtime: undefined,
                   };
             const interrupted = yield* Ref.get(interruptedPrompt);
@@ -3395,6 +3405,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                 browser: !compacted && hasBrowserTools,
                 backgroundWait:
                   !compacted && (delivered.backgroundWait || mcpServers !== undefined),
+                memory: !compacted && turnInput.memoryEnabled === true,
                 runtime: compacted ? undefined : delivered.runtime,
               });
             }
@@ -3960,6 +3971,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                     device: false,
                     browser: false,
                     backgroundWait: false,
+                    memory: false,
                     runtime: undefined,
                   }),
                   Ref.set(interruptedPrompt, null),

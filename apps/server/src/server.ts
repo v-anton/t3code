@@ -271,6 +271,9 @@ import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
 import * as WorkflowForge from "./workflows/WorkflowForge.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
+import * as MemoryExtractionService from "./memory/MemoryExtractionService.ts";
+import * as MemoryManagementService from "./memory/MemoryManagementService.ts";
+import * as MemoryService from "./memory/MemoryService.ts";
 import * as PendingSettleScripts from "./orchestration-v2/PendingSettleScripts.ts";
 import * as ThreadSettlementService from "./orchestration-v2/ThreadSettlementService.ts";
 import * as IdleCompactionService from "./orchestration-v2/IdleCompactionService.ts";
@@ -744,6 +747,14 @@ const layerIdleCompactionWorker = Layer.effectDiscard(
   IdleCompactionService.make.pipe(Effect.flatMap((service) => service.start())),
 ).pipe(Layer.provide(ProjectionStoreV2.layer));
 
+const layerMemoryExtractionWorker = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const orchestrator = yield* OrchestratorV2;
+    const service = yield* MemoryExtractionService.MemoryExtractionService;
+    yield* service.start(orchestrator.streamReactorEvents("lifecycle"));
+  }),
+).pipe(Layer.provide(MemoryExtractionService.layer), Layer.provide(ProjectionStoreV2.layer));
+
 const layerBackgroundCompactionWorker = Layer.effectDiscard(
   Effect.gen(function* () {
     const orchestrator = yield* OrchestratorV2;
@@ -809,6 +820,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   HostTimeZone.layer,
   layerThreadSettlementWorker,
   layerIdleCompactionWorker,
+  layerMemoryExtractionWorker,
   StorageCleanup.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -892,7 +904,13 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   Layer.provideMerge(layerOrchestrationApplication),
   // One hub, which the feeders above and the workflow store inside the runtime publish to.
   Layer.provideMerge(MilestoneHub.layer),
-  Layer.provideMerge(Layer.merge(layerTaskFolders, LayoutCommandApprovalWrites.layer)),
+  Layer.provideMerge(
+    Layer.mergeAll(
+      layerTaskFolders,
+      LayoutCommandApprovalWrites.layer,
+      MemoryManagementService.layer,
+    ),
+  ),
   Layer.provideMerge(RuntimeLayer.layerEventInfrastructure),
   // Settlement registers queued settle scripts in PendingSettleScripts; storage cleanup reads them.
   Layer.provideMerge(
@@ -900,6 +918,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       ProjectStore.layer,
       ThreadSearch.layer,
       PendingSettleScripts.layer,
+      MemoryService.layer,
       WrappedService.layer,
     ),
   ),

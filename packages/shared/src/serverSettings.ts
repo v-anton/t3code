@@ -454,6 +454,7 @@ export function applyServerSettingsPatch(
     usagePriceOverrides: usagePriceOverridesPatch,
     usageModelAliases: usageModelAliasesPatch,
     mcpServers: mcpServersPatch,
+    memory: memoryPatch,
     removeProjectMcpServer,
     setProjectMcpServer: projectMcpServer,
     rememberCodexMcpToolApproval,
@@ -741,6 +742,18 @@ export function applyServerSettingsPatch(
       ? { mcpServers: mergeSettingsEntries(current.mcpServers, mcpServersPatch) }
       : {}),
     ...(patch.disabledSkills !== undefined ? { disabledSkills: patch.disabledSkills } : {}),
+    ...(memoryPatch !== undefined
+      ? {
+          memory: {
+            ...current.memory,
+            ...memoryPatch,
+            providerNativeModes: mergeSettingsEntries(
+              current.memory.providerNativeModes,
+              memoryPatch.providerNativeModes ?? {},
+            ),
+          },
+        }
+      : {}),
     ...(patch.sourceControlWriterModelSelection !== undefined
       ? { sourceControlWriterModelSelection: patch.sourceControlWriterModelSelection }
       : {}),

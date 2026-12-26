@@ -13,6 +13,7 @@ import {
   ArchiveIcon,
   FlaskConicalIcon,
   BotIcon,
+  BrainIcon,
   PlugIcon,
   createLucideIcon,
   CalendarClockIcon,
@@ -41,9 +42,16 @@ import { useLocation, useNavigate } from "@tanstack/react-router";
 import { useAtomValue } from "@effect/atom-react";
 import { T, useGT, useMessages, part, plural } from "gt-react";
 
+import { usePrimaryEnvironmentId } from "../../state/environments";
+import {
+  memoryPageEnvironmentId,
+  useMemoryEnvironmentIds,
+  useNewMemoryCount,
+} from "../../state/memory";
 import { mcpFailuresByEnvironmentAtom } from "../../state/presentation";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { cn } from "../../lib/utils";
+import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Kbd } from "../ui/kbd";
 import { PickerRowContent } from "../ui/picker-row-content";
@@ -71,6 +79,7 @@ import {
   useAvailableSettingsSearchItems,
   useHasSecretProvidersEnvironment,
 } from "./useAvailableSettingsSearchItems";
+import { useOptionalSettingsScope } from "./SettingsScopeContext";
 import { handleSettingsSectionKeyDown } from "./settingsSectionNavigation";
 import { workspaceAreaProps } from "../../lib/workspaceFocus";
 
@@ -115,6 +124,7 @@ const SETTINGS_SECTION_ICONS: Readonly<
   "/settings/browser": GlobeIcon,
   "/settings/devices": SmartphoneIcon,
   "/settings/scheduled-tasks": CalendarClockIcon,
+  "/settings/memory": BrainIcon,
   "/settings/source-control": GitBranchIcon,
   "/settings/worktrees": FolderTreeIcon,
   "/settings/connections": ServerIcon,
@@ -141,6 +151,24 @@ function SettingsSectionIcon({ to }: { to: SettingsPath }) {
   return <Icon className="size-4 shrink-0 text-(--sidebar-icon-color)" />;
 }
 
+function NewMemoryBadge() {
+  const gt = useGT();
+  const count = useNewMemoryCount();
+  if (count === 0) return null;
+  return (
+    <Badge
+      size="sm"
+      variant="info"
+      aria-label={gt`${plural(
+        { count },
+        { one: part`${{ count }} new memory`, other: part`${{ count }} new memories` },
+      )}`}
+    >
+      {count > 99 ? "99+" : count}
+    </Badge>
+  );
+}
+
 export function SettingsSidebarNav({ pathname }: { pathname: string }) {
   const gt = useGT();
   const m = useMessages();
@@ -159,7 +187,13 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
   const [scrollActiveResult, setScrollActiveResult] = useState(true);
   const mcpIssues = useAtomValue(mcpFailuresByEnvironmentAtom);
   const searchableItems = useAvailableSettingsSearchItems();
-  const navGroups = settingsNavGroups(useHasSecretProvidersEnvironment());
+  const memoryEnvironmentIds = useMemoryEnvironmentIds();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const settingsScope = useOptionalSettingsScope();
+  const navGroups = settingsNavGroups(
+    useHasSecretProvidersEnvironment(),
+    memoryEnvironmentIds.length > 0,
+  );
   const results = searchSettings(query, searchableItems, m);
   const isSearching = query.trim().length > 0;
   const hasResults = results.length > 0;
@@ -217,8 +251,13 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
 
   const handleSectionClick = (to: SettingsPath) => {
     setCompactSearchOpen(false);
+    const machine =
+      to === "/settings/memory" && !settingsScope?.search.machine && !settingsScope?.search.project
+        ? memoryPageEnvironmentId(memoryEnvironmentIds, primaryEnvironmentId)
+        : undefined;
     void navigate({
       to,
+      ...(machine === undefined ? {} : { search: { machine } }),
       hash: "",
       replace: true,
       hashScrollIntoView: false,
@@ -545,6 +584,16 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                                   >
                                     {m(SETTINGS_NAV_LABELS[to])}
                                   </span>
+                                  {to === "/settings/memory" ? (
+                                    <span
+                                      className={cn(
+                                        "ms-auto",
+                                        !compactSearchOpen && "max-md:hidden",
+                                      )}
+                                    >
+                                      <NewMemoryBadge />
+                                    </span>
+                                  ) : null}
                                 </SidebarMenuButton>
                               </SidebarMenuItem>
                             );

@@ -127,6 +127,7 @@ import {
 import type { TerminalMetadataStreamEvent } from "@t3tools/contracts/terminal";
 import { OrchestrationSearchThreadsError } from "@t3tools/contracts/threadSearch";
 import { WorkflowRequestError } from "@t3tools/contracts/workflow";
+import { MemoryRpcError } from "@t3tools/contracts/memory";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- A synchronous digest inside the pure provider mapping.
 import * as NodeCrypto from "node:crypto";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
@@ -180,6 +181,8 @@ import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.t
 import * as ServerConfig from "./config.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
+import * as MemoryManagementService from "./memory/MemoryManagementService.ts";
+import * as MemoryService from "./memory/MemoryService.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
@@ -1328,6 +1331,21 @@ const TERMINAL_WS_RPC_TAGS = [
 ] as const;
 export const TerminalWsRpcGroup = pickServerWsRpcGroup(TERMINAL_WS_RPC_TAGS);
 
+const MEMORY_WS_RPC_TAGS = [
+  WS_METHODS.memoryList,
+  WS_METHODS.memorySearch,
+  WS_METHODS.memoryGet,
+  WS_METHODS.memorySave,
+  WS_METHODS.memoryUpdate,
+  WS_METHODS.memoryRetract,
+  WS_METHODS.memoryMarkReviewed,
+  WS_METHODS.memoryImportNative,
+  WS_METHODS.memoryExportMarkdown,
+  WS_METHODS.memoryGetThreadOptOut,
+  WS_METHODS.memorySetThreadOptOut,
+] as const;
+export const MemoryWsRpcGroup = pickServerWsRpcGroup(MEMORY_WS_RPC_TAGS);
+
 const EXTRACTED_WS_RPC_TAGS = new Set<string>([
   ...SERVER_CONFIG_WS_RPC_TAGS,
   ...SERVER_LIFECYCLE_TELEMETRY_WS_RPC_TAGS,
@@ -1336,6 +1354,7 @@ const EXTRACTED_WS_RPC_TAGS = new Set<string>([
   ...ORCHESTRATION_DISPATCH_WS_RPC_TAGS,
   ...VCS_STATUS_AND_WORKSPACE_WS_RPC_TAGS,
   ...TERMINAL_WS_RPC_TAGS,
+  ...MEMORY_WS_RPC_TAGS,
 ]);
 type ExtractedWsRpcTag =
   | (typeof SERVER_CONFIG_WS_RPC_TAGS)[number]
@@ -1344,7 +1363,8 @@ type ExtractedWsRpcTag =
   | (typeof ORCHESTRATION_READ_WS_RPC_TAGS)[number]
   | (typeof ORCHESTRATION_DISPATCH_WS_RPC_TAGS)[number]
   | (typeof VCS_STATUS_AND_WORKSPACE_WS_RPC_TAGS)[number]
-  | (typeof TERMINAL_WS_RPC_TAGS)[number];
+  | (typeof TERMINAL_WS_RPC_TAGS)[number]
+  | (typeof MEMORY_WS_RPC_TAGS)[number];
 type RemainingWsRpc = Exclude<ServerWsRpc, { readonly _tag: ExtractedWsRpcTag }>;
 
 // RpcGroup.toLayer derives each handler's requirements by scanning every RPC in
@@ -3403,6 +3423,66 @@ export const layerTerminalWsRpc = TerminalWsRpcGroup.toLayer(
   }),
 );
 
+const toMemoryRpcError = (error: MemoryManagementService.MemoryManagementError) => {
+  const { message } = error;
+  switch (error._tag) {
+    case "MemoryNotFoundError":
+      return new MemoryRpcError({ reason: "memory_not_found", message });
+    case "MemoryProjectNotFoundError":
+      return new MemoryRpcError({ reason: "project_not_found", message });
+    case "MemoryImportProjectRequiredError":
+    case "MemoryImportPathError":
+      return new MemoryRpcError({ reason: "invalid_request", message });
+    case "MemoryStorageError":
+    case "MemoryIoError":
+    case "ProjectStoreV2Error":
+    case "RepositoryIdentityUnavailableError":
+      return new MemoryRpcError({ reason: "failed", message });
+  }
+};
+
+export const layerMemoryWsRpc = MemoryWsRpcGroup.toLayer(
+  Effect.gen(function* () {
+    const memories = yield* MemoryService.MemoryService;
+    const management = yield* MemoryManagementService.MemoryManagementService;
+    return MemoryWsRpcGroup.of({
+      [WS_METHODS.memoryList]: (input) =>
+        management.list(input).pipe(Effect.mapError(toMemoryRpcError)),
+      [WS_METHODS.memorySearch]: (input) =>
+        management.search(input).pipe(Effect.mapError(toMemoryRpcError)),
+      [WS_METHODS.memoryGet]: ({ id }) =>
+        memories.get([id]).pipe(
+          Effect.map(([memory = null]) => ({ memory })),
+          Effect.mapError(toMemoryRpcError),
+        ),
+      [WS_METHODS.memorySave]: (input) =>
+        management.save(input).pipe(Effect.mapError(toMemoryRpcError)),
+      [WS_METHODS.memoryUpdate]: (input) =>
+        management.update(input).pipe(Effect.mapError(toMemoryRpcError)),
+      [WS_METHODS.memoryRetract]: (input) =>
+        management.retract(input).pipe(Effect.mapError(toMemoryRpcError)),
+      [WS_METHODS.memoryMarkReviewed]: ({ ids }) =>
+        memories.markReviewed(ids, "user").pipe(
+          Effect.map((reviewedCount) => ({ reviewedCount })),
+          Effect.mapError(toMemoryRpcError),
+        ),
+      [WS_METHODS.memoryImportNative]: (input) =>
+        management.importNative(input).pipe(Effect.mapError(toMemoryRpcError)),
+      [WS_METHODS.memoryExportMarkdown]: (input) =>
+        management.exportMarkdown(input).pipe(Effect.mapError(toMemoryRpcError)),
+      [WS_METHODS.memoryGetThreadOptOut]: ({ threadId }) =>
+        memories.isThreadOptedOut(threadId).pipe(
+          Effect.map((disabled) => ({ threadId, disabled })),
+          Effect.mapError(toMemoryRpcError),
+        ),
+      [WS_METHODS.memorySetThreadOptOut]: ({ threadId, disabled }) =>
+        memories
+          .setThreadOptOut(threadId, disabled)
+          .pipe(Effect.as({ threadId, disabled }), Effect.mapError(toMemoryRpcError)),
+    });
+  }),
+);
+
 const layerWsRpc = (
   currentSession: EnvironmentAuth.AuthenticatedSession,
   clientAnalyticsProps: Readonly<Record<string, unknown>>,
@@ -3427,6 +3507,7 @@ const layerWsRpc = (
     }),
     layerVcsStatusAndWorkspaceWsRpc,
     layerTerminalWsRpc,
+    layerMemoryWsRpc,
     Layer.effectContext(
       Effect.gen(function* () {
         const currentSessionId = currentSession.sessionId;

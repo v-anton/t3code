@@ -68,6 +68,10 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import { parsePiCompactCommand, type PiCompactCommand } from "./commands.ts";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import {
+  prependMemoryHints,
+  t3MemorySessionInstructions,
+} from "@t3tools/provider-core/server/orchestrationInstructions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import {
@@ -481,6 +485,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
       const extensionPath = yield* provideCacheFs(
         materializePiT3McpExtension(host.paths.providerStatusCacheDir),
       );
+      const memoryInstructions = t3MemorySessionInstructions(input);
       const resolvedLaunchArgs = resolvePiLaunchArgs(options.settings.launchArgs);
       if (!resolvedLaunchArgs.ok) {
         return yield* protocolError(resolvedLaunchArgs.message);
@@ -523,6 +528,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
               T3CODE_THREAD_ID: input.threadId,
             },
             mcpSession,
+            memoryInstructions,
             extensionPath,
             sessionPath,
             runtimeMode: input.runtimePolicy.runtimeMode,
@@ -3435,6 +3441,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
                   T3CODE_THREAD_ID: input.threadId,
                 },
                 mcpSession,
+                memoryInstructions,
                 extensionPath,
                 // Approvals would wait on a user no one asks; the guard blocks every call instead.
                 runtimeMode: "full-access" as const,
@@ -4207,10 +4214,11 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
       const resolvePromptPayload = Effect.fnUntraced(function* (
         text: string,
         attachments: ReadonlyArray<ChatAttachment>,
+        memoryHints?: string,
       ) {
         const images: Array<{ type: "image"; data: string; mimeType: string }> = [];
         const message = yield* providerMessageTextWithAttachmentPaths({
-          text,
+          text: prependMemoryHints(text, memoryHints),
           attachments,
           resolveAttachmentPath: host.resolveAttachmentPath,
           resolveExtractedTextPath: host.resolveExtractedTextPath,
@@ -4371,7 +4379,11 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
               : parsePiCompactCommand(turnInput.message.text);
             const payload =
               !continuation && compactCommand === null
-                ? yield* resolvePromptPayload(turnInput.message.text, turnInput.message.attachments)
+                ? yield* resolvePromptPayload(
+                    turnInput.message.text,
+                    turnInput.message.attachments,
+                    turnInput.memoryHints,
+                  )
                 : null;
             const startedAt = yield* DateTime.now;
             const syntheticNativeTurnId = `${state.providerThread.id}:attempt:${turnInput.attemptId}`;

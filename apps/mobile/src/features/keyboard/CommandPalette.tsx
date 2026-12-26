@@ -62,6 +62,7 @@ import { requestThreadMessageJump } from "@t3tools/client-runtime/thread-message
 import { useCanShareWithGuest } from "../threads/useCanShareWithGuest";
 import { useCanMoveThreads } from "../../state/threadHandoff";
 import { useCanMoveThreadWorkspace } from "../threads/useThreadWorkspace";
+import { useThreadMemorySwitch } from "../threads/useThreadMemorySwitch";
 import {
   threadCanChangeProject,
   threadCanStartHandoff,
@@ -72,6 +73,7 @@ import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { serverEnvironment } from "../../state/server";
 import { useWorkspaceEnvironments } from "../../state/workspace";
+import { useMemoryEnvironmentIds } from "../../state/memory";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { ThreadSearchMatchExcerpt } from "../threads/thread-search-match";
@@ -117,6 +119,8 @@ const ACTION_ICONS: Record<string, AppSymbolName> = {
   terminal: "terminal",
   review: PullRequestGlyph.pullRequest,
   copyThreadReference: "link",
+  memory: "brain",
+  threadMemory: "brain",
 };
 
 function itemIcon(item: CommandPaletteItem): AppSymbolName {
@@ -324,6 +328,8 @@ export function CommandPalette(props: {
   const canShareWithGuest = useCanShareWithGuest(activeThreadRef?.environmentId ?? null);
   const canMoveThreads = useCanMoveThreads(activeThreadRef?.environmentId ?? null);
   const canMoveWorkspace = useCanMoveThreadWorkspace(activeThreadRef?.environmentId ?? null);
+  const usesMemory = useMemoryEnvironmentIds().length > 0;
+  const memorySwitch = useThreadMemorySwitch(activeThread);
   const contentMatchByKey = useMemo(
     () =>
       new Map(
@@ -423,6 +429,15 @@ export function CommandPalette(props: {
         run: () => openSettings(navigation, "SettingsArchive"),
       },
     ];
+    if (usesMemory) {
+      actions.push({
+        key: "memory",
+        kind: "action",
+        title: gt`Open Memory Manager`,
+        searchTerms: ["memory", "memories", "remember", "forget", "recall", "knowledge"],
+        run: () => openSettings(navigation, "SettingsMemory"),
+      });
+    }
     if (boringSidebarEnabled !== null) {
       actions.push({
         key: "toggleBoringSidebar",
@@ -497,6 +512,15 @@ export function CommandPalette(props: {
           run: () => runCommand(command),
         })),
       );
+      if (memorySwitch !== null) {
+        actions.push({
+          key: "threadMemory",
+          kind: "action",
+          title: memorySwitch.title,
+          searchTerms: ["memory", "remember", "pause", "resume", "turn off"],
+          run: () => void memorySwitch.run(),
+        });
+      }
       if (canShareWithGuest) {
         actions.push({
           key: "shareWithGuest",
@@ -609,6 +633,8 @@ export function CommandPalette(props: {
     canShareWithGuest,
     canMoveThreads,
     canMoveWorkspace,
+    memorySwitch,
+    usesMemory,
     navigation,
     projects,
     sidebarOrderedProjects,

@@ -175,6 +175,7 @@ interface OpenPiOptions {
   readonly initialNativeThreadId?: string;
   readonly backgroundCompaction?: Effect.Effect<boolean>;
   readonly promptSuggestions?: Effect.Effect<boolean>;
+  readonly memory?: AdapterHarness.OpenHarnessOptions["memory"];
   readonly setup?: (fake: FakePi) => void;
 }
 
@@ -199,6 +200,7 @@ const openPiSession = Effect.fn("PiTest.openSession")(function* (options: OpenPi
     ...(options.promptSuggestions === undefined
       ? {}
       : { promptSuggestions: options.promptSuggestions }),
+    ...(options.memory === undefined ? {} : { memory: options.memory }),
     ...(options.initialNativeThreadId === undefined
       ? {}
       : { initialNativeThreadId: options.initialNativeThreadId }),
@@ -755,6 +757,7 @@ describe("PiAdapter", () => {
       });
       const { fake } = yield* openPiSession();
       const { args, env } = fake.lastSpawn();
+      assert.notProperty(env, "T3_MCP_MEMORY_INSTRUCTIONS");
       const extensions = args.flatMap((arg, i) => (arg === "--extension" ? [args[i + 1]] : []));
       assert.isTrue(extensions.some((file) => file?.endsWith("pi-t3-mcp-extension.ts")));
       assert.notInclude(args, "--no-extensions");
@@ -767,6 +770,19 @@ describe("PiAdapter", () => {
         T3_PI_RUNTIME_MODE: "full-access",
         T3CODE_THREAD_ID: THREAD_ID,
       });
+
+      const memory = { memoryEnabled: true, memoryManifest: "MEMORY INDEX" };
+      const remembering = yield* openPi({ memory });
+      const instructions = remembering.fake.lastSpawn().env.T3_MCP_MEMORY_INSTRUCTIONS;
+      assert.include(instructions, "`t3_memory`");
+      assert.include(instructions, "MEMORY INDEX");
+      yield* remembering.thread.startTurn("Install it", {
+        memory: { ...memory, memoryHints: "MEMORY HINT" },
+      });
+      assert.equal(
+        (yield* remembering.fake.takeRequest("prompt"))["message"],
+        "MEMORY HINT\n\nInstall it",
+      );
     }),
   );
 

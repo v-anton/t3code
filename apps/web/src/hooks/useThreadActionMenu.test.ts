@@ -18,6 +18,8 @@ const state = vi.hoisted(() => ({
   granted: new Set<string>(),
   effects: [] as string[],
   latestRun: null as { readonly status: string; readonly completedAt: string | null } | null,
+  memoryPaused: null as boolean | null,
+  memoryOptOuts: [] as unknown[],
   completed: deferred<void>(),
   show: vi.fn<
     (
@@ -85,9 +87,14 @@ vi.mock("../state/threadHandoff", () => ({
 }));
 vi.mock("../state/environments", () => ({ usePrimaryEnvironmentId: () => "primary" }));
 vi.mock("../state/threads", () => ({ threadEnvironment: { updateMetadata: "metadata" } }));
+vi.mock("../state/memory", () => ({
+  memoryEnvironment: { setThreadMemoryOptOut: "memory-opt-out" },
+  useThreadMemoryPaused: () => state.memoryPaused,
+}));
 vi.mock("../state/use-atom-command", () => ({
-  useAtomCommand: () => async () => {
-    recordEffect("metadata");
+  useAtomCommand: (command: unknown) => async (request: { readonly input: unknown }) => {
+    if (command === "memory-opt-out") state.memoryOptOuts.push(request.input);
+    else recordEffect("metadata");
     return AsyncResult.success(undefined);
   },
 }));
@@ -187,6 +194,8 @@ beforeEach(() => {
   state.granted = new Set(["primary"]);
   state.effects = [];
   state.latestRun = null;
+  state.memoryPaused = null;
+  state.memoryOptOuts = [];
   state.completed = deferred<void>();
   state.show.mockReset().mockResolvedValue(null);
 });
@@ -226,6 +235,27 @@ describe("thread menu settle", () => {
     createMenu().openMenu(position);
     await state.completed.promise;
     expect(state.effects).toEqual(["settleThread"]);
+  });
+});
+
+describe("thread menu memory", () => {
+  it.each([
+    [false, "pause-memory", true],
+    [true, "resume-memory", false],
+  ] as const)("while paused is %s, offers %s", async (paused, action, disabled) => {
+    state.granted.add("secondary");
+    state.memoryPaused = paused;
+    state.show.mockResolvedValue(action);
+    createMenu().openMenu(position);
+    await state.completed.promise;
+    const offered = state.show.mock.calls[0]![0].map(({ id }) => id);
+    expect(offered.filter((id) => id.endsWith("-memory"))).toEqual([action]);
+    expect(state.memoryOptOuts).toEqual([{ threadId: "thread", disabled }]);
+  });
+
+  it("offers neither while memory is off for the project", () => {
+    const items = createMenu().readMenu()!.items;
+    expect(items.some(({ id }) => id.endsWith("-memory"))).toBe(false);
   });
 });
 

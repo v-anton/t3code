@@ -362,6 +362,7 @@ const openHarness = Effect.fn("openHarness")(function* (
     host?: Partial<ProviderHost.ProviderHost["Service"]>;
     session?: Record<string, unknown>;
     sdk?: Record<string, Record<string, unknown>>;
+    memory?: AdapterHarness.OpenHarnessOptions["memory"];
   } = {},
 ) {
   const suffix = opts.suffix ?? "test";
@@ -438,6 +439,7 @@ const openHarness = Effect.fn("openHarness")(function* (
     backgroundCompaction: Effect.isEffect(opts.bgCompaction)
       ? opts.bgCompaction
       : Effect.succeed(opts.bgCompaction ?? false),
+    ...(opts.memory === undefined ? {} : { memory: opts.memory }),
   });
   const thread = opts.skipEnsure
     ? undefined
@@ -2845,6 +2847,47 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
         { agent: start?.agent, variant: start?.variant, system: start?.system },
       );
     }),
+  );
+
+  it.effect(
+    "fixes memory in the system text for the session and sends hints with the message",
+    () =>
+      Effect.gen(function* () {
+        const open = Effect.fn("openWithMemory")(function* (
+          suffix: string,
+          memory?: AdapterHarness.OpenHarnessOptions["memory"],
+        ) {
+          const prompts: Array<{ system?: string; parts: ReadonlyArray<{ text?: string }> }> = [];
+          yield* setUserTools(ThreadId.make(`thread-opencode-${suffix}`), {});
+          const opened = yield* openHarness({
+            suffix,
+            exitCode: Effect.never,
+            sdk: { mcp: { add: async () => ok({}) } },
+            session: {
+              promptAsync: async (i: (typeof prompts)[number]) => (prompts.push(i), ok(true)),
+            },
+            ...(memory === undefined ? {} : { memory }),
+          });
+          return { ...opened, prompts };
+        });
+        const memory = { memoryEnabled: true, memoryManifest: "MEMORY INDEX" };
+        const on = yield* open("memory-on", memory);
+        const turn = yield* on.thread.startTurn("Install it", {
+          memory: { ...memory, memoryHints: "MEMORY HINT" },
+        });
+        yield* turn.steer("Then test it");
+        const [first, second] = on.prompts;
+        assert.include(first?.system, "`t3_memory`");
+        assert.include(first?.system, "MEMORY INDEX");
+        assert.equal(second?.system, first?.system);
+        assert.equal(first?.parts[0]?.text, "MEMORY HINT\n\nInstall it");
+        assert.equal(second?.parts[0]?.text, "Then test it");
+
+        const off = yield* open("memory-off");
+        yield* off.thread.startTurn("Install it");
+        assert.include(off.prompts[0]?.system, "## T3 Code orchestration");
+        assert.notInclude(off.prompts[0]?.system, "t3_memory");
+      }),
   );
 
   it.effect("keeps a newly admitted prompt alive across stale idle and delayed busy evidence", () =>

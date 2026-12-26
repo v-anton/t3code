@@ -16,6 +16,7 @@ import {
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { NativeMemoryMode } from "@t3tools/contracts/memory";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   type OrchestrationV2HistoricalMessage,
@@ -643,7 +644,26 @@ export const ProviderAdapterError = Schema.Union([
 ]);
 export type ProviderAdapterError = typeof ProviderAdapterError.Type;
 
-export interface ProviderAdapterOpenSessionInput {
+/** T3 Code's universal memory for a thread. Every field is absent while memory is off for it. */
+export interface ProviderAdapterMemory {
+  readonly memoryEnabled?: boolean;
+  /**
+   * What T3 Code remembers, for the session's fixed instructions. It stays the same text until the
+   * native context is replaced, compacted or rolled back, so the provider's prompt cache holds.
+   */
+  readonly memoryManifest?: string;
+  /** What happens to the memory the provider keeps for itself. */
+  readonly nativeMemoryMode?: NativeMemoryMode;
+}
+
+export interface ProviderNativeMemoryCapture {
+  readonly subject: string;
+  readonly fact: string;
+  readonly citations?: string;
+  readonly reason?: string;
+}
+
+export interface ProviderAdapterOpenSessionInput extends ProviderAdapterMemory {
   readonly threadId: ThreadId;
   readonly providerSessionId: ProviderSessionId;
   readonly modelSelection: ModelSelection;
@@ -662,6 +682,8 @@ export interface ProviderAdapterOpenSessionInput {
    */
   readonly requireExistingSession?: boolean;
   readonly initialProviderItemIdentityVersion?: 2;
+  /** Keeps a memory the provider's own memory tool stored. Never fails. */
+  readonly onNativeMemoryCapture?: (input: ProviderNativeMemoryCapture) => Effect.Effect<void>;
 }
 
 export interface ProviderAdapterEnsureThreadInput {
@@ -674,7 +696,9 @@ export interface ProviderAdapterEnsureThreadInput {
   readonly forceNewNativeThread?: boolean;
 }
 
-export interface ProviderAdapterTurnInput {
+export interface ProviderAdapterTurnInput extends ProviderAdapterMemory {
+  /** Memories this message may need and the native context has not seen. Goes with the message. */
+  readonly memoryHints?: string;
   readonly agentFeedback?: AgentFeedbackMode;
   readonly appThread: OrchestrationV2AppThread;
   readonly threadId: ThreadId;

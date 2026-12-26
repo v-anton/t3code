@@ -82,6 +82,7 @@ import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
+import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
 import * as ModelManifest from "../provider/ModelManifest.ts";
@@ -211,6 +212,7 @@ const layerPlatformTest = Layer.mergeAll(
   layerVcsDriverRegistryTest,
   layerProjectEnrichmentNoop,
   layerWorkspacePathsNoop,
+  RepositoryIdentityResolver.layer,
   FeatureFlags.layer,
   FetchHttpClient.layer,
   WorktreeSetupTracker.layer,

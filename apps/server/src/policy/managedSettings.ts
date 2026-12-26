@@ -222,6 +222,13 @@ interface Lock extends Entry {
   readonly decodedValue: unknown;
 }
 
+const projectMemoryLock = (locks: ReadonlyArray<Entry>, settings: unknown): Lock | undefined => {
+  const lock = locks.find(({ path }) => path === "memory" || path === "memory.enabled");
+  if (lock === undefined) return undefined;
+  const value = getPath(settings, ["memory", "enabled"]);
+  return { path: lock.path, segments: ["memoryEnabled"], value, decodedValue: value };
+};
+
 /** Locked paths as stored in the top level and in each project's overrides of `encoded`. */
 const lockTargets = (encoded: unknown, entry: Entry): ReadonlyArray<Segments> => {
   const [head] = entry.segments;
@@ -477,11 +484,18 @@ export function makeManagedSettings(
     (tree, entry) => setPath(tree, entry.segments, entry.value),
     {},
   );
-  const lockEntries: ReadonlyArray<Lock> = locks.map((entry) => ({
-    ...entry,
-    value: getPath(roundTrip, entry.segments),
-    decodedValue: getPath(decoded.value, entry.segments),
-  }));
+  const memoryLock = projectMemoryLock(locks, roundTrip);
+  const appliedLocks: ReadonlyArray<Entry> =
+    memoryLock === undefined ? locks : [...locks, memoryLock];
+  const lockEntries: ReadonlyArray<Lock> = appliedLocks.map((entry) =>
+    entry === memoryLock
+      ? memoryLock
+      : {
+          ...entry,
+          value: getPath(roundTrip, entry.segments),
+          decodedValue: getPath(decoded.value, entry.segments),
+        },
+  );
   const lockedPaths = locks.map((entry) => entry.path);
   const idleCompactionLocked = lockedPaths.includes("idleCompaction");
   const startupLocked = lockedPaths.includes("eagerMcpServers");
@@ -496,7 +510,7 @@ export function makeManagedSettings(
         ? current
         : // Validated against the built-in defaults above, so a failure here is a bug, not bad input.
           decodeSettings(
-            locks.reduce<unknown>(
+            appliedLocks.reduce<unknown>(
               (tree, entry) =>
                 lockTargets(tree, entry).reduce<unknown>(
                   (next, target) => setPath(next, target, entry.value),
@@ -536,7 +550,7 @@ export function makeManagedSettings(
         }),
     );
     if (changed !== undefined) return { _tag: "Locked", path: changed.path };
-    const kept = locks.reduce<unknown>(
+    const kept = appliedLocks.reduce<unknown>(
       (tree, entry) =>
         lockTargets(tree, entry).reduce<unknown>((result, target) => {
           // A parent the write adds holds the locked value already; removing only the locked key

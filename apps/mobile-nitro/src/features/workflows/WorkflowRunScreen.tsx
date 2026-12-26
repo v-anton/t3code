@@ -27,6 +27,7 @@ import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navi
 import { Text, TextInput, type TextInputRef, View } from "nitro-ui-renderer";
 
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
+import { environmentQueryError, reportFailure } from "../../lib/failures.ts";
 import { openUrl } from "../../platform/native.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
@@ -41,10 +42,8 @@ import {
   Card,
   Facts,
   plain,
-  reportFailure,
   useWorkflowSessionId,
   useWorkflowThreadTarget,
-  workflowQueryError,
   workflowRunFeedOf,
   workflowToneColor,
   WorkflowChip,
@@ -204,7 +203,7 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
   );
   const detail = AsyncResult.getOrElse(detailResult, () => null);
   const detailError =
-    detailResult._tag === "Failure" ? workflowQueryError(detailResult.cause, m) : null;
+    detailResult._tag === "Failure" ? environmentQueryError(detailResult.cause, m) : null;
   const canOperate = useAtomValue(
     serverEnvironment.cancelWorkflowRun.permissionAtom(environmentId),
   );
@@ -465,9 +464,10 @@ export function WorkflowRunScreen() {
           live,
           AsyncResult.getOrElse(detailResult, () => null),
         );
-  const liveError = liveResult._tag === "Failure" ? workflowQueryError(liveResult.cause, m) : null;
+  const liveError =
+    liveResult._tag === "Failure" ? environmentQueryError(liveResult.cause, m) : null;
   const unlistedError =
-    detailResult._tag === "Failure" ? workflowQueryError(detailResult.cause, m) : null;
+    detailResult._tag === "Failure" ? environmentQueryError(detailResult.cause, m) : null;
   const node =
     snapshot === null
       ? undefined

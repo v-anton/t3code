@@ -1406,6 +1406,36 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("sends memory hints with the message and repeats the same fixed context", () =>
+    Effect.gen(function* () {
+      const { thread, controller } = yield* openCodexHarness();
+      const memory = { memoryEnabled: true, memoryManifest: "MEMORY INDEX" };
+      const hints = "<t3_memory_hint>pnpm</t3_memory_hint>";
+      for (const memoryHints of [undefined, hints, undefined]) {
+        yield* thread.turn("Install it", {
+          memory: { ...memory, ...(memoryHints === undefined ? {} : { memoryHints }) },
+        });
+      }
+      const starts = controller.requests().flatMap(({ method, params }) =>
+        method === "turn/start"
+          ? [
+              params as {
+                readonly additionalContext?: unknown;
+                readonly input: ReadonlyArray<{ readonly text?: string }>;
+              },
+            ]
+          : [],
+      );
+      assert.deepEqual(
+        starts.map(({ input }) => input[0]?.text),
+        ["Install it", `${hints}\n\nInstall it`, "Install it"],
+      );
+      for (const { additionalContext } of starts) {
+        assert.deepEqual(additionalContext, starts[0]?.additionalContext);
+      }
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   // Pull request watch updates and delegated task results wake the parent this way.
   it.effect("marks a T3 notification wake as not typed by the user", () =>
     Effect.gen(function* () {

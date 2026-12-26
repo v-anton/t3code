@@ -12,6 +12,7 @@ import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navi
 import { Text, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
+import { environmentQueryError } from "../../lib/failures.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
@@ -22,7 +23,6 @@ import {
   Facts,
   useWorkflowSessionId,
   useWorkflowThreadTarget,
-  workflowQueryError,
   workflowRunFeedOf,
   workflowRunTitle,
 } from "./WorkflowStepCard.tsx";
@@ -74,9 +74,9 @@ export function WorkflowStepScreen() {
     });
   const error =
     detailResult._tag === "Failure"
-      ? workflowQueryError(detailResult.cause, m)
+      ? environmentQueryError(detailResult.cause, m)
       : liveResult._tag === "Failure"
-        ? workflowQueryError(liveResult.cause, m)
+        ? environmentQueryError(liveResult.cause, m)
         : null;
   const thread = beat?.thread == null ? null : threadTarget(beat.thread);
 

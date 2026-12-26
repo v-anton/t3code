@@ -56,6 +56,7 @@ for (const args of [
   ["thread", "--help"],
   ["thread", "start", "--help"],
   ["workflow", "--help"],
+  ["memory", "--help"],
   // Last, because project commands load auth up front.
   ["project", "--help"],
 ]) {

@@ -20,6 +20,7 @@ import type * as Migrator from "effect/sql/Migrator";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { checkMigrations, checkDatabaseFile, isDatabaseBusy } from "./Migrations.ts";
+import { rebuildMemorySearch } from "../memory/memorySql.ts";
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 import { rebuildMessageSearch } from "../orchestration-v2/messageSearchIndex.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
@@ -393,6 +394,7 @@ const make = Effect.gen(function* () {
           yield* sql`VACUUM`;
           yield* onStep("rebuild-search");
           yield* rebuildMessageSearch(sql);
+          yield* rebuildMemorySearch(sql);
           // Reclaim pages freed by the FTS5 rebuild. NodeSqliteClient drains only bounded batches.
           while ((yield* sql`PRAGMA incremental_vacuum(4096)`).length > 0) {
             yield* Effect.yieldNow;

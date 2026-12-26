@@ -78,7 +78,11 @@ import { readableProviderErrorMessage } from "../providerErrorMessage.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
-import { t3OrchestrationSystemPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
+import {
+  prependMemoryHints,
+  t3MemorySessionInstructions,
+  t3OrchestrationSystemPrompt,
+} from "@t3tools/provider-core/server/orchestrationInstructions";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
@@ -376,6 +380,7 @@ interface ThreadState {
     };
   }>;
   instructions: string | undefined;
+  memoryInstructions: string | undefined;
   readonly deliveredAppNotes: DeliveredAppNotes;
 }
 
@@ -739,6 +744,7 @@ const usageLimitResetAt = (body: string | undefined) =>
 
 const INTERRUPT_TIMEOUT = 10_000;
 const INSTRUCTIONS_KEY = "t3-code";
+const MEMORY_INSTRUCTIONS_KEY = "t3-code-memory";
 const RECONNECT_ATTEMPTS = 5;
 const RECONNECT_DELAY = "2 seconds";
 const RECONCILE_TIMEOUT = "15 seconds";
@@ -1162,6 +1168,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       mcp: undefined,
       userMcp: [],
       instructions: undefined,
+      memoryInstructions: undefined,
       deliveredAppNotes: new Map(),
     });
 
@@ -5548,7 +5555,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     ) {
       return trimMessageText(
         yield* providerMessageTextWithAttachmentPaths({
-          text: turnInput.message.text,
+          text: prependMemoryHints(turnInput.message.text, turnInput.memoryHints),
           attachments: turnInput.message.attachments,
           resolveAttachmentPath: host.resolveAttachmentPath,
           resolveExtractedTextPath: host.resolveExtractedTextPath,
@@ -5787,22 +5794,22 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       const directory = state.directory;
       const name = yield* mcpServerNameFor(turnInput.threadId);
       // An external server may not reach T3's MCP endpoint, as with 1.x.
-      const wanted =
+      const configuredT3Mcp =
         mcpSession === undefined || connection.external
           ? undefined
           : { name, directory, credential: mcpSession.authorizationHeader };
       if (
         state.mcp !== undefined &&
-        (wanted === undefined ||
-          state.mcp.directory !== wanted.directory ||
-          state.mcp.credential !== wanted.credential)
+        (configuredT3Mcp === undefined ||
+          state.mcp.directory !== configuredT3Mcp.directory ||
+          state.mcp.credential !== configuredT3Mcp.credential)
       ) {
         yield* removeMcp(state.mcp);
         state.mcp = undefined;
       }
       let mcpAvailable = false;
-      if (wanted !== undefined) {
-        const mcp: NonNullable<ThreadState["mcp"]> = (state.mcp ??= wanted);
+      if (configuredT3Mcp !== undefined) {
+        const mcp: NonNullable<ThreadState["mcp"]> = (state.mcp ??= configuredT3Mcp);
         if (mcp.start === undefined || mcp.start.fiber.pollUnsafe() !== undefined) {
           mcp.start = {
             fiber: yield* startT3Mcp(mcp, mcpSession!.endpoint).pipe(
@@ -5866,6 +5873,18 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           value: instructions,
         });
         state.instructions = instructions;
+      }
+      const memoryInstructions = t3MemorySessionInstructions({
+        memoryEnabled: turnInput.memoryEnabled,
+        memoryManifest: turnInput.memoryManifest,
+        hasT3Mcp: configuredT3Mcp !== undefined,
+      });
+      if (memoryInstructions !== state.memoryInstructions) {
+        const entry = { sessionID: Session.ID.make(sessionId), key: MEMORY_INSTRUCTIONS_KEY };
+        yield* memoryInstructions === undefined
+          ? client.session.instructions.entry.remove(entry)
+          : client.session.instructions.entry.put({ ...entry, value: memoryInstructions });
+        state.memoryInstructions = memoryInstructions;
       }
     });
 

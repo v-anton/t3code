@@ -49,9 +49,12 @@ export function useScopedSettings<T = UnifiedSettings>(
   return useMergedSettings(target?.settings ?? DEFAULT_SERVER_SETTINGS, selector);
 }
 
-export function useScopedSettingsMixed(keys: readonly (keyof ServerSettings)[]): boolean {
+export function useScopedSettingsMixed(
+  keys: readonly (keyof ServerSettings)[],
+  field?: SettingField,
+): boolean {
   const { targets } = useSettingsScope();
-  return scopedSettingsAreMixed(targets, keys);
+  return scopedSettingsAreMixed(targets, keys, field);
 }
 
 export function useScopedSettingSource(keys: readonly (keyof ServerSettings)[]) {

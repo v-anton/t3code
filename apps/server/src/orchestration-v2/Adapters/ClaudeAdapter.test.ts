@@ -222,6 +222,7 @@ interface ClaudeTurnOptions {
   readonly inlineContextLength?: number;
   readonly createdBy?: ProviderAdapter.ProviderAdapterTurnMessage["createdBy"];
   readonly creationSource?: ProviderAdapter.ProviderAdapterTurnMessage["creationSource"];
+  readonly memory?: AdapterHarness.StartTurnOptions["memory"];
 }
 
 // A Claude home holding a saved conversation for each id, so resumeThread accepts them.
@@ -331,6 +332,7 @@ const makeClaudeHarness = Effect.fn("ClaudeAdapter.test.makeHarness")(function* 
         ...opts.appThread,
       };
       return {
+        ...opts.memory,
         appThread,
         threadId: appThread.id,
         runId,
@@ -755,6 +757,38 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     });
     assert.isUndefined(bare.plugins);
     assert.isNull(bare.extraArgs?.["plugin-dir"]);
+  });
+
+  it("turns Claude's own memory off only while T3 Code's memory replaces it", () => {
+    const optionsWith = (
+      memory: Pick<
+        Parameters<typeof ClaudeAdapter.makeClaudeQueryOptions>[0],
+        "memoryEnabled" | "memoryManifest" | "nativeMemoryMode"
+      >,
+      environment: NodeJS.ProcessEnv = {},
+    ) =>
+      ClaudeAdapter.makeClaudeQueryOptions({
+        modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+        nativeThreadId: "native-memory",
+        resume: false,
+        cwd: "/workspace",
+        mcpServers: { "t3-code": { type: "http", url: "http://127.0.0.1/mcp" } },
+        environment,
+        settings: AUTO_COMPACT_CLAUDE_SETTINGS,
+        ...memory,
+      });
+    const autoMemory = (options: ReturnType<typeof optionsWith>) =>
+      options.env?.CLAUDE_CODE_DISABLE_AUTO_MEMORY;
+    const on = { memoryEnabled: true, memoryManifest: "MEMORY INDEX" } as const;
+
+    assert.deepEqual(
+      optionsWith({ memoryManifest: "MEMORY INDEX", nativeMemoryMode: "t3-authoritative" }),
+      optionsWith({}),
+    );
+    assert.isUndefined(autoMemory(optionsWith({ ...on, nativeMemoryMode: "bridge" })));
+    const replaced = { ...on, nativeMemoryMode: "t3-authoritative" } as const;
+    assert.equal(autoMemory(optionsWith(replaced)), "1");
+    assert.equal(autoMemory(optionsWith(replaced, { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "0" })), "0");
   });
 
   it("makes a resumed Claude session wait for its MCP servers before the first request", () => {
@@ -4364,6 +4398,33 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
         yield* h.steerTurn(turn, "also check $HOME/cache and $unknown-skill");
         assert.equal(h.claude.offers()[1]?.priority, "next");
       }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("sends memory hints with the message and leaves the system prompt alone", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness({ modelSelection: CLAUDE_TEST_RESTART_MODEL_SELECTION });
+      const memory = { memoryEnabled: true, memoryManifest: "MEMORY INDEX" };
+      for (const memoryHints of [undefined, "<t3_memory_hint>pnpm</t3_memory_hint>", undefined]) {
+        yield* h.startTurn("Install it", {
+          memory: { ...memory, ...(memoryHints === undefined ? {} : { memoryHints }) },
+        });
+        yield* h.finishTurn();
+      }
+      assert.lengthOf(h.claude.openedInputs(), 1);
+      const { systemPrompt } = h.claude.latestOptions()!;
+      assert.include((systemPrompt as { readonly append?: string }).append, "MEMORY INDEX");
+      assert.deepEqual(
+        h.claude.offers().map(({ message }) => message.content),
+        [
+          "Install it",
+          [
+            { type: "text", text: "<t3_memory_hint>pnpm</t3_memory_hint>" },
+            { type: "text", text: "Install it" },
+          ],
+          "Install it",
+        ],
+      );
+    }).pipe(Effect.provide(layerAdapterTest)),
   );
 
   it.effect("sends a leading path as literal text without disabling slash commands", () =>

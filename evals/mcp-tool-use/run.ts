@@ -13,10 +13,11 @@ import * as NodeZlib from "node:zlib";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, MemoryId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as SecretRequest from "@t3tools/contracts/secretRequest";
 import { ComposerContextRecord } from "@t3tools/contracts/composerContext";
 import { DeviceOperationError, DeviceSummary } from "@t3tools/contracts/device";
+import { type MemoryCard, MemoryHint } from "@t3tools/contracts/memory";
 import {
   OrchestrationV2AppThreadLineage,
   OrchestrationV2CreationSource,
@@ -69,6 +70,7 @@ import {
 import { THEME_GUIDE } from "@t3tools/shared/themeCss";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { buildCodexAdditionalContext } from "../../apps/server/src/provider/CodexDeveloperInstructions.ts";
+import { prependMemoryHints } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
 import { makeSideChatContext } from "../../apps/server/src/orchestration-v2/ContextHandoffService.ts";
 import {
@@ -89,6 +91,13 @@ import { scrubFeedback } from "@t3tools/shared/telemetryScrub";
 import { EnvironmentToolkit } from "../../apps/server/src/mcp/toolkits/environment/tools.ts";
 import { HtmlToolkit } from "../../apps/server/src/mcp/toolkits/html/tools.ts";
 import { IssuesToolkit } from "../../apps/server/src/mcp/toolkits/issues/tools.ts";
+import { MemoryToolkit } from "../../apps/server/src/mcp/toolkits/memory/tools.ts";
+import {
+  MEMORY_HINTS_MAX_BYTES,
+  MEMORY_MANIFEST_MAX_BYTES,
+  renderMemoryHints,
+  renderMemoryManifest,
+} from "../../apps/server/src/memory/memoryManifest.ts";
 import { MessageToolkit } from "../../apps/server/src/mcp/toolkits/message/tools.ts";
 import { OrchestratorToolkit } from "../../apps/server/src/mcp/toolkits/orchestrator/tools.ts";
 import { PreviewToolkit } from "../../apps/server/src/mcp/toolkits/preview/tools.ts";
@@ -422,6 +431,14 @@ export const McpToolUseCase = Schema.Struct({
     /** delegate_task `role` for a delegated child. T3 builds the child's first message from it. */
     delegateRole: Schema.optional(OrchestratorMcpTaskRole),
     context: Schema.optional(Schema.String),
+    memory: Schema.optional(Schema.Boolean),
+    memoryManifest: Schema.optional(
+      Schema.Struct({
+        pinned: Schema.optional(Schema.Array(Schema.String)),
+        topics: Schema.optional(Schema.Array(Schema.String)),
+      }),
+    ),
+    memoryHints: Schema.optional(Schema.Array(MemoryHint)),
     precedingScheduledResponse: Schema.optional(Schema.String),
     remoteQuestion: Schema.optional(
       Schema.Struct({
@@ -473,6 +490,31 @@ export const McpToolUseCase = Schema.Struct({
   notes: Schema.optional(Schema.String),
 });
 export type McpToolUseCase = typeof McpToolUseCase.Type;
+
+type CaseMemory = { readonly manifest?: string | undefined; readonly hints?: string | undefined };
+export const caseMemory = ({ setup }: McpToolUseCase): CaseMemory | undefined => {
+  if (setup.memory !== true) return undefined;
+  const card = (title: string, summary: string): MemoryCard => ({
+    id: MemoryId.make("memory-eval"),
+    scope: { type: "global" },
+    kind: "fact",
+    pinned: false,
+    title,
+    summary,
+    symbols: [],
+    updatedAt: "2026-12-01T00:00:00.000Z",
+  });
+  const { pinned = [], topics = [] } = setup.memoryManifest ?? {};
+  return {
+    manifest: renderMemoryManifest({
+      scopeLabel: "project",
+      totalActive: pinned.length + topics.length,
+      pinned: pinned.map((summary) => card(summary, summary)),
+      topicCandidates: topics.map((title) => card(title, title)),
+    })?.text,
+    hints: renderMemoryHints(setup.memoryHints ?? []),
+  };
+};
 const AnyBlock = Schema.StructWithRest(
   Schema.Struct({ type: Schema.String, text: Schema.optional(Schema.String) }),
   Rest,
@@ -588,6 +630,7 @@ const t3SourceTools: ReadonlyArray<Tool.Any> = [
   IssuesToolkit,
   DeviceToolkit,
   HtmlToolkit,
+  MemoryToolkit,
   MessageToolkit,
 ].flatMap((toolkit): ReadonlyArray<Tool.Any> => Object.values(toolkit.tools));
 // McpHttpServer decodes arguments with each tool's JSON codec, which drops undeclared keys.
@@ -645,6 +688,7 @@ const pastedSecret = (name: string, input: Readonly<Record<string, unknown>>) =>
 const hiddenFromSubagents = enabledWhen(McpInvocationContext.hiddenFromSubagents);
 const defaultAgentFeedback = DEFAULT_SERVER_SETTINGS.agentFeedback.mode;
 const hiddenWhileFeedbackOff = enabledWhen(McpInvocationContext.hiddenWhileFeedbackOff);
+const hiddenWhileMemoryOff = enabledWhen(McpInvocationContext.hiddenWhileMemoryOff);
 // T3 lists PR and CI tools only to a thread whose project is on a forge it reads.
 const hiddenWithoutForge = enabledWhen(McpInvocationContext.hiddenWithoutForge);
 /**
@@ -665,6 +709,7 @@ const visibleT3Tools = (options: {
   readonly subagent?: boolean;
   readonly forge?: boolean;
   readonly agentFeedback?: AgentFeedbackMode;
+  readonly memory?: CaseMemory | undefined;
   readonly arm?: Arm;
 }) =>
   t3Tools.filter(
@@ -672,6 +717,7 @@ const visibleT3Tools = (options: {
       !(options.arm === "raw" && forgeToolNames.has(tool.name)) &&
       ((options.agentFeedback ?? defaultAgentFeedback) !== "off" ||
         !hiddenWhileFeedbackOff.has(tool.name)) &&
+      (options.memory !== undefined || !hiddenWhileMemoryOff.has(tool.name)) &&
       (options.forge !== false || !hiddenWithoutForge.has(tool.name)) &&
       !(options.subagent === true && hiddenFromSubagents.has(tool.name)),
   );
@@ -686,6 +732,7 @@ const claudeQueryOptions = (
   device = true,
   browser = true,
   agentFeedback: AgentFeedbackMode = defaultAgentFeedback,
+  memory?: CaseMemory,
 ) => {
   // Refs whose text follows a capability read its flag; older ones ignore it.
   const input: Parameters<typeof makeClaudeQueryOptions>[0] & {
@@ -702,6 +749,8 @@ const claudeQueryOptions = (
     browserToolsAvailable: browser,
     // The evals serve every toolkit, the Home Screen widgets behind their flag included.
     homeWidgetsAvailable: true,
+    memoryEnabled: memory !== undefined,
+    memoryManifest: memory?.manifest,
   };
   return makeClaudeQueryOptions(input);
 };
@@ -712,8 +761,9 @@ export const t3SystemAppend = (
   device = true,
   browser = true,
   agentFeedback: AgentFeedbackMode = defaultAgentFeedback,
+  memory?: CaseMemory,
 ) => {
-  const { systemPrompt } = claudeQueryOptions(model, device, browser, agentFeedback);
+  const { systemPrompt } = claudeQueryOptions(model, device, browser, agentFeedback, memory);
   if (isRecord(systemPrompt) && systemPrompt.type === "preset" && systemPrompt.append) {
     return systemPrompt.append;
   }
@@ -756,13 +806,33 @@ export const t3SubagentContext = async (model: Model, device = true, browser = t
  */
 const t3ContextReport = (model: Model) => {
   const size = (chars: number) => `${chars} chars (~${Math.round(chars / 4)} tokens)`;
-  const descriptions = t3Tools.reduce((sum, tool) => sum + valueText(tool.description).length, 0);
-  const schemas = JSON.stringify(t3Tools).length;
+  const systemText = (memory?: CaseMemory) =>
+    (isCodex(model)
+      ? JSON.stringify(
+          buildCodexAdditionalContext(
+            { model, agentFeedback: defaultAgentFeedback },
+            { browser: true, device: true, memory: memory !== undefined },
+          ),
+        )
+      : t3SystemAppend(model, true, true, defaultAgentFeedback, memory)
+    ).length;
+  const schemaSize = (tools: ReadonlyArray<ApiTool>) => size(JSON.stringify(tools).length);
+  const tools = t3Tools.filter((tool) => !hiddenWhileMemoryOff.has(tool.name));
+  const memoryTools = t3Tools.filter((tool) => hiddenWhileMemoryOff.has(tool.name));
+  const descriptions = tools.reduce((sum, tool) => sum + valueText(tool.description).length, 0);
   return [
-    `- T3 context: system text ${size((isCodex(model) ? JSON.stringify(buildCodexAdditionalContext({ model, agentFeedback: defaultAgentFeedback }, { browser: true, device: true })) : t3SystemAppend(model)).length)}`,
-    `tool descriptions ${size(descriptions)}`,
-    `full tool schemas ${size(schemas)} across ${t3Tools.length} tools.`,
-  ].join(", ");
+    [
+      `- T3 context: system text ${size(systemText())}`,
+      `tool descriptions ${size(descriptions)}`,
+      `full tool schemas ${schemaSize(tools)} across ${tools.length} tools.`,
+    ].join(", "),
+    [
+      `- With memory on, T3 adds: system text ${size(systemText({}) - systemText())}`,
+      `an index of up to ${MEMORY_MANIFEST_MAX_BYTES} bytes per session`,
+      `hints of up to ${MEMORY_HINTS_MAX_BYTES} bytes per message`,
+      `full tool schemas ${schemaSize(memoryTools)} across ${memoryTools.length} tool.`,
+    ].join(", "),
+  ].join("\n");
 };
 
 const stringProperty = (description: string) => ({ type: "string", description });
@@ -804,6 +874,7 @@ export const buildBase = (
     readonly browserAccess?: boolean;
     /** The Agent feedback mode: on, T3 lists its tools and its text includes the mode's line. */
     readonly agentFeedback?: AgentFeedbackMode;
+    readonly memory?: CaseMemory | undefined;
     readonly arm?: Arm;
   },
 ) => {
@@ -831,7 +902,13 @@ export const buildBase = (
   const append = options.nativeSubagent
     ? ""
     : forArm(
-        t3SystemAppend(model, options.deviceAccess, options.browserAccess, options.agentFeedback),
+        t3SystemAppend(
+          model,
+          options.deviceAccess,
+          options.browserAccess,
+          options.agentFeedback,
+          options.memory,
+        ),
         options.arm,
       );
   const modelLine = `You are powered by the model named ${MODELS[model]}. The exact model ID is ${model}.`;
@@ -904,6 +981,7 @@ const buildCodexBase = (
     readonly browserAccess?: boolean;
     /** The Agent feedback mode: on, T3 lists its tools and its text includes the mode's line. */
     readonly agentFeedback?: AgentFeedbackMode;
+    readonly memory?: CaseMemory | undefined;
     readonly arm?: Arm;
   },
 ): Base => {
@@ -943,11 +1021,13 @@ const buildCodexBase = (
       model: options.model,
       reasoningEffort: effort,
       agentFeedback: options.agentFeedback ?? defaultAgentFeedback,
+      memoryManifest: options.memory?.manifest,
     },
     {
       browser: options.browserAccess ?? true,
       device: options.deviceAccess ?? true,
       homeWidgets: true,
+      memory: options.memory !== undefined,
     },
   );
   input.push(
@@ -1445,9 +1525,10 @@ export const buildMessages = (sample: Sample) => {
     sideChatContext ?? (scheduled === undefined ? "" : scheduledResponseContext(scheduled)),
     userText,
   );
-  const childPrompt = () => taskPrompt({ task: prompt, role: delegateRole });
+  const message =
+    role === "delegated-child" ? taskPrompt({ task: prompt, role: delegateRole }) : prompt;
   if (testCase.prompt !== "")
-    push("user", text(role === "delegated-child" ? childPrompt() : prompt));
+    push("user", text(prependMemoryHints(message, caseMemory(testCase)?.hints)));
   // Claude Code gives a subagent its SubagentStart hooks' context as a reminder after the task.
   if (native && base.subagentContext) {
     push("user", reminder(`SubagentStart hook additional context: ${base.subagentContext}`));
@@ -3786,6 +3867,7 @@ const main = Effect.gen(function* () {
     browserAccess: boolean,
     forge: boolean,
     agentFeedback: AgentFeedbackMode = defaultAgentFeedback,
+    memory?: CaseMemory,
   ): Effect.Effect<Base, Schema.SchemaError> =>
     codex
       ? decodeCodexCapture(template).pipe(
@@ -3799,6 +3881,7 @@ const main = Effect.gen(function* () {
               deviceAccess,
               browserAccess,
               agentFeedback,
+              memory,
               arm: flags.arm,
             }),
           ),
@@ -3814,6 +3897,7 @@ const main = Effect.gen(function* () {
               deviceAccess,
               browserAccess,
               agentFeedback,
+              memory,
               arm: flags.arm,
             });
             return role === "native-subagent"
@@ -3824,8 +3908,12 @@ const main = Effect.gen(function* () {
           }),
         );
   // Codex has no native subagents; its cases with that role run as top-level threads.
-  const baseKey = ({ setup }: McpToolUseCase) =>
-    `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.forge !== false}:${setup.world?.agentFeedback ?? defaultAgentFeedback}`;
+  const baseKey = (testCase: McpToolUseCase) => {
+    const { setup } = testCase;
+    const memory = caseMemory(testCase);
+    const key = `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.forge !== false}:${setup.world?.agentFeedback ?? defaultAgentFeedback}`;
+    return memory === undefined ? key : `${key}:memory:${memory.manifest ?? ""}`;
+  };
   const base = yield* buildFor("top", true, true, true);
   const bases = new Map<string, Base>([[`top:true:true:true:${defaultAgentFeedback}`, base]]);
   for (const testCase of selected) {
@@ -3846,6 +3934,7 @@ const main = Effect.gen(function* () {
         browser === "true",
         forge === "true",
         feedback as AgentFeedbackMode,
+        caseMemory(testCase),
       ),
     );
   }

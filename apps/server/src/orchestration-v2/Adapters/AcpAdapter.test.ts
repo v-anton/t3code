@@ -3336,6 +3336,37 @@ describe("AcpAdapter", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("sends the memory index once per native context, and hints with their message", () =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("acp-memory");
+      const threadId = ThreadId.make("thread-acp-memory");
+      yield* setMcpSession({ id: "memory", threadId, instanceId });
+      const acp = yield* openAcpHarness({ instanceId, threadId });
+      const send = (text: string, memory?: AdapterHarness.StartTurnOptions["memory"]) =>
+        acp.thread
+          .turn(text, memory === undefined ? {} : { memory })
+          .pipe(Effect.map(() => promptText(acp.controller().prompts().at(-1))));
+      const memory = { memoryEnabled: true, memoryManifest: "MEMORY INDEX: use /goal here" };
+      const memoryHints = "<t3_memory_hint>Use /goal here</t3_memory_hint>";
+
+      assert.notInclude(yield* send("Say hi"), "t3_memory");
+      const first = yield* send("Install it", { ...memory, memoryHints });
+      assert.include(first, "`t3_memory`");
+      assert.include(first, "MEMORY INDEX");
+      assert.include(first, "<user_request>\n<t3_memory_hint>");
+      assert.notInclude(first, " /goal", "a remembered command must not run");
+      assert.equal(yield* send("Test it", memory), "Test it");
+      assert.isTrue((yield* send("/repro-skill", { ...memory, memoryHints })).startsWith("/repro"));
+
+      yield* acp.controller().emitSessionUpdate(u.compact("compact-memory", "completed"));
+      yield* acp.harness.awaitEventOf(
+        "provider_thread.updated",
+        (event) => event.sessionScoped === true,
+      );
+      assert.include(yield* send("Go on", { ...memory, memoryManifest: "NEW INDEX" }), "NEW INDEX");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("does not resend delivered T3 instructions when the native session is reopened", () =>
     Effect.gen(function* () {
       const open = (initialNativeThreadId?: string) =>

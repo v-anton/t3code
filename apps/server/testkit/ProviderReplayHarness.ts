@@ -24,6 +24,7 @@ import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSour
 import * as CheckpointStore from "../src/checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../src/config.ts";
 import * as McpSessionRegistryTestkit from "../src/mcp/McpSessionRegistry.testkit.ts";
+import * as MemoryDeliveryService from "../src/memory/MemoryDeliveryService.ts";
 import * as SqlitePersistence from "../src/persistence/Sqlite.ts";
 import * as ManagedPolicy from "../src/policy/ManagedPolicy.ts";
 import * as PreviewAgentActivity from "../src/preview/PreviewAgentActivity.ts";
@@ -222,6 +223,7 @@ export interface ProviderReplayLayerOptions {
    * orchestrator offers. It is a reference, so the layer's type cannot name it.
    */
   readonly continuationRequests?: Layer.Layer<never>;
+  readonly memoryDelivery?: MemoryDeliveryService.MemoryDeliveryService["Service"];
 }
 
 export function runOrchestratorV2ProviderReplayScenario<
@@ -349,6 +351,9 @@ export function layerWithRegistry<Error>(
   const layerContinuationRequests =
     options.continuationRequests ?? ProviderContinuationRequests.layer;
   const layerLeaves = Layer.mergeAll(
+    options.memoryDelivery === undefined
+      ? Layer.empty
+      : Layer.succeed(MemoryDeliveryService.MemoryDeliveryService, options.memoryDelivery),
     registryLayer.pipe(
       Layer.provide(Layer.merge(layerContinuationRequests, layerMcpProviderSessions)),
     ),

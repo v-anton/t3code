@@ -97,6 +97,7 @@ export type T3McpToolSummaryAction =
   | "html-render"
   | "send-to-user"
   | "feedback"
+  | "memory"
   | "tool-search";
 
 export interface T3McpToolDefinition {
@@ -487,6 +488,11 @@ const T3_MCP_TOOL_DEFINITIONS = {
   html_render: tool(["Render", "Rendering", "Rendered", "an HTML page"], "html-render"),
   send_to_user: tool(["Send", "Sending", "Sent", "a message"], "send-to-user"),
   t3_feedback: tool(["Write", "Writing", "Wrote", "T3 feedback"], "feedback"),
+  t3_memory: tool(["Use", "Using", "Used", "memory"], "memory"),
+  t3_memory_search: tool(["Search", "Searching", "Searched", "memory"], "memory"),
+  t3_memory_get: tool(["Read", "Reading", "Read", "memory"], "memory"),
+  t3_memory_save: tool(["Save", "Saving", "Saved", "a memory"], "memory"),
+  t3_memory_forget: tool(["Forget", "Forgetting", "Forgot", "a memory"], "memory"),
   tool_search: tool(["Search", "Searching", "Searched", "T3 tools"], "tool-search"),
 } satisfies Record<string, T3McpToolDefinition>;
 
@@ -568,6 +574,7 @@ const asSummaryInput = (input: unknown): SummaryInput | undefined =>
 const ACTION_TOOLS: Readonly<Record<string, (action: string) => string | undefined>> = {
   preview_act: (action) => `preview_${action}`,
   t3_queue: (action) => `t3_queue_${action}`,
+  t3_memory: (action) => `t3_memory_${action}`,
   t3_pending_request: (action) => `t3_pending_request_${action}`,
   t3_thread_transfer: (action) =>
     ({ fork: "t3_thread_fork", merge_back: "t3_thread_merge_back", status: "t3_thread_transfers" })[

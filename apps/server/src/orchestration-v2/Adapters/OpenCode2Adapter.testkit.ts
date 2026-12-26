@@ -104,6 +104,12 @@ const operationOf = (
       input: { sessionID: entry[1], key: entry[2], ...(body as object) },
     };
   }
+  if (entry !== null && method === "DELETE") {
+    return {
+      type: "session.instructions.entry.remove",
+      input: { sessionID: entry[1], key: entry[2] },
+    };
+  }
   if (method === "GET" && path === "/api/skill") return { type: "skill.list", input: query };
   if (session !== null) {
     const [, sessionID, rest = ""] = session;

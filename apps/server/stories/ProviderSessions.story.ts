@@ -1,6 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
+import { ProviderSessionId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as Effect from "effect/Effect";
 
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 
@@ -106,6 +109,82 @@ describe("Spec: Provider Sessions", () => {
         assert.equal(errorItem.failure.retryable, false);
         assert.deepEqual(errorItem.retry, retry);
       }),
+    );
+  });
+
+  it.effect("renews a thread's memory index only when its native context lost it", () => {
+    let renewals = 0;
+    let lost = false;
+    const story = Story.make({
+      name: "session-memory-index",
+      providers: { codex: { driver: "codex", scriptResumeThread: true } },
+      memoryDelivery: {
+        prepareSession: () => Effect.succeed({}),
+        prepareTurn: () =>
+          Effect.sync(() => {
+            if (lost) renewals += 1;
+            lost = false;
+            return { memoryEnabled: true, memoryManifest: `index ${renewals}` };
+          }),
+        invalidateProviderThread: () =>
+          Effect.sync(() => {
+            lost = true;
+          }),
+      },
+    });
+    const t1 = Thread.ref("memory-index");
+    const turnCarries = (text: string, memoryManifest: string) => [
+      Story.call(Provider.startTurn, { threadId: t1, text, memoryManifest }),
+      Story.succeed(Provider.startTurn),
+      Story.emit(Provider.turnRunning(t1)),
+    ];
+    return story(
+      Story.when(Thread.create(t1)),
+      Story.when(Thread.send(t1, "one")),
+      ...turnCarries("one", "index 0"),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.when(Thread.send(t1, "two")),
+      ...turnCarries("two", "index 0"),
+      Story.emit(
+        Provider.turnItem(t1, {
+          id: "compaction-1",
+          type: "compaction",
+          driver: ProviderDriverKind.make("codex"),
+          status: "completed",
+        }),
+      ),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.when(Thread.send(t1, "three")),
+      ...turnCarries("three", "index 1"),
+      Story.emit(Provider.turnCompleted(t1)),
+
+      Story.when(Thread.rollback(t1, 2, { restoreFiles: false })),
+      Story.call(Provider.rollbackThread, { threadId: t1 }),
+      Story.succeed(Provider.rollbackThread),
+      Story.when(Thread.send(t1, "four")),
+      ...turnCarries("four", "index 2"),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.emit(Provider.streamEnded(t1)),
+
+      Story.when(Thread.send(t1, "five")),
+      Story.call(Provider.resumeThread, { threadId: t1 }),
+      Story.succeed(Provider.resumeThread),
+      ...turnCarries("five", "index 2"),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.emit(Provider.streamEnded(t1)),
+      Story.when(Thread.send(t1, "six")),
+      Story.call(Provider.resumeThread, { threadId: t1 }),
+      Story.fail(
+        Provider.resumeThread,
+        ({ driver, providerThreadId }) =>
+          new ProviderAdapter.ProviderAdapterResumeThreadError({
+            driver,
+            providerSessionId: ProviderSessionId.make("story-session"),
+            providerThreadId,
+          }),
+      ),
+      Story.call(Provider.startTurn, { threadId: t1, text: /six/, memoryManifest: "index 3" }),
+      Story.succeed(Provider.startTurn),
     );
   });
 });

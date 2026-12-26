@@ -507,6 +507,30 @@ import {
   HomeWidgetListResult,
 } from "./homeWidget.ts";
 import {
+  MemoryExportMarkdownRpcInput,
+  MemoryExportMarkdownRpcResult,
+  MemoryGetRpcInput,
+  MemoryGetRpcResult,
+  MemoryImportNativeRpcInput,
+  MemoryImportNativeRpcResult,
+  MemoryListRpcInput,
+  MemoryListRpcResult,
+  MemoryMarkReviewedRpcInput,
+  MemoryMarkReviewedRpcResult,
+  MemoryRetractRpcInput,
+  MemoryRetractRpcResult,
+  MemoryRpcError,
+  MemorySaveRpcInput,
+  MemorySaveRpcResult,
+  MemorySearchRpcInput,
+  MemorySearchRpcResult,
+  MemoryThreadOptOutGetInput,
+  MemoryThreadOptOutResult,
+  MemoryThreadOptOutSetInput,
+  MemoryUpdateRpcInput,
+  MemoryUpdateRpcResult,
+} from "./memory.ts";
+import {
   SecretRequestAnswerInput,
   SecretRequestError,
   SecretStorePastedInput,
@@ -721,6 +745,18 @@ export const WS_METHODS = {
   workflowsGetDefinition: "workflows.getDefinition",
   workflowsSaveDefinition: "workflows.saveDefinition",
   workflowsDeleteDefinition: "workflows.deleteDefinition",
+
+  memoryList: "memory.list",
+  memorySearch: "memory.search",
+  memoryGet: "memory.get",
+  memorySave: "memory.save",
+  memoryUpdate: "memory.update",
+  memoryRetract: "memory.retract",
+  memoryMarkReviewed: "memory.markReviewed",
+  memoryImportNative: "memory.importNative",
+  memoryExportMarkdown: "memory.exportMarkdown",
+  memoryGetThreadOptOut: "memory.getThreadOptOut",
+  memorySetThreadOptOut: "memory.setThreadOptOut",
 
   scheduledTasksSubscribe: "scheduledTasks.subscribe",
   homeWidgetsSubscribe: "homeWidgets.subscribe",
@@ -2685,6 +2721,72 @@ const WsWorkflowsDeleteDefinitionRpc = Rpc.make(WS_METHODS.workflowsDeleteDefini
   error: EnvironmentAuthorizationError,
 });
 
+const WsMemoryListRpc = Rpc.make(WS_METHODS.memoryList, {
+  payload: MemoryListRpcInput,
+  success: MemoryListRpcResult,
+  error: Schema.Union([MemoryRpcError, EnvironmentAuthorizationError]),
+});
+
+const WsMemorySearchRpc = Rpc.make(WS_METHODS.memorySearch, {
+  payload: MemorySearchRpcInput,
+  success: MemorySearchRpcResult,
+  error: Schema.Union([MemoryRpcError, EnvironmentAuthorizationError]),
+});
+
+const WsMemoryGetRpc = Rpc.make(WS_METHODS.memoryGet, {
+  payload: MemoryGetRpcInput,
+  success: MemoryGetRpcResult,
+  error: Schema.Union([MemoryRpcError, EnvironmentAuthorizationError]),
+});
+
+const WsMemorySaveRpc = Rpc.make(WS_METHODS.memorySave, {
+  payload: MemorySaveRpcInput,
+  success: MemorySaveRpcResult,
+  error: Schema.Union([MemoryRpcError, EnvironmentAuthorizationError]),
+});
+
+const WsMemoryUpdateRpc = Rpc.make(WS_METHODS.memoryUpdate, {
+  payload: MemoryUpdateRpcInput,
+  success: MemoryUpdateRpcResult,
+  error: Schema.Union([MemoryRpcError, EnvironmentAuthorizationError]),
+});
+
+const WsMemoryRetractRpc = Rpc.make(WS_METHODS.memoryRetract, {
+  payload: MemoryRetractRpcInput,
+  success: MemoryRetractRpcResult,
+  error: Schema.Union([MemoryRpcError, EnvironmentAuthorizationError]),
+});
+
+const WsMemoryMarkReviewedRpc = Rpc.make(WS_METHODS.memoryMarkReviewed, {
+  payload: MemoryMarkReviewedRpcInput,
+  success: MemoryMarkReviewedRpcResult,
+  error: Schema.Union([MemoryRpcError, EnvironmentAuthorizationError]),
+});
+
+const WsMemoryImportNativeRpc = Rpc.make(WS_METHODS.memoryImportNative, {
+  payload: MemoryImportNativeRpcInput,
+  success: MemoryImportNativeRpcResult,
+  error: Schema.Union([MemoryRpcError, EnvironmentAuthorizationError]),
+});
+
+const WsMemoryExportMarkdownRpc = Rpc.make(WS_METHODS.memoryExportMarkdown, {
+  payload: MemoryExportMarkdownRpcInput,
+  success: MemoryExportMarkdownRpcResult,
+  error: Schema.Union([MemoryRpcError, EnvironmentAuthorizationError]),
+});
+
+const WsMemoryGetThreadOptOutRpc = Rpc.make(WS_METHODS.memoryGetThreadOptOut, {
+  payload: MemoryThreadOptOutGetInput,
+  success: MemoryThreadOptOutResult,
+  error: Schema.Union([MemoryRpcError, EnvironmentAuthorizationError]),
+});
+
+const WsMemorySetThreadOptOutRpc = Rpc.make(WS_METHODS.memorySetThreadOptOut, {
+  payload: MemoryThreadOptOutSetInput,
+  success: MemoryThreadOptOutResult,
+  error: Schema.Union([MemoryRpcError, EnvironmentAuthorizationError]),
+});
+
 const WsScheduledTasksSubscribeRpc = Rpc.make(WS_METHODS.scheduledTasksSubscribe, {
   payload: ScheduledTaskListInput,
   success: ScheduledTaskListResult,
@@ -2906,6 +3008,17 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkflowsGetDefinitionRpc,
   WsWorkflowsSaveDefinitionRpc,
   WsWorkflowsDeleteDefinitionRpc,
+  WsMemoryListRpc,
+  WsMemorySearchRpc,
+  WsMemoryGetRpc,
+  WsMemorySaveRpc,
+  WsMemoryUpdateRpc,
+  WsMemoryRetractRpc,
+  WsMemoryMarkReviewedRpc,
+  WsMemoryImportNativeRpc,
+  WsMemoryExportMarkdownRpc,
+  WsMemoryGetThreadOptOutRpc,
+  WsMemorySetThreadOptOutRpc,
   WsScheduledTasksSubscribeRpc,
   WsHomeWidgetsSubscribeRpc,
   WsHomeWidgetsDeleteRpc,

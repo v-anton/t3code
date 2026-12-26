@@ -20,6 +20,13 @@ const SECTIONS = [
       { id: "SettingsVoice", label: "Voice" },
     ],
   },
+  {
+    title: "Agents",
+    rows: [
+      { id: "SettingsMemory", label: "Memory" },
+      { id: "SettingsLabs", label: "Labs" },
+    ],
+  },
   { title: "Code", rows: [{ id: "SettingsProjectOverview", label: "Projects" }] },
   {
     title: "Server settings",
@@ -51,6 +58,8 @@ describe("filterSettingsSections", () => {
     { query: "vibration", expected: [["Interface", ["Chat"]]] },
     { query: "haptics", expected: [["Interface", ["Chat"]]] },
     { query: "opening threads", expected: [["Interface", ["Chat"]]] },
+    { query: "remember", expected: [["Agents", ["Memory", "Labs"]]] },
+    { query: "auto-capture", expected: [["Agents", ["Labs"]]] },
     { query: "read aloud", expected: [["Interface", ["Voice"]]] },
     {
       query: "server settings",

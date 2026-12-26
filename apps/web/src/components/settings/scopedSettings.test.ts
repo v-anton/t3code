@@ -25,6 +25,7 @@ import {
   planScopedSettingsPatch,
   resolveScopedSettingsTargets,
   scopedSettingsAreMixed,
+  scopedSettingSource,
   scopedSettingsSource,
   selectScopedSettingsEnvironments,
 } from "./scopedSettings";
@@ -606,6 +607,73 @@ describe("scoped settings writes", () => {
     expect(
       listProjectOverrides([writingOverride("custom")], ["sourceControlWritingStyle"], writingRow),
     ).toEqual([{ environmentId: server.environmentId, projectId }]);
+  });
+
+  it("keeps a project's own memory switch, and leaves the other memory settings to the environment", () => {
+    const target = (settings: ServerSettings) => {
+      const resolved = resolveScopedSettingsTargets(checkout, [
+        environment("Server", { settings }),
+      ])[0]!;
+      return {
+        enabled: resolved.settings.memory.enabled,
+        cap: resolved.settings.memory.dailyExtractCap,
+        source: scopedSettingSource(resolved, settings, "memory", "enabled"),
+        overrides: listProjectOverrides(
+          [environment("Server", { settings })],
+          ["memory"],
+          "enabled",
+        ).length,
+      };
+    };
+    const initial: ServerSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      memory: { ...DEFAULT_SERVER_SETTINGS.memory, dailyExtractCap: 7 },
+      projectSettingsOverrides: { [projectId]: { defaultAutoPull: true } },
+    };
+    const turnOn = planScopedSettingsPatch(
+      checkout,
+      [environment("Server", { settings: initial })],
+      { memory: { enabled: true } },
+    );
+    expect(turnOn.unavailableReason).toBeNull();
+    expect(turnOn.serverWrites[0]?.patch).toEqual({
+      projectSettingsOverrides: { [projectId]: { defaultAutoPull: true, memoryEnabled: true } },
+    });
+
+    const on = applyServerSettingsPatch(initial, turnOn.serverWrites[0]!.patch);
+    expect(on.memory.enabled).toBe(false);
+    expect(target(on)).toEqual({ enabled: true, cap: 7, source: "project", overrides: 1 });
+
+    const reset = planScopedSettingsClear(
+      checkout,
+      [environment("Server", { settings: on })],
+      ["memoryEnabled"],
+      "enabled",
+    );
+    const inherited = applyServerSettingsPatch(on, reset.serverWrites[0]!.patch);
+    expect(inherited.projectSettingsOverrides).toEqual({ [projectId]: { defaultAutoPull: true } });
+    expect(target(inherited)).toEqual({
+      enabled: false,
+      cap: 7,
+      source: "environment",
+      overrides: 0,
+    });
+
+    const pinnedOff = applyServerSettingsPatch(
+      initial,
+      planScopedSettingsPatch(checkout, [environment("Server", { settings: initial })], {
+        memory: { enabled: false },
+      }).serverWrites[0]!.patch,
+    );
+    expect(target(pinnedOff)).toMatchObject({ enabled: false, source: "project", overrides: 1 });
+
+    const environmentWide = planScopedSettingsPatch(
+      checkout,
+      [environment("Server", { settings: initial })],
+      { memory: { enabled: true, dailyExtractCap: 9 } },
+    );
+    expect(environmentWide.serverWrites).toEqual([]);
+    expect(environmentWide.unavailableReason).toContain("environment-wide");
   });
 
   it("never substitutes an environment-default write for an invalid scope", () => {

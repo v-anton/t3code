@@ -20,6 +20,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import { resolveHostCliCommand } from "../cli/invocation.ts";
 import * as ServerConfig from "../config.ts";
+import * as MemoryService from "../memory/MemoryService.ts";
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DatabaseMaintenance from "./DatabaseMaintenance.ts";
@@ -61,6 +62,7 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
   const settings = yield* ServerSettings.ServerSettingsService;
+  const memory = yield* Effect.serviceOption(MemoryService.MemoryService);
   const config = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -254,6 +256,13 @@ const make = Effect.gen(function* () {
       Effect.logWarning("Orchestration history compaction failed", { cause }),
     ),
   );
+  const retainMemories = Option.match(memory, {
+    onNone: () => Effect.void,
+    onSome: ({ runRetention }) =>
+      runRetention({ archiveAfterDays: 180, purgeAfterDays: 30 }).pipe(
+        Effect.catch((cause) => Effect.logWarning("Memory retention failed", { cause })),
+      ),
+  });
   const lastCompactedAt = yield* fs.readFileString(compactedAtPath).pipe(
     Effect.map(Number),
     Effect.orElseSucceed(() => Number.NaN),
@@ -269,7 +278,8 @@ const make = Effect.gen(function* () {
   yield* forkParked(
     Effect.sleep(firstCompactionDelay).pipe(
       Effect.andThen(
-        compact.pipe(
+        retainMemories.pipe(
+          Effect.andThen(compact),
           Effect.andThen(publishStatus),
           Effect.repeat(Schedule.spaced(COMPACTION_INTERVAL)),
         ),

@@ -170,6 +170,7 @@ import { Composer, insertComposerCitation, useComposerQuoteLocked } from "./Comp
 import { useThreadContentInsets, useTimelineEmbedWidth } from "./embedWidth.ts";
 import { GitOverviewScreen } from "./git/GitOverviewScreen.tsx";
 import { useThreadGitMenu } from "./git/useThreadGitMenu.ts";
+import { useThreadMemorySwitch } from "./useThreadMemorySwitch.ts";
 import { useThreadTitleMenu } from "./useThreadTitleMenu.ts";
 import { LinkedThreadScreen } from "./LinkedThreadScreen.tsx";
 import { threadLinkStep } from "./messageLinks.ts";
@@ -766,6 +767,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   }
   const showBackgroundWork = useCallback(() => setAccessory("background"), []);
   const hideAccessory = useCallback(() => setAccessory(null), []);
+  const memorySwitch = useThreadMemorySwitch(inspectorPreview ? null : shell);
   const activityMenuItems = [
     ...(canShowSideChats
       ? [
@@ -816,6 +818,16 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
           },
         ]
       : []),
+    ...(memorySwitch === null
+      ? []
+      : [
+          {
+            id: memorySwitch.id,
+            title: memorySwitch.title,
+            icon: "brain",
+            onPress: () => void memorySwitch.run(),
+          },
+        ]),
     ...(linkedPullRequests > 0 && !hasLinkedPullRequestOverflow
       ? [
           {

@@ -37,6 +37,8 @@ import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
+import * as McpToolExposure from "../mcp/McpToolExposure.ts";
+import * as MemoryService from "../memory/MemoryService.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import {
   CLAUDE_PROVIDER,
@@ -211,6 +213,7 @@ const layerIdentityAndStores = Layer.mergeAll(
   ProjectionStoreV2.layer,
   PendingSettleScripts.layer,
   ThreadSearch.layer,
+  MemoryService.layer,
   PreviewManager.layer,
   PreviewBrowser.layer,
   PreviewAutomationBroker.layer,
@@ -315,7 +318,7 @@ const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
 
 const utf8Bytes = (text: string) => Buffer.byteLength(text, "utf8");
 
-const claudeSystemAppend = () => {
+const claudeSystemAppend = (memoryManifest?: string) => {
   const { systemPrompt } = makeClaudeQueryOptions({
     modelSelection: {
       instanceId: ProviderInstanceId.make(CLAUDE_PROVIDER),
@@ -325,19 +328,24 @@ const claudeSystemAppend = () => {
     resume: false,
     cwd: null,
     mcpServers: { "t3-code": { type: "http", url: "http://127.0.0.1/mcp" } },
+    memoryEnabled: memoryManifest !== undefined,
+    memoryManifest,
   });
   return typeof systemPrompt === "object" && "append" in systemPrompt ? systemPrompt.append : "";
 };
 
-const codexAdditionalContext = () =>
+const codexContextEntries = (memoryManifest?: string) =>
   Object.values(
     buildCodexAdditionalContext(
-      { model: "gpt-6.1-sol", modelName: "GPT-6.1 Sol", reasoningEffort: "high" },
-      { browser: true, device: true },
+      {
+        model: "gpt-6.1-sol",
+        modelName: "GPT-6.1 Sol",
+        reasoningEffort: "high",
+        memoryManifest,
+      },
+      { browser: true, device: true, memory: memoryManifest !== undefined },
     ),
-  )
-    .map((entry) => entry.value)
-    .join("");
+  ).map((entry) => entry.value);
 
 it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
   // Claude Code loads these tools up front instead of behind ToolSearch, outside this budget.
@@ -364,17 +372,17 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
       const mcp = yield* McpServer.McpServer;
       const measured = {
         claudeSystemAppendBytes: utf8Bytes(claudeSystemAppend()),
-        codexAdditionalContextBytes: utf8Bytes(codexAdditionalContext()),
+        codexAdditionalContextBytes: utf8Bytes(codexContextEntries().join("")),
         // The model sees these fields. outputSchema and annotations are protocol metadata.
         mcpToolListJsonBytes: utf8Bytes(
           JSON.stringify(
             mcp.tools
-              // No agent in a thread is offered these, so they cost no agent any context.
               .filter(({ annotations }) => {
                 const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
                 return (
                   enabledWhen !== McpInvocationContext.hiddenFromThreads &&
-                  enabledWhen !== McpInvocationContext.linkedCallersOnly
+                  enabledWhen !== McpInvocationContext.linkedCallersOnly &&
+                  enabledWhen !== McpInvocationContext.hiddenWhileMemoryOff
                 );
               })
               .map(({ tool }) => ({
@@ -392,4 +400,60 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
       ).toEqual(budget);
     }),
   );
+
+  it.effect("t3_memory stays hidden, deferred, and small enough to turn on", () =>
+    Effect.gen(function* () {
+      const mcp = yield* McpServer.McpServer;
+      const memoryTools = mcp.tools.filter(
+        ({ annotations }) =>
+          Context.getOrUndefined(annotations, McpSchema.EnabledWhen) ===
+          McpInvocationContext.hiddenWhileMemoryOff,
+      );
+      expect(memoryTools.map(({ tool }) => tool.name)).toEqual(["t3_memory"]);
+      const { tool } = memoryTools[0]!;
+      expect(tool._meta?.["anthropic/alwaysLoad"]).toBeUndefined();
+      const advertised = {
+        name: tool.name,
+        description: tool.description ?? "",
+        inputSchema: tool.inputSchema,
+      };
+      expect(utf8Bytes(JSON.stringify(advertised))).toBeLessThanOrEqual(1_400);
+
+      const searchWith = (memoryOn: boolean) =>
+        McpToolExposure.make(
+          () =>
+            mcp.tools
+              .filter(
+                ({ annotations }) =>
+                  memoryOn ||
+                  Context.getOrUndefined(annotations, McpSchema.EnabledWhen) !==
+                    McpInvocationContext.hiddenWhileMemoryOff,
+              )
+              .map((entry) => ({
+                name: entry.tool.name,
+                description: entry.tool.description ?? "",
+                inputSchema: entry.tool.inputSchema,
+              })),
+          () => Effect.void,
+        ).search("session", "memory", { mode: "deferred-proxy" });
+      const found = yield* searchWith(true);
+      expect(found.tools).toEqual([advertised]);
+      expect(utf8Bytes(JSON.stringify(found))).toBeLessThanOrEqual(2_000);
+      expect((yield* searchWith(false)).tools).toEqual([]);
+    }),
+  );
+
+  it("turning memory on adds at most 950 bytes to each agent's fixed context", () => {
+    const largestManifest = "m".repeat(650);
+    const claudeAdded =
+      utf8Bytes(claudeSystemAppend(largestManifest)) - utf8Bytes(claudeSystemAppend());
+    const codexEntries = codexContextEntries(largestManifest);
+    const codexAdded = utf8Bytes(codexEntries.join("")) - utf8Bytes(codexContextEntries().join(""));
+    expect(claudeAdded).toBeGreaterThan(650);
+    expect(claudeAdded).toBeLessThanOrEqual(950);
+    expect(codexAdded).toBeGreaterThan(650);
+    expect(codexAdded).toBeLessThanOrEqual(950);
+    // Codex cuts a longer entry short.
+    for (const entry of codexEntries) expect(utf8Bytes(entry)).toBeLessThanOrEqual(4_000);
+  });
 });

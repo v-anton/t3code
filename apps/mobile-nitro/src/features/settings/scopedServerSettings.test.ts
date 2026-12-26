@@ -83,6 +83,35 @@ describe("scopedServerSettings", () => {
     ]);
   });
 
+  it("switches memory for only one project, and keeps environment memory settings out of it", () => {
+    const targetsWith = (overrides: Partial<ServerSettings>) =>
+      resolveMobileSettingsTargets(
+        [{ environmentId: envA, label: "Studio", serverConfig: makeConfig(overrides) }],
+        [{ environmentId: envA, id: proj1 }],
+      );
+    const targets = targetsWith({});
+    expect(planMobileScopedSettingsPatch(targets, true, { memory: { enabled: true } })).toEqual([
+      {
+        environmentId: envA,
+        patch: { projectSettingsOverrides: { [proj1]: { memoryEnabled: true } } },
+      },
+    ]);
+    expect(
+      planMobileScopedSettingsPatch(targets, true, {
+        memory: { enabled: true, autoExtractEnabled: true },
+      }),
+    ).toEqual([]);
+
+    const switched = targetsWith({
+      projectSettingsOverrides: { [proj1]: { memoryEnabled: true } },
+    });
+    expect(switched[0]?.settings.memory.enabled).toBe(true);
+    expect(switched[0]?.sources.memoryEnabled).toBe("project");
+    expect(planMobileScopedSettingsClear(switched, ["memoryEnabled"])).toEqual([
+      { environmentId: envA, patch: { projectSettingsOverrides: { [proj1]: null } } },
+    ]);
+  });
+
   it("detects mixed settings and cross-environment auto-settle mismatches", () => {
     const envs = [
       {

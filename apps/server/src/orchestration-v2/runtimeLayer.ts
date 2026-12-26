@@ -7,6 +7,8 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as OrchestrationCommandReceipts from "../persistence/OrchestrationCommandReceipts.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
+import * as MemoryDeliveryService from "../memory/MemoryDeliveryService.ts";
+import * as MemoryService from "../memory/MemoryService.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as McpAppRequests from "../mcpApps/McpAppRequests.ts";
 import * as McpSignInNotices from "../mcp/McpSignInNotices.ts";
@@ -439,6 +441,9 @@ const layerLeaves = Layer.mergeAll(
   TextGeneration.layer.pipe(Layer.provide(ProviderInstallationGate.layer)),
   // Terminal launch restores through it, so turn start still runs setup.
   layerThreadWorktreeRestore,
+  MemoryDeliveryService.layer.pipe(
+    Layer.provide(Layer.mergeAll(MemoryService.layer, ProjectionStore.layer, ProjectStore.layer)),
+  ),
 );
 
 export const layer = layerCore.pipe(Layer.provideMerge(layerLeaves));

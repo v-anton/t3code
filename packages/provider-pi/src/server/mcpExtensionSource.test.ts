@@ -93,7 +93,10 @@ describe("Pi orchestration prompt section", () => {
       ],
     },
   ])("appends guidance $name", async ({ events }) => {
-    const bridge = await loadMcpBridge({ browserToolsAvailable: true });
+    const bridge = await loadMcpBridge({
+      browserToolsAvailable: true,
+      memoryInstructions: "MEMORY INDEX",
+    });
     const hook = bridge.handlers.get("before_agent_start")!;
     for (const event of events) {
       const result = await hook(event, { ui: { notify: assert.fail } });
@@ -102,13 +105,13 @@ describe("Pi orchestration prompt section", () => {
       assert.include(result!.systemPrompt, "orchestrator_capabilities");
       assert.include(result!.systemPrompt, PULL_REQUEST_LINKING_INSTRUCTIONS);
       assert.include(result!.systemPrompt, "## T3 Code browser");
-      const withoutBrowser = await loadMcpBridge();
-      assert.notInclude(
-        (await withoutBrowser.handlers.get("before_agent_start")!(event, {
-          ui: { notify: assert.fail },
-        }))!.systemPrompt,
-        "## T3 Code browser",
-      );
+      assert.isTrue(result!.systemPrompt.endsWith("\n\nMEMORY INDEX"));
+      const bare = await loadMcpBridge();
+      const { systemPrompt } = (await bare.handlers.get("before_agent_start")!(event, {
+        ui: { notify: assert.fail },
+      }))!;
+      assert.notInclude(systemPrompt, "## T3 Code browser");
+      assert.notMatch(systemPrompt, /memory|undefined/i);
       const sections = {};
       await hook(
         { systemPrompt: "base", systemPromptOptions: { sections } },
@@ -119,7 +122,10 @@ describe("Pi orchestration prompt section", () => {
   });
 
   it("routes delegation according to the active Pi tools on each turn", async () => {
-    const bridge = await loadMcpBridge({ activatesOnRegistration: true });
+    const bridge = await loadMcpBridge({
+      activatesOnRegistration: true,
+      memoryInstructions: "MEMORY INDEX",
+    });
     const sections: Record<string, string> = {};
     const start = () =>
       bridge.handlers.get("before_agent_start")!(
@@ -129,6 +135,8 @@ describe("Pi orchestration prompt section", () => {
     assert.isUndefined(await start());
     assert.include(sections.t3_code_orchestration, t3CodeOrchestrationSections(false)[0]!);
     assert.include(sections.t3_code_orchestration, PULL_REQUEST_LINKING_INSTRUCTIONS);
+    assert.notInclude(sections.t3_code_orchestration, "MEMORY INDEX");
+    assert.equal(sections.t3_code_memory, "MEMORY INDEX");
 
     bridge.restoreActiveTools([...bridge.getActiveTools(), "subagent"]);
     await start();

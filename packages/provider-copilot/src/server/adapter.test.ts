@@ -30,6 +30,7 @@ const MODEL = { instanceId: ProviderInstanceId.make("copilot-test"), model: "aut
 
 const open = (options: {
   readonly runtimeMode?: RuntimeMode;
+  readonly memory?: AdapterHarness.OpenHarnessOptions["memory"];
   readonly onSend?: (session: FakeCopilotSession, message: CopilotMessageOptions) => void;
 }) =>
   Effect.gen(function* () {
@@ -39,6 +40,7 @@ const open = (options: {
       cwd: CWD,
       model: "auto",
       ...(options.runtimeMode === undefined ? {} : { runtimeMode: options.runtimeMode }),
+      ...(options.memory === undefined ? {} : { memory: options.memory }),
     });
     return { copilot, harness, thread: yield* harness.ensureThread() };
   });
@@ -876,6 +878,56 @@ describe("CopilotAdapter", () => {
           assert.include(sent[1]?.prompt, "REVIEW INSTRUCTIONS");
           assert.equal(sent[1]?.displayPrompt, "Please $review this");
           assert.equal(sent[2]?.prompt, "Pay $unknown nothing");
+        }),
+      ),
+    );
+
+    it.effect("hands Copilot's stored memories to T3 Code, or turns its memory off", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const captured: Array<unknown> = [];
+          const sent: Array<CopilotMessageOptions> = [];
+          const memory = {
+            memoryEnabled: true,
+            memoryManifest: "MEMORY INDEX",
+            onNativeMemoryCapture: (memory: unknown) =>
+              Effect.sync(() => void captured.push(memory)),
+          };
+          const bridge = yield* open({
+            memory: { ...memory, nativeMemoryMode: "bridge" },
+            onSend: (session, message) => {
+              sent.push(message);
+              session.reply(message, "ok");
+            },
+          });
+          yield* bridge.thread.turn("Install it", {
+            memory: { memoryHints: "<t3_memory_hint>pnpm</t3_memory_hint>" },
+          });
+          assert.equal(sent[0]?.prompt, "<t3_memory_hint>pnpm</t3_memory_hint>\n\nInstall it");
+          assert.equal(sent[0]?.displayPrompt, "Install it");
+          const { state, systemMessage } = bridge.copilot.session.options;
+          assert.include(JSON.stringify(systemMessage), "MEMORY INDEX");
+          const stored = {
+            subject: "imports",
+            fact: "Import from subpaths.",
+            citations: "AGENTS.md:4",
+            reason: "No barrels.",
+          };
+          yield* Effect.promise(async () =>
+            state?.memory?.storeMemory?.(stored as never, undefined as never),
+          );
+          assert.deepEqual(captured, [stored]);
+
+          const replaced = yield* open({
+            memory: { ...memory, nativeMemoryMode: "t3-authoritative" },
+          });
+          yield* replaced.thread.turn("Install it");
+          assert.deepEqual(replaced.copilot.session.options.state?.memory, { enabled: false });
+
+          const off = yield* open({});
+          yield* off.thread.turn("Install it");
+          assert.isUndefined(off.copilot.session.options.state?.memory?.storeMemory);
+          assert.notInclude(JSON.stringify(off.copilot.session.options.systemMessage), "t3_memory");
         }),
       ),
     );

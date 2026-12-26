@@ -156,6 +156,14 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`recurring`,
     msg({ context: "settings search keyword" })`webhook`,
   ],
+  SettingsMemory: [
+    msg("Memories"),
+    msg({ context: "settings search keyword" })`remember`,
+    msg({ context: "settings search keyword" })`recall`,
+    msg({ context: "settings search keyword" })`forget`,
+    msg({ context: "settings search keyword" })`preferences`,
+    msg({ context: "settings search keyword" })`knowledge`,
+  ],
   SettingsProjectOverview: [
     msg({ context: "settings search keyword" })`project`,
     msg({ context: "settings search keyword" })`overview`,
@@ -272,6 +280,13 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`clone cache`,
     msg({ context: "settings search keyword" })`background compaction`,
     msg("Delete old tool calls"),
+    msg("Universal memory"),
+    msg("Auto-capture from finished threads"),
+    msg("Daily auto-capture limit"),
+    msg("Agents' own memory"),
+    msg("Export read-only Markdown"),
+    msg({ context: "settings search keyword" })`memories`,
+    msg({ context: "settings search keyword" })`remember`,
   ],
   SettingsEnvironmentMaintenance: [
     msg({ context: "settings search keyword" })`updates`,
