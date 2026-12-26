@@ -18,6 +18,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { modelSelectionCommandType } from "@t3tools/shared/model";
 import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
+import { pathLimit } from "@t3tools/shared/capabilityProfile";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -38,6 +39,8 @@ import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
+import { ELSEWHERE } from "../../../orchestration-v2/CapabilityLimit.ts";
+import * as ToolFailures from "../../ToolFailures.ts";
 import { ThreadToolkit } from "./tools.ts";
 
 function cutQueuedText(text: string, limit: number) {
@@ -186,8 +189,13 @@ const threadGroupsOn = McpInvocationContext.McpInvocationContext.pipe(
   ),
 );
 
-/** Archiving a thread takes its side chats along, so the dry run asks about them too. */
+/**
+ * Archiving a thread, or bringing it back, takes its side chats along. The agent's own thread is
+ * archived after its turn, too late to say no.
+ */
 const sideChatsUnderProfile = Effect.fnUntraced(function* (threadId: ThreadId | undefined) {
+  const { profiled } = yield* McpInvocationContext.McpInvocationContext;
+  if (profiled === undefined) return {};
   const { projection, ...context } = yield* readThread(threadId, ["contextTransfers"]);
   for (const { type, sourceThreadId, targetThreadId } of projection.contextTransfers) {
     if (type !== "fork" || sourceThreadId !== projection.thread.id) continue;
@@ -199,6 +207,15 @@ const sideChatsUnderProfile = Effect.fnUntraced(function* (threadId: ThreadId | 
     }
   }
   return {};
+});
+
+const forksHere = Effect.fnUntraced(function* (threadId: ThreadId | undefined) {
+  const { profiled } = yield* McpInvocationContext.McpInvocationContext;
+  if (profiled?.workspace === undefined || pathLimit(profiled.ceiling) === undefined) return {};
+  const { projection } = yield* readThread(threadId);
+  return projection.thread.worktreePath === profiled.workspace.worktreePath
+    ? {}
+    : yield* ToolFailures.profileRefusal(ELSEWHERE, "workspace_paths");
 });
 
 export const layer = McpToolAccess.toLayer("orchestration", ThreadToolkit, {
@@ -256,67 +273,70 @@ export const layer = McpToolAccess.toLayer("orchestration", ThreadToolkit, {
       };
     }),
   ),
-  t3_thread_transfer: McpToolAccess.either(
-    (input) => input.action === "status",
-    McpToolAccess.reads((input) =>
-      Effect.gen(function* () {
-        const { projection } = yield* readThread(input.threadId, ["contextTransfers"]);
-        return {
-          transfers: projection.contextTransfers.map(
-            ({ id, sourceThreadId, targetThreadId, status }) => ({
-              id,
-              sourceThreadId,
-              targetThreadId,
-              status,
-            }),
-          ),
-        };
-      }),
-    ),
-    McpToolAccess.writesThreads(
-      (input) => [input.threadId, input.targetThreadId],
-      (input) =>
+  t3_thread_transfer: McpToolAccess.withFacts(
+    McpToolAccess.either(
+      (input) => input.action === "status",
+      McpToolAccess.reads((input) =>
         Effect.gen(function* () {
-          const sourcePoint = input.sourcePoint ?? { type: "latest_stable" as const };
-          const { threads, projection } = yield* readThread(input.threadId);
-          const commandId = yield* newCommandId();
-          if (input.action === "merge_back") {
-            const targetThreadId = yield* required(input.targetThreadId, "targetThreadId");
-            yield* readThread(targetThreadId);
+          const { projection } = yield* readThread(input.threadId, ["contextTransfers"]);
+          return {
+            transfers: projection.contextTransfers.map(
+              ({ id, sourceThreadId, targetThreadId, status }) => ({
+                id,
+                sourceThreadId,
+                targetThreadId,
+                status,
+              }),
+            ),
+          };
+        }),
+      ),
+      McpToolAccess.writesThreads(
+        (input) => [input.threadId, input.targetThreadId],
+        (input) =>
+          Effect.gen(function* () {
+            const sourcePoint = input.sourcePoint ?? { type: "latest_stable" as const };
+            const { threads, projection } = yield* readThread(input.threadId);
+            const commandId = yield* newCommandId();
+            if (input.action === "merge_back") {
+              const targetThreadId = yield* required(input.targetThreadId, "targetThreadId");
+              yield* readThread(targetThreadId);
+              const result = yield* threads
+                .dispatch({
+                  type: "thread.merge_back",
+                  commandId,
+                  sourceThreadId: projection.thread.id,
+                  targetThreadId,
+                  sourcePoint,
+                  createdBy: "agent",
+                  creationSource: "mcp",
+                })
+                .pipe(Effect.mapError(dispatchFailure));
+              return { sequence: result.sequence, targetThreadId };
+            }
+            const targetThreadId = ThreadId.make(`${commandId}:fork`);
+            const title = firstLineTitle(input.title);
             const result = yield* threads
               .dispatch({
-                type: "thread.merge_back",
+                type: "thread.fork",
                 commandId,
                 sourceThreadId: projection.thread.id,
                 targetThreadId,
                 sourcePoint,
+                ...(title === undefined ? {} : { title }),
                 createdBy: "agent",
                 creationSource: "mcp",
               })
               .pipe(Effect.mapError(dispatchFailure));
             return { sequence: result.sequence, targetThreadId };
-          }
-          const targetThreadId = ThreadId.make(`${commandId}:fork`);
-          const title = firstLineTitle(input.title);
-          const result = yield* threads
-            .dispatch({
-              type: "thread.fork",
-              commandId,
-              sourceThreadId: projection.thread.id,
-              targetThreadId,
-              sourcePoint,
-              ...(title === undefined ? {} : { title }),
-              createdBy: "agent",
-              creationSource: "mcp",
-            })
-            .pipe(Effect.mapError(dispatchFailure));
-          return { sequence: result.sequence, targetThreadId };
-        }),
-      {
-        possible: ["start-work", "other-threads"],
-        of: (input) => (input.action === "fork" ? "start-work" : "other-threads"),
-      },
+          }),
+        {
+          possible: ["start-work", "other-threads"],
+          of: (input) => (input.action === "fork" ? "start-work" : "other-threads"),
+        },
+      ),
     ),
+    (input) => (input.action === "fork" ? forksHere(input.threadId) : Effect.succeed({})),
   ),
   t3_thread_configure: McpToolAccess.withFacts(
     McpToolAccess.either(
@@ -544,6 +564,7 @@ export const layer = McpToolAccess.toLayer("orchestration", ThreadToolkit, {
         const { threads, projection, caller } = yield* readThread(input.threadId);
         const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
         const byOwnAgent = caller?.id === projection.thread.id;
+        if (input.action === "archive") yield* sideChatsUnderProfile(input.threadId);
         if (input.action === "settle" || (input.action === "archive" && byOwnAgent)) {
           return yield* threads
             .closeThread({ ...common, action: input.action, byOwnAgent })
@@ -581,7 +602,9 @@ export const layer = McpToolAccess.toLayer("orchestration", ThreadToolkit, {
       }),
     ),
     (input) =>
-      input.action === "archive" ? sideChatsUnderProfile(input.threadId) : Effect.succeed({}),
+      input.action === "archive" || input.action === "unarchive"
+        ? sideChatsUnderProfile(input.threadId)
+        : Effect.succeed({}),
   ),
   t3_thread_group: writesThread((input) =>
     Effect.gen(function* () {

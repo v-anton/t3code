@@ -2,6 +2,7 @@ import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import {
   type CapabilityProfileOption,
   capabilityProfilesForChoice,
+  T3_TOOLS_HELP,
   T3_TOOLS_LABEL,
   threadCapabilityProfileOptions,
 } from "@t3tools/client-runtime/capability-profile-choices";
@@ -693,6 +694,13 @@ function OptionsCardView(props: { readonly state: OptionsState; readonly bottomI
           </Fragment>
         ))}
       </View>
+      {t3Tools === null ? null : (
+        <View layout={{ paddingLeft: 6, paddingRight: 6 }}>
+          <Text fontSize={13} color={theme.secondary}>
+            {m(T3_TOOLS_HELP)}
+          </Text>
+        </View>
+      )}
     </View>
   );
 }

@@ -20087,7 +20087,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (shell !== null) {
         yield* refuseAboveDispatchModeLimit(command, threadId, shell);
       }
-      if ((yield* CapabilityLimit) !== undefined) {
+      // A typed result goes only to the caller's own run, so no profile refuses it.
+      if (command.type !== "run.output.submit" && (yield* CapabilityLimit) !== undefined) {
         for (const changedId of [threadId, ...cascadeIds]) {
           const changed = yield* findThread(changedId);
           if (changed !== null) yield* refuseOutsideCapabilityLimit(command, changed);

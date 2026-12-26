@@ -1,7 +1,11 @@
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { expect, it } from "@effect/vitest";
-import { CommandId, EventId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, EventId, NodeId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { CapabilityProfile } from "@t3tools/contracts/capabilityProfile";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ServerSettingsError } from "@t3tools/contracts/settings";
 import * as Context from "effect/Context";
@@ -15,6 +19,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as McpServer from "effect/ai/McpServer";
 
+import * as PersistenceFixtures from "../../testkit/PersistenceFixtures.ts";
 import * as ToolServices from "../../testkit/ToolServices.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -180,22 +185,70 @@ const layerEveryProjectOnForge = Layer.effect(
   ),
 );
 
+const SEEDED_AT = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
+
 const seedThread = (
   threadId: ThreadId,
   capabilityProfiles: ReadonlyArray<CapabilityProfile>,
-  worktreePath: string | null = null,
+  over: Partial<OrchestrationV2AppThread> = {},
 ) =>
   Effect.flatMap(ProjectionStore.ProjectionStoreV2, (projections) =>
     projections.apply({
       id: EventId.make(`created:${threadId}`),
       type: "thread.created",
       threadId,
-      occurredAt: DateTime.makeUnsafe("2026-01-01T00:00:00.000Z"),
+      occurredAt: SEEDED_AT,
       payload: {
         ...McpToolAccessTestkit.idleThreadProjection(McpToolAccessTestkit.liveThreadShell(threadId))
           .thread,
         capabilityProfiles,
-        worktreePath,
+        ...over,
+      },
+    }),
+  );
+
+const seedRun = (threadId: ThreadId, over: Partial<OrchestrationV2Run> = {}) =>
+  Effect.flatMap(ProjectionStore.ProjectionStoreV2, (projections) =>
+    projections.apply(
+      PersistenceFixtures.runEvent(
+        `run:${threadId}`,
+        "run.created",
+        PersistenceFixtures.makeRun(threadId, RunId.make(`run:${threadId}`), SEEDED_AT, {
+          status: "running",
+          ...over,
+        }),
+      ),
+    ),
+  );
+
+/** A child task of a thread, as `delegate_task` leaves it. */
+const seedTask = (threadId: ThreadId, childThreadId: ThreadId) =>
+  Effect.flatMap(ProjectionStore.ProjectionStoreV2, (projections) =>
+    projections.apply({
+      id: EventId.make(`task:${childThreadId}`),
+      type: "subagent.updated",
+      threadId,
+      occurredAt: SEEDED_AT,
+      payload: {
+        id: NodeId.make(`node:${childThreadId}`),
+        threadId,
+        runId: null,
+        parentNodeId: NodeId.make(`node:${threadId}`),
+        origin: "app_owned",
+        createdBy: "agent",
+        driver: ProviderDriverKind.make("codex"),
+        providerInstanceId: instanceId,
+        providerThreadId: null,
+        childThreadId,
+        nativeTaskRef: null,
+        prompt: "Look",
+        title: null,
+        model: "gpt-5",
+        status: "running",
+        result: null,
+        startedAt: null,
+        completedAt: null,
+        updatedAt: SEEDED_AT,
       },
     }),
   );
@@ -382,7 +435,7 @@ it.live("a change of profile holds from the next call of a session that is alrea
     const unreadable = yield* Ref.make<Effect.Effect<boolean, ServerSettingsError>>(
       Effect.succeed(false),
     );
-    const { services } = yield* serveTools(Effect.flatten(Ref.get(unreadable)));
+    const { services } = yield* serveTools(Effect.flatten(Ref.get(unreadable)), layerLiveThreads);
     const threads = Context.get(services, ThreadManagement.ThreadManagementService);
     const threadId = ThreadId.make("thread:changing-profile");
     yield* seedThread(threadId, []).pipe(Effect.provide(services));
@@ -406,14 +459,14 @@ it.live("a change of profile holds from the next call of a session that is alrea
     yield* setProfiles("lift", []);
     expect(yield* delegates).toBe(true);
 
+    yield* seedRun(threadId, { outputSchema: { type: "object" } }).pipe(Effect.provide(services));
     const readFails = new ServerSettingsError({ settingsPath: "s.json", operation: "read-file" });
     for (const state of [Effect.succeed(true), Effect.fail(readFails)]) {
       yield* Ref.set(unreadable, state);
       expect(yield* delegates).toBe(false);
       const reading = yield* call("t3_project_list", {});
       expect(textOf(reading)).toContain("check that T3 Code's settings.json is valid");
-      const submitted = yield* call("t3_submit_output", { json: "{}" });
-      expect(refusedByProfile(submitted)).toBe(false);
+      expect(textOf(yield* call("t3_submit_output", { json: "{}" }))).toContain("runId");
     }
   }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -498,7 +551,8 @@ it.live("a dry run sees what a call's arguments would have refused", () =>
     }
 
     const inWorktreeId = ThreadId.make("thread:dry-run-worktree");
-    yield* seedThread(inWorktreeId, [], "/a/worktree").pipe(Effect.provide(services));
+    const worktreePath = "/a/worktree";
+    yield* seedThread(inWorktreeId, [], { worktreePath }).pipe(Effect.provide(services));
     const inWorktree = yield* openSession(services, inWorktreeId);
     const workspaceStrategy = { type: "worktree", baseRef: "main" };
     for (const [args, verdict] of [
@@ -516,6 +570,15 @@ it.live("a dry run sees what a call's arguments would have refused", () =>
       );
     }
 
+    const startedId = ThreadId.make("thread:dry-run-started");
+    const launchedFrom = { threadId };
+    yield* seedThread(startedId, [], { worktreePath, launchedFrom }).pipe(Effect.provide(services));
+    const fork = { action: "fork", threadId: startedId };
+    expect(yield* dryRun("t3_thread_transfer", fork)).toMatchObject({
+      verdict: "denied",
+      decidedBy: "workspace_paths",
+    });
+
     yield* limitCodex({ preset: "implementer" });
     expect(yield* dryRun("delegate_task", there)).toMatchObject({
       verdict: "unknown",
@@ -527,7 +590,7 @@ it.live("a dry run sees what a call's arguments would have refused", () =>
     const setProfiles = (id: ThreadId, capabilityProfiles: Array<CapabilityProfile>) =>
       threads.dispatch({
         type: "thread.capability-profiles.set",
-        commandId: CommandId.make(`profiles:${id}`),
+        commandId: CommandId.make(`profiles:${id}:${capabilityProfiles.length}`),
         threadId: id,
         capabilityProfiles,
       });
@@ -547,13 +610,34 @@ it.live("a dry run sees what a call's arguments would have refused", () =>
     const archive = { action: "archive", threadId: inWorktreeId };
     expect(yield* dryRun("t3_thread_organize", archive)).toMatchObject({ verdict: "allowed" });
     yield* setProfiles(sideChatId, []);
-    expect(yield* dryRun("t3_thread_organize", archive)).toMatchObject({
+    yield* seedRun(inWorktreeId).pipe(Effect.provide(services));
+    yield* seedTask(inWorktreeId, startedId).pipe(Effect.provide(services));
+    yield* setProfiles(startedId, [{ preset: "implementer" }]);
+    const stop = { threadId: inWorktreeId, stop: true };
+    expect(yield* dryRun("t3_thread_interrupt", stop)).toMatchObject({ verdict: "allowed" });
+    yield* setProfiles(startedId, []);
+    for (const [session, tool, args] of [
+      [call, "t3_thread_organize", archive],
+      [call, "t3_thread_organize", { ...archive, action: "unarchive" }],
+      [inWorktree.call, "t3_thread_organize", { action: "archive" }],
+      [call, "t3_thread_interrupt", stop],
+    ] as const) {
+      const foretold = yield* session("t3_tool_check", { tool, arguments: args });
+      expect(foretold.result?.structuredContent, encodeJson(args)).toMatchObject({
+        verdict: "denied",
+        decidedBy: "tool_profile",
+      });
+      expect(refusedByProfile(yield* session(tool, args)), encodeJson(args)).toBe(true);
+    }
+    const { runs: working } = yield* threads.getThreadRecords(inWorktreeId, ["runs"]);
+    expect(working.map(({ status }) => status)).not.toContain("cancelled");
+
+    yield* limitCodex({ preset: "reviewer" });
+    const itsOwnIdThere = { environmentId: "environment:box", threadId, message: "Look" };
+    expect(yield* dryRun("t3_thread_send", itsOwnIdThere)).toMatchObject({
       verdict: "denied",
       decidedBy: "tool_profile",
     });
-    expect(refusedByProfile(yield* call("t3_thread_organize", archive))).toBe(true);
-
-    yield* limitCodex({ preset: "reviewer" });
     expect(yield* dryRun("schedule_task", { "": true })).toMatchObject({
       verdict: "denied",
       decidedBy: "tool_profile",

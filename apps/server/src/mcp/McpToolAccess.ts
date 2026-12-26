@@ -630,12 +630,14 @@ const assertWithinProfile = Effect.fnUntraced(function* (
   const scope = yield* McpInvocationContext.McpInvocationContext;
   if (scope.profiled === undefined) return;
   const { ceiling } = scope.profiled;
-  const effect = effects.of(params as never, scope.thread?.threadId);
+  const isElsewhere = namesLinkedEnvironment(scope, params);
+  // A thread there is not the caller's own, whatever its id.
+  const effect = effects.of(params as never, isElsewhere ? undefined : scope.thread?.threadId);
   const decision = decideCapability(ceiling, { ...tool, effects: [effect] });
   if (!decision.allowed) return yield* ToolFailures.profileRefusal(decision.message);
   if (pathLimit(ceiling) === undefined) return;
   if (effects.handsOverFiles?.(params as never) === true) return yield* filesHandedOver;
-  if (effect !== "read" && namesLinkedEnvironment(scope, params)) return yield* outsideEnvironment;
+  if (effect !== "read" && isElsewhere) return yield* outsideEnvironment;
   const { workspace } = scope.profiled;
   if (workspace !== undefined && effects.startsElsewhere?.(params as never, workspace) === true) {
     return yield* ToolFailures.profileRefusal(ELSEWHERE, "workspace_paths");
