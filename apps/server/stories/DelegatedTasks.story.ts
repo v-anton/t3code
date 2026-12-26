@@ -457,6 +457,42 @@ describe("Spec: Delegated Tasks Waiting On The User", () => {
       );
     },
   );
+
+  it.effect.each<{
+    readonly ending: string;
+    readonly end: (parent: ThreadId, child: ThreadId) => Steps;
+  }>([
+    {
+      ending: "its parent disposed",
+      end: (parent, child) => [
+        Story.when(Thread.disposeDelegated(parent, child)),
+        Story.when(Thread.card(child, "link-the-box", { type: "link", status: "pending" })),
+        noticeStatuses(parent, "link-the-box", []),
+      ],
+    },
+    {
+      ending: "that was interrupted",
+      end: (_, child) => [
+        Story.when(Thread.interrupt(child)),
+        Story.call(Provider.interruptTurn, { threadId: child }),
+        Story.succeed(Provider.interruptTurn),
+        Story.emit(Provider.turnInterrupted(child)),
+        Story.runs(child, ["interrupted"]),
+      ],
+    },
+  ])("tells the parent nothing more of a task $ending, also not of a link card", ({ end }) => {
+    const parent = Thread.ref("user-wait-parent");
+    const child = Thread.ref("user-wait-child");
+    return story(
+      Story.runningTurn(parent, "delegate a deploy"),
+      Story.when(Thread.delegate(parent, "deploy", { as: child, completionWake: "always" })),
+      Story.turnStarts(child, /deploy/),
+      Story.when(Thread.card(child, "link-the-vps", { type: "link", status: "pending" })),
+      noticeStatuses(parent, "link-the-vps", ["queued"]),
+      end(parent, child),
+      noticeStatuses(parent, "link-the-vps", ["cancelled"]),
+    );
+  });
 });
 
 describe("Regressions: Delegated Completion & Restart Recovery", () => {

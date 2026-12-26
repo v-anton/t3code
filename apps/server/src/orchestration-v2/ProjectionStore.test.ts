@@ -56,6 +56,7 @@ import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
+import { loadPendingUserRequests, pendingUserRequests } from "./pendingUserRequests.ts";
 import {
   buildBoundedThreadProjection,
   decodeThreadHistoryCursor,
@@ -9699,6 +9700,112 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         1,
       );
     }),
+  );
+
+  it.effect.each<{
+    readonly since: string;
+    readonly later?: Partial<ReturnType<typeof makeRun>>;
+    readonly prompt?: Partial<ReturnType<typeof makeMessage>>;
+    readonly asks: ReadonlyArray<string>;
+  }>([
+    { since: "nothing", asks: ["secret", "link"] },
+    {
+      since: "a run that is still working",
+      later: { status: "running" },
+      asks: ["secret", "link"],
+    },
+    { since: "a completed run", later: { status: "completed" }, asks: ["secret"] },
+    {
+      since: "an idle compaction",
+      later: { status: "completed" },
+      prompt: { createdBy: "agent", creationSource: "server", text: "/compact" },
+      asks: ["secret", "link"],
+    },
+    { since: "the user's message", prompt: { createdBy: "user" }, asks: ["secret"] },
+    { since: "an agent's message", prompt: { createdBy: "agent" }, asks: ["secret", "link"] },
+  ])(
+    "reads a thread's waiting cards without its history, and they ask as before after $since",
+    ({ since, later, prompt, asks }) =>
+      Effect.gen(function* () {
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const sql = yield* SqlClient.SqlClient;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make(`thread:waiting-cards:${since}`);
+        const id = (name: string) => `${name}:${threadId}`;
+        const at = (minutes: number) => DateTime.add(now, { minutes });
+        const run = (
+          name: string,
+          ordinal: number,
+          overrides: Partial<ReturnType<typeof makeRun>>,
+        ) =>
+          runEvent(
+            id(`event:${name}`),
+            "run.created",
+            makeRun(threadId, RunId.make(id(name)), at(ordinal * 10), { ordinal, ...overrides }),
+          );
+        const message = (
+          name: string,
+          ordinal: number,
+          overrides: Partial<ReturnType<typeof makeMessage>>,
+        ) =>
+          messageUpdatedEvent(
+            id(`event:prompt:${name}`),
+            makeMessage(threadId, MessageId.make(id(`prompt:${name}`)), at(ordinal * 10), {
+              role: "user",
+              ...overrides,
+            }),
+          );
+        const card = (name: string, minutes: number, details: Parameters<typeof makeTurnItem>[3]) =>
+          turnItemUpdatedEvent(
+            id(`event:${name}`),
+            makeTurnItem(threadId, TurnItemId.make(id(name)), at(minutes), {
+              runId: RunId.make(id("asking")),
+              status: "waiting",
+              completedAt: null,
+              ...details,
+            }),
+          );
+        for (const event of [
+          threadCreatedEvent(id("event:thread"), makeThread(threadId, now)),
+          run("old", 1, { status: "completed", userMessageId: MessageId.make(id("prompt:old")) }),
+          message("old", 1, { createdBy: "user" }),
+          run("asking", 2, {
+            status: "running",
+            userMessageId: MessageId.make(id("prompt:asking")),
+          }),
+          message("asking", 2, { createdBy: "user" }),
+          card("secret", 24, {
+            type: "secret_request",
+            label: "Token",
+            reason: "To deploy",
+            secretStatus: "pending",
+          }),
+          card("link", 25, {
+            type: "link_request",
+            hint: "Build server",
+            reason: "To deploy",
+            linkStatus: "pending",
+          }),
+          ...(later === undefined
+            ? []
+            : [run("later", 3, { ...later, userMessageId: MessageId.make(id("prompt:later")) })]),
+          ...(prompt === undefined ? [] : [message("later", 3, prompt)]),
+        ]) {
+          yield* store.apply(event);
+        }
+        const whole = pendingUserRequests(yield* store.getThreadProjection(threadId));
+        assert.deepEqual(
+          whole.map((request) => request.id),
+          asks.map((name) => RuntimeRequestId.make(id(name))),
+        );
+
+        // Reading either of these would fail.
+        yield* sql`UPDATE orchestration_v2_projection_runs SET payload_json = '{}'
+          WHERE run_id = ${id("old")}`;
+        yield* sql`UPDATE orchestration_v2_projection_messages SET payload_json = '{}'
+          WHERE message_id = ${id("prompt:old")}`;
+        assert.deepEqual(yield* loadPendingUserRequests(store.getThreadRecords, threadId), whole);
+      }),
   );
 
   it.effect("selects the latest waiting secret only from active runs", () =>

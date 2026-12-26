@@ -1,4 +1,5 @@
 import {
+  ForwardCompatibleArray,
   ScheduledTaskId,
   TrimmedNonEmptyString,
   RuntimeRequestId,
@@ -175,7 +176,7 @@ const PendingRequestTool = Tool.make("t3_pending_request", {
     Schema.Struct({
       requestIds: Schema.Array(RuntimeRequestId),
       // Omitted by a linked environment too old to list them.
-      userOnly: Schema.optional(Schema.Array(OrchestratorMcpUserOnlyRequest)),
+      userOnly: Schema.optional(ForwardCompatibleArray(OrchestratorMcpUserOnlyRequest)),
     }),
     Schema.Struct({ requestId: RuntimeRequestId, questions: Schema.Array(question) }),
     Schema.Struct({

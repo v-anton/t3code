@@ -742,6 +742,8 @@ export interface ProjectionRecordFilter {
   readonly turnItemRequestIds?: ReadonlyArray<RuntimeRequestId>;
   readonly turnItemTypes?: ReadonlyArray<OrchestrationV2TurnItem["type"]>;
   readonly turnItemStatuses?: ReadonlyArray<OrchestrationV2TurnItem["status"]>;
+  /** Skips link cards that a later run or message of the user has moved past (`linkCardStillAsks`). */
+  readonly askingLinkCardsOnly?: true;
   /** Keep app-owned tasks, live nodes, attempts of queued or preparing runs and workspace preparation commands. */
   readonly archiveWorkOnly?: true;
   readonly omitSettledLeafNodes?: boolean;
@@ -5315,6 +5317,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         ${filter?.turnItemRunId === undefined ? sql`` : sql`AND run_id = ${filter.turnItemRunId}`}
         ${filter?.turnItemNodeIds === undefined ? sql`` : sql`AND node_id IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemNodeIds)}))`}
         ${filter?.turnItemRunIds === undefined ? sql`` : turnItemRunIdsMatch(threadId, filter.turnItemRunIds)}
+        ${
+          filter?.askingLinkCardsOnly === undefined
+            ? sql``
+            : sql`AND (type <> 'link_request' OR turn_item_id IN (
+                SELECT link.turn_item_id FROM orchestration_v2_projection_turn_items link
+                  INDEXED BY orchestration_v2_projection_turn_items_waiting_link_idx
+                WHERE link.thread_id = ${threadId}
+                  AND link.type = 'link_request' AND link.status = 'waiting'
+                  AND NOT ${linkCardPassedByRun} AND NOT ${linkCardPassedByUser}
+              ))`
+        }
       `;
 
     const turnItemMatch = (threadId: ThreadId, filter: ProjectionRecordFilter | undefined) => sql`
@@ -13046,6 +13059,26 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         )
       )`;
     };
+    // Mirror linkCardStillAsks for a card aliased `link`: a later completed run, or a later message
+    // the user wrote, has moved past it.
+    const linkCardAskedAt = sql`COALESCE(
+      json_extract(link.payload_json, '$.startedAt'), link.updated_at
+    )`;
+    const linkCardPassedByRun = sql`EXISTS (
+      SELECT 1 FROM orchestration_v2_projection_runs later
+      WHERE later.thread_id = link.thread_id AND later.status = 'completed'
+        AND later.requested_at > ${linkCardAskedAt}
+        AND NOT ${isSilentShellRun("later")}
+    )`;
+    const linkCardPassedByUser = sql`EXISTS (
+      SELECT 1 FROM orchestration_v2_projection_messages message
+      WHERE message.thread_id = link.thread_id AND message.role = 'user'
+        AND json_valid(message.payload_json)
+        AND json_extract(message.payload_json, '$.createdBy') = 'user'
+        AND json_extract(message.payload_json, '$.scheduledTaskId') IS NULL
+        AND NOT ${isIdleCompactionMessage("message")}
+        AND message.updated_at > ${linkCardAskedAt}
+    )`;
     // The newest run not held or outlived before it started, matching latestUnheldRun.
     const presentedShellRunId = (threadId: Statement.Fragment) => sql`(
       SELECT candidate.run_id
@@ -13336,15 +13369,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   INDEXED BY orchestration_v2_projection_turn_items_waiting_link_idx
                 WHERE link.thread_id = t.thread_id
                   AND link.type = 'link_request' AND link.status = 'waiting'
-                  -- linkCardStillAsks: a later completed run has moved past the card.
-                  AND NOT EXISTS (
-                    SELECT 1 FROM orchestration_v2_projection_runs later
-                    WHERE later.thread_id = t.thread_id AND later.status = 'completed'
-                      AND later.requested_at > COALESCE(
-                        json_extract(link.payload_json, '$.startedAt'), link.updated_at
-                      )
-                      AND NOT ${isSilentShellRun("later")}
-                  )
+                  AND NOT ${linkCardPassedByRun}
                 ORDER BY link.updated_at DESC, link.turn_item_id DESC
                 LIMIT 1
               ) AS pending_link_request_payload_json,
@@ -13798,26 +13823,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   INDEXED BY orchestration_v2_projection_turn_items_waiting_link_idx
                 WHERE link.thread_id = t.thread_id
                   AND link.type = 'link_request' AND link.status = 'waiting'
-                  -- linkCardStillAsks: once the user writes or a later run completes after the
-                  -- card, it stops asking.
-                  AND NOT EXISTS (
-                    SELECT 1 FROM orchestration_v2_projection_runs later
-                    WHERE later.thread_id = t.thread_id AND later.status = 'completed'
-                      AND later.requested_at > COALESCE(
-                        json_extract(link.payload_json, '$.startedAt'), link.updated_at
-                      )
-                      AND NOT ${isSilentShellRun("later")}
-                  )
-                  AND NOT EXISTS (
-                    SELECT 1 FROM orchestration_v2_projection_messages message
-                    WHERE message.thread_id = t.thread_id AND message.role = 'user'
-                      AND json_extract(message.payload_json, '$.createdBy') = 'user'
-                      AND json_extract(message.payload_json, '$.scheduledTaskId') IS NULL
-                      AND NOT ${isIdleCompactionMessage("message")}
-                      AND message.updated_at > COALESCE(
-                        json_extract(link.payload_json, '$.startedAt'), link.updated_at
-                      )
-                  )
+                  AND NOT ${linkCardPassedByRun} AND NOT ${linkCardPassedByUser}
               )
             ORDER BY t.updated_at ASC, t.thread_id ASC
           `;

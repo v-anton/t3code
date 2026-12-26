@@ -9,6 +9,8 @@ import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import {
   idleCompactionOf,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2Run,
+  type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
@@ -24,10 +26,11 @@ import type {
   ProjectionRecordFilter,
   ProjectionRecords,
 } from "./ProjectionStore.ts";
+import { cancelledBeforeStart } from "./RestartBackgroundNote.ts";
 
 interface AskedInThread {
   readonly id: RuntimeRequestId;
-  /** The run that asked, or the latest one when a background agent asked outside any run. */
+  /** The run that asked. For a background agent outside any run, the live run or the last started. */
   readonly runId: RunId | null;
   /** The delegated task that run works on. */
   readonly taskId: NodeId | null;
@@ -58,6 +61,13 @@ export type UserCardItem = Extract<
 >;
 
 const isApprovalKind = Schema.is(ProviderRequestKind);
+
+const LIVE_RUN_STATUSES: ReadonlyArray<OrchestrationV2Run["status"]> = [
+  "preparing",
+  "starting",
+  "running",
+  "waiting",
+];
 
 export const isUserCard = (item: OrchestrationV2TurnItem): item is UserCardItem =>
   item.type === "secret_request" || item.type === "link_request";
@@ -96,9 +106,7 @@ export function waitingUserCards(
   if (cards.length === 0) return cards;
   const runs = thread.runs.filter((run) => !isSilentRunForShell(run, thread));
   const liveRunIds = new Set(
-    runs
-      .filter((run) => ["preparing", "starting", "running", "waiting"].includes(run.status))
-      .map((run) => run.id),
+    runs.filter((run) => LIVE_RUN_STATUSES.includes(run.status)).map((run) => run.id),
   );
   const movedOnAt = [
     ...runs.flatMap((run) => (run.status === "completed" ? [run.requestedAt] : [])),
@@ -128,10 +136,14 @@ export function pendingUserRequests(
     "thread" | "runtimeRequests" | "nodes" | "runs" | "messages" | "turnItems"
   >,
 ): ReadonlyArray<PendingUserRequest> {
+  const started = thread.runs
+    .filter((run) => run.status !== "queued" && !cancelledBeforeStart(run))
+    .toSorted((left, right) => right.ordinal - left.ordinal);
   const askedBy = (runId: RunId | null) => {
     const run =
       thread.runs.find((candidate) => candidate.id === runId) ??
-      thread.runs.toSorted((left, right) => right.ordinal - left.ordinal)[0];
+      started.find((candidate) => LIVE_RUN_STATUSES.includes(candidate.status)) ??
+      started[0];
     const { forkedFrom } = thread.thread;
     return {
       runId: run?.id ?? null,
@@ -159,7 +171,12 @@ export function pendingUserRequests(
     createdAt: item.startedAt ?? item.updatedAt,
     kind: item.type === "secret_request" ? "secret" : "link",
     // Beside a URL, a link card's label is only what an unknown server called itself.
-    label: item.type === "link_request" && item.url !== undefined ? null : (item.label ?? null),
+    label:
+      item.type === "secret_request"
+        ? (item.label ?? null)
+        : item.url === undefined
+          ? (item.label ?? item.hint ?? null)
+          : null,
   }));
   return [...requests, ...cards].toSorted(
     (left, right) =>
@@ -167,7 +184,7 @@ export function pendingUserRequests(
   );
 }
 
-/** {@link pendingUserRequests} for a stored thread. Reads its history only when it shows a card. */
+/** {@link pendingUserRequests} for a stored thread, without decoding its history. */
 export const loadPendingUserRequests = Effect.fn("loadPendingUserRequests")(function* <E>(
   getThreadRecords: <K extends ProjectionRecordField>(
     threadId: ThreadId,
@@ -183,6 +200,8 @@ export const loadPendingUserRequests = Effect.fn("loadPendingUserRequests")(func
       runtimeRequestStatuses: ["pending"],
       turnItemTypes: ["secret_request", "link_request"],
       turnItemStatuses: ["waiting"],
+      // A card can be moved past by any later run or message, so the store checks those.
+      askingLinkCardsOnly: true,
     },
   );
   const asked = { thread, runtimeRequests, nodes: [], runs: [], messages: [], turnItems };
@@ -190,50 +209,74 @@ export const loadPendingUserRequests = Effect.fn("loadPendingUserRequests")(func
   const { nodes } = yield* getThreadRecords(threadId, ["nodes"], {
     nodeIds: runtimeRequests.map((request) => request.nodeId),
   });
-  if (turnItems.length > 0) {
-    // A link card is moved past by any later message or run.
-    const history = yield* getThreadRecords(threadId, ["runs", "messages", "turnItems"], {
-      messageRoles: ["user"],
-      turnItemTypes: ["compaction"],
-    });
-    return pendingUserRequests({
-      ...asked,
-      ...history,
-      nodes,
-      turnItems: [...turnItems, ...history.turnItems.filter((item) => item.type === "compaction")],
-    });
-  }
-  const asking = yield* getThreadRecords(threadId, ["runs"], {
-    runIds: nodes.flatMap((node) => node.runId ?? []),
+  const askers = [
+    ...runtimeRequests.map(
+      (request) => nodes.find((node) => node.id === request.nodeId)?.runId ?? null,
+    ),
+    ...turnItems.map((item) => item.runId),
+  ];
+  const { runs: named } = yield* getThreadRecords(threadId, ["runs"], {
+    runIds: askers.filter((runId) => runId !== null),
   });
-  const latest = nodes.every((node) => node.runId !== null)
-    ? { runs: [] }
-    : yield* getThreadRecords(threadId, ["runs"], { latestRunLimit: 1 });
-  return pendingUserRequests({ ...asked, nodes, runs: [...asking.runs, ...latest.runs] });
+  const background = askers.includes(null)
+    ? [
+        yield* getThreadRecords(threadId, ["runs"], { runStatuses: LIVE_RUN_STATUSES }),
+        yield* getThreadRecords(threadId, ["runs"], { latestStartedRunOnly: true }),
+      ]
+    : [];
+  const runs = [...named, ...background.flatMap((records) => records.runs)];
+  if (turnItems.length === 0) return pendingUserRequests({ ...asked, nodes, runs });
+  // Tells an idle compaction's run, which holds no card.
+  const compaction = yield* getThreadRecords(threadId, ["messages", "turnItems"], {
+    messageIds: runs.map((run) => run.userMessageId),
+    turnItemRunIds: runs.map((run) => run.id),
+    turnItemTypes: ["compaction"],
+  });
+  return pendingUserRequests({
+    ...asked,
+    nodes,
+    runs,
+    messages: compaction.messages,
+    turnItems: [...turnItems, ...compaction.turnItems],
+  });
 });
 
 /**
  * The agent is stopped on the answer. A blocking `delegate_task` wait ends on such a request and
  * returns it; any other request reaches the parent as a notice while the child works on.
  */
-export const blocksAgent = (request: PendingUserRequest) =>
-  request.type === "question" ? request.live : !outlivesTask(request);
+export const blocksAgent = (request: AskedOfUser) =>
+  request.type === "question" ? request.live !== false : !isLinkCard(request);
 
-/** A link card's agent asked without waiting, so the card outlives its run and its task. */
-const outlivesTask = (request: PendingUserRequest) =>
-  request.type === "card" && request.kind === "link";
+/** A request here, or one a linked environment told of, whose questions all stop the agent. */
+type AskedOfUser =
+  | { readonly type: "question"; readonly live?: boolean }
+  | { readonly type: "approval" }
+  | { readonly type: "card"; readonly kind: string };
+
+const isLinkCard = (request: AskedOfUser) => request.type === "card" && request.kind === "link";
 
 /**
- * Whether the task still needs this answer. A settled task needs none, but the link cards it left
- * behind still ask, unlike a card from what the user started in its thread since.
+ * Whether the parent of this task should still hear of `request`, or of a new one when none is
+ * given. A task it disposed of, or that was stopped, tells it nothing more. A task that ended
+ * needs no answer, but the link cards it left behind still ask, unlike a card from what the user
+ * started in its thread since.
  */
 export const taskAwaits = (
-  task: { readonly status: string; readonly completedAt: DateTime.Utc | null },
-  request: PendingUserRequest,
-) =>
-  !isSettledTask(task) ||
-  (outlivesTask(request) &&
-    (task.completedAt === null || !DateTime.isGreaterThan(request.createdAt, task.completedAt)));
+  task: Pick<OrchestrationV2Subagent, "completedAt" | "completionDelivery"> & {
+    readonly status: string;
+  },
+  request?: PendingUserRequest,
+) => {
+  if (task.completionDelivery?.state === "disposed") return false;
+  if (!isSettledTask(task)) return true;
+  return (
+    (task.status === "completed" || task.status === "failed") &&
+    request !== undefined &&
+    isLinkCard(request) &&
+    (task.completedAt === null || !DateTime.isGreaterThan(request.createdAt, task.completedAt))
+  );
+};
 
 export const isSettledTask = (task: { readonly status: string }) =>
   ["completed", "failed", "cancelled", "interrupted"].includes(task.status);

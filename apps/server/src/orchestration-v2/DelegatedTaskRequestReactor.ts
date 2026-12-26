@@ -17,7 +17,6 @@ import * as Orchestrator from "./Orchestrator.ts";
 import {
   blocksAgent,
   changedUserRequestId,
-  isSettledTask,
   loadPendingUserRequests,
   namedUserOnlyRequest,
   noticedRequestId,
@@ -121,7 +120,7 @@ const make = Effect.gen(function* () {
           if (
             task.origin !== "app_owned" ||
             task.completionWake !== "settled_only" ||
-            task.completionDelivery?.state === "disposed" ||
+            !taskAwaits(task) ||
             task.childThreadId === null
           ) {
             continue;
@@ -144,8 +143,7 @@ const make = Effect.gen(function* () {
       }
       if (event.type === "subagent.updated") {
         const task = event.payload;
-        if (task.origin !== "app_owned" || task.childThreadId === null || !isSettledTask(task))
-          return;
+        if (task.origin !== "app_owned" || task.childThreadId === null || taskAwaits(task)) return;
         const { runs } = yield* projections.getThreadRecords(task.threadId, ["runs"], {
           runStatuses: ["queued"],
         });

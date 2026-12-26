@@ -669,12 +669,21 @@ export const Thread = {
         runId: run.id,
         nodeId: yield* orFail(run.rootNodeId ?? undefined, `Thread.card: ${run.id} has no root`),
         turnItemId: TurnItemId.make(id),
-        label: "Deploy token",
         reason: "To deploy",
       };
       return card.type === "secret"
-        ? { ...common, type: "secret_request.record" as const, secretStatus: card.status }
-        : { ...common, type: "link_request.record" as const, linkStatus: card.status };
+        ? {
+            ...common,
+            type: "secret_request.record" as const,
+            label: "Deploy token",
+            secretStatus: card.status,
+          }
+        : {
+            ...common,
+            type: "link_request.record" as const,
+            hint: "Build server",
+            linkStatus: card.status,
+          };
     }),
   }),
 
