@@ -1,6 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
 import { ProviderSessionId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as Effect from "effect/Effect";
 
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 
@@ -166,6 +168,51 @@ describe("Spec: Checkpoint Rollback & Conversation Rewind", () => {
       );
     },
   );
+
+  it.effect("a rewound thread moved to another session is not sent a missed message again", () => {
+    const t1 = Thread.ref("rollback-moved-session");
+    const driver = ProviderDriverKind.make("codex");
+    return Story.make({
+      name: "rollback-moved-session",
+      providers: {
+        codex: {
+          driver,
+          resolveRewoundHead: ({ providerThread }) =>
+            Effect.succeed({
+              ...providerThread,
+              nativeThreadRef: { driver, nativeId: "moved-session", strength: "strong" },
+              nativeConversationHeadRef: null,
+            }),
+        },
+      },
+    })(
+      Story.runningTurn(t1, "turn 1"),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.when(Thread.send(t1, "missed")),
+      Story.call(Provider.startTurn, { threadId: t1, text: "missed" }),
+      Story.fail(
+        Provider.startTurn,
+        Provider.startError("rate limit exceeded", { refusedBeforePrompt: true }),
+      ),
+      Story.when(Thread.send(t1, "turn 3")),
+      Story.turnStarts(t1, /missed[\s\S]*turn 3/),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.when(Thread.send(t1, "turn 4")),
+      Story.turnStarts(t1, "turn 4"),
+      Story.emit(Provider.turnCompleted(t1)),
+
+      Story.when(Thread.rollback(t1, 3, { restoreFiles: false })),
+      Story.call(Provider.rollbackThread, { threadId: t1 }),
+      Story.succeed(Provider.rollbackThread),
+
+      Story.when(Thread.send(t1, "after the rewind")),
+      Story.turnStarts(t1, "after the rewind"),
+      Story.projection(t1, ({ providerThreads }) => {
+        assert.equal(providerThreads[0]?.nativeThreadRef?.nativeId, "moved-session");
+        assert.isNull(providerThreads[0]?.nativeConversationHeadRef);
+      }),
+    );
+  });
 
   it.effect("completes a side chat run with a missing checkpoint without snapshotting git", () => {
     const parent = Thread.ref("side-chat-parent");

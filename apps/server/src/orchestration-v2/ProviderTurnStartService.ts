@@ -831,6 +831,45 @@ export const layer: Layer.Layer<
       },
     );
 
+    // The copy holds everything the source session did, so history delivered to the source
+    // stays delivered; otherwise a missed run's retry would be sent into the copy again.
+    const carryDeliveredHandoffs = Effect.fn(
+      "orchestrationV2.providerTurnStart.carryDeliveredHandoffs",
+    )(function* (input: {
+      readonly run: OrchestrationV2Run;
+      readonly contextHandoffs: ReadonlyArray<OrchestrationV2ContextHandoff>;
+      readonly source: OrchestrationV2ProviderThread;
+      readonly copyNativeThreadId: string;
+      readonly now: DateTime.Utc;
+    }) {
+      const { run, source, copyNativeThreadId, now } = input;
+      return yield* Effect.forEach(
+        input.contextHandoffs.filter(
+          (handoff) =>
+            handoff.toProviderThreadId === source.id &&
+            handoff.delivery !== undefined &&
+            handoff.delivery.status !== "pending" &&
+            handoff.delivery.nativeThreadId === source.nativeThreadRef?.nativeId,
+        ),
+        (handoff) =>
+          Effect.gen(function* () {
+            return {
+              id: yield* idAllocator.allocate.event({ threadId: run.threadId }),
+              type: "context-handoff.updated" as const,
+              threadId: run.threadId,
+              runId: run.id,
+              providerInstanceId: run.providerInstanceId,
+              occurredAt: now,
+              payload: {
+                ...handoff,
+                delivery: { ...handoff.delivery!, nativeThreadId: copyNativeThreadId },
+                updatedAt: now,
+              },
+            } satisfies OrchestrationV2DomainEvent;
+          }),
+      );
+    });
+
     /**
      * Moves the provider thread onto a compaction prepared while it worked. A compaction run then
      * ends without a provider turn; any other run starts again on the compacted session.
@@ -944,34 +983,13 @@ export const layer: Layer.Layer<
           ...backgroundCompactionTokenCounts(compaction, usageByRun.at(-1)),
         };
         const signal = "background-compaction";
-        // The copy holds everything the source session did, so history delivered to the source
-        // stays delivered; otherwise a missed run's retry would be sent into the copy again.
-        const copyNativeThreadId = applied.nativeThreadRef.nativeId;
-        const carriedHandoffs = yield* Effect.forEach(
-          input.projection.contextHandoffs.filter(
-            (handoff) =>
-              handoff.toProviderThreadId === providerThread.id &&
-              handoff.delivery !== undefined &&
-              handoff.delivery.status !== "pending" &&
-              handoff.delivery.nativeThreadId === sourceNativeId,
-          ),
-          (handoff) =>
-            Effect.gen(function* () {
-              return {
-                id: yield* idAllocator.allocate.event({ threadId: run.threadId }),
-                type: "context-handoff.updated" as const,
-                threadId: run.threadId,
-                runId: run.id,
-                providerInstanceId: run.providerInstanceId,
-                occurredAt: now,
-                payload: {
-                  ...handoff,
-                  delivery: { ...handoff.delivery!, nativeThreadId: copyNativeThreadId },
-                  updatedAt: now,
-                },
-              } satisfies OrchestrationV2DomainEvent;
-            }),
-        );
+        const carriedHandoffs = yield* carryDeliveredHandoffs({
+          run,
+          contextHandoffs: input.projection.contextHandoffs,
+          source: providerThread,
+          copyNativeThreadId: applied.nativeThreadRef.nativeId,
+          now,
+        });
         const command = reason === "compaction_command";
         return yield* writeBeforeStart({
           run,
@@ -1941,6 +1959,54 @@ export const layer: Layer.Layer<
         });
         return undefined;
       });
+      // Checked at each start, not once at the rewind: a compaction can also follow a rewind.
+      if (
+        session.resolveRewoundHead !== undefined &&
+        providerThread.nativeConversationHeadRef !== null &&
+        providerThread.status !== "error"
+      ) {
+        const resolved = yield* loadFromProvider(
+          session.resolveRewoundHead({
+            threadId: projection.thread.id,
+            title: projection.thread.title,
+            providerThread,
+            runs: projection.runs,
+          }),
+        );
+        if (resolved === undefined) return;
+        if (resolved !== providerThread) {
+          const now = yield* DateTime.now;
+          const moved = yield* eventSink.writeIfRunCurrent({
+            threadId: projection.thread.id,
+            runId: run.id,
+            activeAttemptId: attempt.id,
+            expectedStatus: "starting",
+            events: [
+              {
+                id: yield* idAllocator.allocate.event({ threadId: projection.thread.id }),
+                type: "provider-thread.updated",
+                threadId: projection.thread.id,
+                driver: session.driver,
+                providerInstanceId: providerThread.providerInstanceId,
+                occurredAt: now,
+                payload: resolved,
+              },
+              ...(resolved.nativeThreadRef?.nativeId == null
+                ? []
+                : yield* carryDeliveredHandoffs({
+                    run,
+                    contextHandoffs: projection.contextHandoffs,
+                    source: providerThread,
+                    copyNativeThreadId: resolved.nativeThreadRef.nativeId,
+                    now,
+                  })),
+            ],
+          });
+          if (!moved.committed) return;
+          yield* baseline;
+          return CUT_TURN_SETTLED;
+        }
+      }
       let effectiveHandoffs = handoffs;
       let resumeFellBack = false;
       const slashCommand = isSlashCommandMessage(providerMessage);
@@ -3883,8 +3949,8 @@ export const layer: Layer.Layer<
                 : undefined;
             const cwd = thread.worktreePath ?? project?.workspaceRoot;
             const shared = project ? yield* sharedCheckoutRoots(project, policyPaths) : undefined;
-            // Settling a turn a restart cut off, or moving to a compacted session, changes what a
-            // start reads, so it starts again; each can happen once.
+            // Settling a turn a restart cut off, or moving to another native session, changes what
+            // a start reads, so it starts again; each can happen once.
             const startAttempt = start(input, captureStartingRun, admissionValid, shared?.paths);
             const startSettled = startAttempt.pipe(
               Effect.filterOrElse(

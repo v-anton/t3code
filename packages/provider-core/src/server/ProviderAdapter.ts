@@ -19,6 +19,7 @@ import { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   type OrchestrationV2HistoricalMessage,
+  type OrchestrationV2Run,
   OrchestrationV2AppThread,
   OrchestrationV2ConversationMessage,
   OrchestrationV2ExecutionNode,
@@ -1009,6 +1010,17 @@ export interface ProviderAdapterSessionRuntime {
   readonly compactThread?: (
     input: ProviderAdapterTurnInput,
   ) => Effect.Effect<void, ProviderAdapterError>;
+  /**
+   * Called before a turn while a rewind pins the conversation head. Returns the provider thread
+   * unchanged, or moved to where the conversation can go on when the provider no longer resumes at
+   * that head. `runs` are the thread's runs, to tell kept native history from removed.
+   */
+  readonly resolveRewoundHead?: (input: {
+    readonly threadId: ThreadId;
+    readonly title: string;
+    readonly providerThread: OrchestrationV2ProviderThread;
+    readonly runs: ReadonlyArray<Pick<OrchestrationV2Run, "startedAt" | "status">>;
+  }) => Effect.Effect<OrchestrationV2ProviderThread, ProviderAdapterError>;
   /** A pinned head means rewind on this provider. Others advance it after every turn. */
   readonly compactionRequiresUnpinnedHead?: boolean;
   /**

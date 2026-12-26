@@ -47,6 +47,8 @@ export interface StoryProviderConfig {
   readonly needsOwnTurn?: ProviderAdapter.ProviderAdapter["Service"]["needsOwnTurn"];
   /** Sessions offer background compaction; the stub never expects it to be called. */
   readonly prepareCompaction?: true;
+  /** Set, a rewind also pins the conversation head, as Claude's does. */
+  readonly resolveRewoundHead?: ProviderAdapter.ProviderAdapterSessionRuntime["resolveRewoundHead"];
 }
 
 /** The latest turn a thread started; `Story.emit` sends provider events into its session. */
@@ -200,6 +202,9 @@ export const make = (input: {
         ...(input.config.prepareCompaction === true
           ? { prepareCompaction: () => Effect.die("unexpected prepareCompaction") }
           : {}),
+        ...(input.config.resolveRewoundHead === undefined
+          ? {}
+          : { resolveRewoundHead: input.config.resolveRewoundHead }),
         events: Stream.fromQueue(events),
         ensureThread: Effect.fn("Story.StubAdapter.ensureThread")(function* ({
           threadId,
@@ -334,7 +339,17 @@ export const make = (input: {
               Effect.map(
                 (snapshot) =>
                   snapshot ?? {
-                    providerThread: rollback.providerThread,
+                    providerThread:
+                      input.config.resolveRewoundHead === undefined
+                        ? rollback.providerThread
+                        : {
+                            ...rollback.providerThread,
+                            nativeConversationHeadRef: {
+                              driver,
+                              nativeId: "rewound-head",
+                              strength: "weak" as const,
+                            },
+                          },
                     messages: [],
                     runtimeRequests: [],
                   },

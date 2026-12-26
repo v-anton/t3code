@@ -1015,10 +1015,13 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
     }).pipe(Effect.provide(realQueryRunner)),
   );
 
-  // What Claude Code writes when the session store behind --resume is gone.
-  it.effect("names a resumed conversation Claude Code cannot find", () =>
+  // What Claude Code writes when the session store behind --resume, or the entry behind
+  // --resume-session-at, is gone.
+  it.effect.each([
+    "No conversation found with session ID: native-session-fake-cli",
+    "No message found with message.uuid of: 00000000-0000-4000-8000-000000000001",
+  ])("names a resumed conversation Claude Code cannot find: %s", (missing) =>
     Effect.gen(function* () {
-      const missing = "No conversation found with session ID: native-session-fake-cli";
       const result = JSON.stringify({
         type: "result",
         subtype: "error_during_execution",
