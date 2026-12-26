@@ -166,6 +166,8 @@ function PendingLinkRequest(props: {
     if (host) host.settle(failure ?? answerNotSentMessage(m));
     else setError(failure);
   };
+  // The sheet lies over what the page says about a request that takes no answer any more.
+  if (open && host && host.status !== "open" && host.status !== "sending") setOpen(false);
   const answers = canAnswer && !declining && !open;
   useAnswerPresses(host, {
     allow: () => answers && setOpen(true),

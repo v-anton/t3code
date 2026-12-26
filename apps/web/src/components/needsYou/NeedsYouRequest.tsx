@@ -390,6 +390,7 @@ export function NeedsYouRequest({
           entry={entry}
           body={body}
           host={{
+            status,
             held,
             armed,
             ...(status === null ? {} : { presses: { current: presses } }),

@@ -287,6 +287,7 @@ export function NeedsYouRequest(props: {
       : NO_REASON,
   );
   const shown = status !== null;
+  const held = !shown || !read || !needsYouTakesAnswer(session, body, Number.POSITIVE_INFINITY);
   const gone = status === "gone";
   const error = session.errors.get(entry.id);
   const typed = gone ? (session.typed.get(entry.id) ?? reason?.text ?? "").trim() : "";
@@ -364,11 +365,7 @@ export function NeedsYouRequest(props: {
       {shown ? standing() : null}
       {!shown || gone || error === undefined ? null : (
         <Standing failed message={error}>
-          <Button
-            label={gt`Try again`}
-            disabled={status !== "open"}
-            onPress={() => actions.retry(entry)}
-          />
+          <Button label={gt`Try again`} disabled={held} onPress={() => actions.retry(entry)} />
         </Standing>
       )}
       {typed === "" ? null : <TypedText text={typed} />}
@@ -386,7 +383,8 @@ export function NeedsYouRequest(props: {
           canAnswer={canAnswer}
           actions={actions}
           host={{
-            held: !shown || !read || !needsYouTakesAnswer(session, body, Number.POSITIVE_INFINITY),
+            status,
+            held,
             armed: props.armed,
             begin: (retry) => actions.begin(entry, retry),
             settle: (failure) => actions.settle(entry, failure),

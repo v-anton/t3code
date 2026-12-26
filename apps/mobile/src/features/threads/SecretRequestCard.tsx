@@ -112,6 +112,8 @@ function PendingSecretRequestForm(props: {
   const gt = useGT();
   const m = useMessages();
   const { item, host } = props;
+  // On iOS the Tab key reaches a field that nobody can see.
+  const hidden = host?.status === null;
   const answer = useAtomCommand(serverEnvironment.answerSecretRequest, {
     label: "answer secret request",
     // The failure cause holds the request; keep it out of the console.
@@ -294,7 +296,7 @@ function PendingSecretRequestForm(props: {
               placeholder={input.placeholder}
               value={secretRequestValue(values, input.key)}
               onChangeText={(value) => setValues((current) => ({ ...current, [input.key]: value }))}
-              editable={!submitting}
+              editable={!submitting && !hidden}
               returnKeyType={last ? "done" : "next"}
               onSubmitEditing={(value) =>
                 last
@@ -327,7 +329,7 @@ function PendingSecretRequestForm(props: {
             setReference(next);
             setError(null);
           }}
-          editable={!submitting}
+          editable={!submitting && !hidden}
           autoCorrect={false}
           autoCapitalize="none"
           autoComplete="off"

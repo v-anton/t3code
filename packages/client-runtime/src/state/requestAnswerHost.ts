@@ -2,6 +2,7 @@ import type { M } from "gt-i18n";
 
 import { thrownErrorMessage } from "../errors/translatable.ts";
 import { answerNotSentMessage } from "./needsYouCopy.ts";
+import type { NeedsYouFocusStatus } from "./needsYouSession.ts";
 import {
   type AtomCommandResult,
   isAtomCommandInterrupted,
@@ -25,6 +26,8 @@ export interface RequestAnswerPresses {
  * an answer counts and hears how it went.
  */
 export interface RequestAnswerHost {
+  /** Where the request stands, or null for a card that is kept out of sight. */
+  readonly status: NeedsYouFocusStatus | null;
   /** Answers do nothing for now, so the card's buttons look inactive. */
   readonly held: boolean;
   /** The choice a number picked, counted from 0, where a press on a choice sends it at once. */
