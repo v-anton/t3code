@@ -24,8 +24,11 @@ import {
   usePreventRemove,
   type StaticScreenProps,
 } from "@react-navigation/native";
+import * as Option from "effect/Option";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useGT, useMessages } from "gt-react-native";
 import {
+  useEffect,
   useEffectEvent,
   useLayoutEffect,
   useRef,
@@ -45,11 +48,12 @@ import { useContentTopInset } from "../../components/ui/useBarInset";
 import { SEND_ANSWER_KEYS } from "../../lib/useAnswerPresses";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { needsYou } from "../../state/needsYou";
+import { peerLinkEnvironment } from "../../state/peerLinks";
 import {
   type HardwareKeyboardCommand,
   useHardwareKeyboardCommand,
 } from "../keyboard/hardwareKeyboardCommands";
-import { WorkspaceListDetail } from "../layout/WorkspaceListDetail";
+import { useDetailBesideList, WorkspaceListDetail } from "../layout/WorkspaceListDetail";
 import { firstDetailBesideList } from "../layout/workspace/workspace-selection-store";
 import { accessLabel } from "../threads/LinkRequestCard";
 import { NeedsYouKindIcon, NeedsYouList, useNeedsYouAsks } from "./NeedsYouList";
@@ -64,14 +68,17 @@ const NO_COMMANDS: ReadonlyArray<HardwareKeyboardCommand> = [];
 // in it. Android would let the Tab key reach one that does.
 const HIDDEN_CARD_CLASS = "ios:absolute ios:inset-x-0 ios:top-0 ios:opacity-0 android:hidden";
 
-export function NeedsYouRouteScreen({ route }: StaticScreenProps<NeedsYouParams>) {
+export function NeedsYouRouteScreen({ route: { params } }: StaticScreenProps<NeedsYouParams>) {
   const m = useMessages();
+  const gt = useGT();
   const navigation = useNavigation();
   const topInset = useContentTopInset();
+  // One request is always open beside the list, and none by itself over it.
+  const beside = useDetailBesideList();
   const [sessionAtom] = useState(() =>
     createNeedsYouSessionAtom(needsYou, {
-      picksFirst: false,
-      linked: route.params?.entry ?? null,
+      picksFirst: beside,
+      linked: params?.entry ?? null,
     }),
   );
   const session = useAtomValue(sessionAtom);
@@ -82,8 +89,7 @@ export function NeedsYouRouteScreen({ route }: StaticScreenProps<NeedsYouParams>
   // Held with the entry as it was read: one that asks something else has nothing picked.
   const [armed, setArmed] = useState<{ readonly entry: NeedsYouEntry; readonly index: number }>();
 
-  // One request is always open beside the list, and none by itself over it.
-  const { focused, picksFirst: beside } = session;
+  const { focused } = session;
   const status = needsYouFocusStatus(session);
 
   // What is typed in a secret or link card is nowhere else, so a card looked at stays as long as
@@ -92,7 +98,21 @@ export function NeedsYouRouteScreen({ route }: StaticScreenProps<NeedsYouParams>
   const kept = needsYouOpenCards(session, cards);
   if (kept !== cards) setCards(kept);
 
-  const showList = () => send({ type: "focus", id: null, now: Date.now() });
+  const pick = (id: string | null) => send({ type: "focus", id, now: Date.now() });
+  const showList = () => pick(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the queue lives outside React, and the window decides the room
+  useLayoutEffect(
+    () => send({ type: "picksFirst", picksFirst: beside, now: Date.now() }),
+    [beside, send],
+  );
+  const opened = useRef(params);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a link that finds the page open only changes its route
+  useEffect(() => {
+    if (params === opened.current) return;
+    opened.current = params;
+    if (params?.entry !== undefined) send({ type: "focus", id: params.entry, now: Date.now() });
+  }, [params, send]);
+
   const covers = !beside && focused !== null;
   const back = () => {
     if (covers) showList();
@@ -186,20 +206,23 @@ export function NeedsYouRouteScreen({ route }: StaticScreenProps<NeedsYouParams>
 
   return (
     <View className="flex-1 bg-screen">
-      <AppBar title={needsYouLabel(0, m)} onBack={back} />
+      <AppBar
+        title={needsYouLabel(0, m)}
+        onBack={back}
+        backInSplitView={
+          covers ? { accessibilityLabel: gt`Back`, icon: "chevron.left" } : undefined
+        }
+      />
       <ScreenContent surface="screen" avoidsKeyboard>
         <View className="flex-1" style={{ paddingTop: topInset }}>
           <WorkspaceListDetail
             beside={beside}
-            onBesideChange={(picksFirst) =>
-              send({ type: "picksFirst", picksFirst, now: Date.now() })
-            }
             detailOpen={focused !== null}
             list={
               <NeedsYouList
                 session={session}
                 readCards={new Set(kept.map((entry) => entry.id))}
-                onPick={(id) => send({ type: "focus", id, now: Date.now() })}
+                onPick={pick}
               />
             }
             detail={
@@ -329,12 +352,18 @@ function QueueKeys(props: {
   const gt = useGT();
   const m = useMessages();
   const insets = useSafeAreaInsets();
+  const canAnswer = useCanAnswer(entry);
+  const canLink = useAtomValue(
+    peerLinkEnvironment.answerRequest.permissionAtom(entry.environmentId),
+  );
+  const body = useAtomValue(needsYou.bodyAtom(entry));
+  const links = Option.getOrNull(AsyncResult.value(body))?.kind === "link";
   const hints = needsYouKeyHints(
     entry,
     {
       status,
-      body: useAtomValue(needsYou.bodyAtom(entry)),
-      canAnswer: useCanAnswer(entry),
+      body,
+      canAnswer: canAnswer && (canLink || !links),
       sendKeys: SEND_ANSWER_KEYS,
     },
     m,

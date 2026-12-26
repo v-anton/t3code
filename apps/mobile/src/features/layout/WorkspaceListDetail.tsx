@@ -2,9 +2,17 @@ import type { ReactNode } from "react";
 import { View } from "react-native";
 
 import { cn } from "../../lib/cn";
+import { useWorkspacePaneState } from "./adaptive-workspace-context";
 
 /** On a narrower page the detail covers the list. */
 const BESIDE_MIN_WIDTH = 720;
+
+/**
+ * Whether a page has room for its list and the open entry side by side. A page does not measure
+ * itself for this: on iPad its first layout is as wide as the window, sidebar included.
+ */
+export const useDetailBesideList = () =>
+  useWorkspacePaneState().panes.contentPaneWidth >= BESIDE_MIN_WIDTH;
 
 const reachable = (shown: boolean) =>
   ({
@@ -24,17 +32,11 @@ export function WorkspaceListDetail(props: {
   readonly detail: ReactNode;
   readonly detailOpen: boolean;
   readonly beside: boolean;
-  readonly onBesideChange: (beside: boolean) => void;
 }) {
   const { beside, detail, detailOpen } = props;
   const splits = beside && detail !== null;
   return (
-    <View
-      className="flex-1 flex-row"
-      onLayout={({ nativeEvent }) =>
-        props.onBesideChange(nativeEvent.layout.width >= BESIDE_MIN_WIDTH)
-      }
-    >
+    <View className="flex-1 flex-row">
       <View
         {...reachable(beside || !detailOpen)}
         className={splits ? "w-[36%] min-w-[288px] max-w-[416px] border-r border-border" : "flex-1"}
