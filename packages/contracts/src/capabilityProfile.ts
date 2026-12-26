@@ -54,7 +54,10 @@ export const RequestedCapabilityProfile = CapabilityProfile.annotate({
 /** What an unreadable profile decodes to: it allows nothing, so a limit is never lost to a bad value. */
 export const UNREADABLE_CAPABILITY_PROFILE: CapabilityProfile = { allow: [] };
 
-export const StoredCapabilityProfile = CapabilityProfile.pipe(
+// Encoded as `Unknown`: a parent with a decoding default checks the encoded side first, and a bad
+// value would then fail all of it, such as the whole settings file.
+export const StoredCapabilityProfile = Schema.Unknown.pipe(
+  Schema.decodeTo(CapabilityProfile),
   Schema.catchDecoding(() => Effect.succeedSome(UNREADABLE_CAPABILITY_PROFILE)),
 );
 
@@ -65,6 +68,7 @@ export const CapabilityProfiles = Schema.Array(CapabilityProfile).check(
 );
 export type CapabilityProfiles = typeof CapabilityProfiles.Type;
 
-export const StoredCapabilityProfiles = Schema.Array(StoredCapabilityProfile).pipe(
+export const StoredCapabilityProfiles = Schema.Unknown.pipe(
+  Schema.decodeTo(Schema.Array(StoredCapabilityProfile)),
   Schema.catchDecoding(() => Effect.succeedSome([UNREADABLE_CAPABILITY_PROFILE])),
 );
