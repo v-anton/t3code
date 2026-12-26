@@ -5014,8 +5014,16 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       yield* work("settled", "settled", [{ minute: 1 }], { settledOverride: "settled" });
       yield* work("archived", "archived", [{ minute: 1 }], { archivedAt: at(2) });
       yield* work("moved", "before", [{ minute: 1 }], { worktreePath: "/live/after" });
-      yield* work("restored", "restored", [{ minute: 1 }, { minute: 2, status: "stale" }]);
-      yield* work("kept", "kept", [{ minute: 1 }, { minute: 2, status: "stale", filesKept: true }]);
+      yield* work("restored", "restored", [
+        { minute: 1 },
+        { minute: 2, status: "stale", filesRestoredAt: at(4) },
+      ]);
+      // It ran in the turn that the rewind undid, or was answered after it.
+      yield* work("subagent", "restored", [{ minute: 3 }]);
+      yield* work("kept", "kept", [{ minute: 1 }, { minute: 2, status: "stale" }]);
+      yield* work("stays", "left behind", [{ minute: 1 }]);
+      yield* work("gone", "left behind", [], { deletedAt: at(3), lastWorkedAt: at(2) });
+      yield* work("idle", "restored", [], { deletedAt: at(5), lastWorkedAt: at(1) });
       yield* work("failed", "failed", [{ minute: 1 }, { minute: 2, status: "error" }]);
       yield* sql`INSERT INTO task_folders
         (root, real_root, project_id, project_root, anchor, project_path, project_is_worktree, created_at)
@@ -5061,8 +5069,9 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           { cwd: "/live/fork", ref: CheckpointRef.make("fork@3"), capturedAt: iso(3) },
           // Nothing shows what a rewind that kept the files left in the folder.
           { cwd: "/live/kept", ref: null, capturedAt: iso(2) },
+          { cwd: "/live/left behind", ref: null, capturedAt: iso(1) },
           { cwd: "/live/library", ref: CheckpointRef.make("rooted@1"), capturedAt: iso(1) },
-          { cwd: "/live/restored", ref: CheckpointRef.make("restored@1"), capturedAt: iso(1) },
+          { cwd: "/live/restored", ref: CheckpointRef.make("restored@1"), capturedAt: iso(4) },
           { cwd: "/live/shared", ref: CheckpointRef.make("done@6"), capturedAt: iso(6) },
           { cwd: "/live/task/library", ref: CheckpointRef.make("task@1"), capturedAt: iso(1) },
         ],

@@ -619,10 +619,10 @@ export const layer: Layer.Layer<
                 payload: {
                   ...staleCheckpoint,
                   status: "stale",
-                  ...(restoreFiles ||
-                  (staleCheckpoint.status !== "ready" && staleCheckpoint.status !== "error")
-                    ? {}
-                    : { filesKept: true }),
+                  ...(restoreFiles &&
+                  restoreTargets.some((target) => target.scope.id === staleCheckpoint.scopeId)
+                    ? { filesRestoredAt: now }
+                    : {}),
                 },
               }),
             );

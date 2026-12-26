@@ -3,7 +3,7 @@ import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
-import type * as DateTime from "effect/DateTime";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import type { PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
@@ -69,6 +69,11 @@ export const planThreadDeletion = Effect.fn("ThreadDeletion.planThreadDeletion")
     payload: {
       ...projection.thread,
       deletedAt: projection.thread.deletedAt ?? now,
+      lastWorkedAt: projection.runs.reduce(
+        (latest, run) =>
+          run.startedAt === null ? latest : DateTime.max(latest, run.completedAt ?? now),
+        projection.thread.createdAt,
+      ),
       titleRegeneration: null,
       updatedAt: now,
     },

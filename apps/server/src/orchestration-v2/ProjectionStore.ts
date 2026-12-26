@@ -441,8 +441,8 @@ export interface LiveCheckout {
   readonly threadCount: number;
   /**
    * The folder's newest snapshot, whoever's turn took it. No `ref` when none shows what the folder
-   * holds: nothing was captured, the newest capture failed, or a rewind discarded it and kept its
-   * files.
+   * holds: nothing was captured, the newest capture failed, a rewind discarded it and kept its
+   * files, or a thread deleted since ran a turn after it.
    */
   readonly capturedAt: string | null;
   readonly ref: CheckpointRef | null;
@@ -15113,6 +15113,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         `(${folder} = ${outer} OR substr(${folder}, 1, length(${outer}) + 1) IN (${outer} || '/', ${outer} || '\\'))`,
       );
 
+    const filesRestoredAt = sql.literal(
+      "CASE WHEN c.status = 'stale' THEN json_extract(c.payload_json, '$.filesRestoredAt') END",
+    );
+    /** When a folder last held what a checkpoint says: after its turn, or after the rewind that restored it. */
+    const heldAt = sql`coalesce(${filesRestoredAt}, c.captured_at)`;
+
     const getLiveCheckouts = Effect.fn("ProjectionStore.getLiveCheckouts")(function* (
       threadLimit: number,
     ) {
@@ -15153,10 +15159,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ), newest AS MATERIALIZED (
             SELECT s.scope_id, s.thread_id, s.cwd, (
               SELECT c.checkpoint_id FROM orchestration_v2_projection_checkpoints c
-              WHERE c.scope_id = s.scope_id
-                AND (c.status IN ('ready', 'error')
-                  OR (c.status = 'stale' AND json_extract(c.payload_json, '$.filesKept') IS 1))
-              ORDER BY c.captured_at DESC, c.ordinal_within_scope DESC LIMIT 1
+              WHERE c.scope_id = s.scope_id AND c.status <> 'missing'
+              ORDER BY ${heldAt} DESC, c.ordinal_within_scope DESC LIMIT 1
             ) AS checkpoint_id
             FROM (
               SELECT scope_id, thread_id, json_extract(payload_json, '$.cwd') AS cwd
@@ -15165,29 +15169,52 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             JOIN orchestration_v2_projection_threads t
               ON t.thread_id = s.thread_id AND t.deleted_at IS NULL
             WHERE s.cwd IN (SELECT cwd FROM live)
-          ), ranked AS (
-            SELECT n.cwd, coalesce(l.repository_path, l.workspace_root) AS repository_folder,
-              l.thread_folder, n.thread_id, l.scope_id IS NOT NULL AS live, n.checkpoint_id,
-              c.status, c.captured_at,
-              ROW_NUMBER() OVER (
-                PARTITION BY n.cwd ORDER BY c.captured_at DESC, c.ordinal_within_scope DESC
-              ) = 1 AS newest,
-              ROW_NUMBER() OVER (
-                PARTITION BY n.cwd, l.scope_id IS NULL
-                ORDER BY l.hidden, c.captured_at DESC, n.thread_id
-              ) AS thread_rank,
-              COUNT(l.scope_id) OVER (PARTITION BY n.cwd) AS thread_count
+          ), held AS MATERIALIZED (
+            -- Before the ranking, which would sort the payloads along.
+            SELECT n.scope_id, n.thread_id, n.cwd, c.ordinal_within_scope,
+              ${heldAt} AS held_at,
+              c.status = 'ready' OR ${filesRestoredAt} IS NOT NULL AS has_snapshot
             FROM newest n
-            LEFT JOIN live l ON l.scope_id = n.scope_id
             LEFT JOIN orchestration_v2_projection_checkpoints c
               ON c.checkpoint_id = n.checkpoint_id
+          ), ranked AS MATERIALIZED (
+            SELECT h.cwd, coalesce(l.repository_path, l.workspace_root) AS repository_folder,
+              l.thread_folder, h.thread_id, l.scope_id IS NOT NULL AS live, h.scope_id,
+              h.held_at, h.has_snapshot,
+              ROW_NUMBER() OVER (
+                PARTITION BY h.cwd ORDER BY h.held_at DESC, h.ordinal_within_scope DESC
+              ) = 1 AS newest,
+              ROW_NUMBER() OVER (
+                PARTITION BY h.cwd, l.scope_id IS NULL
+                ORDER BY l.hidden, h.held_at DESC, h.thread_id
+              ) AS thread_rank,
+              COUNT(l.scope_id) OVER (PARTITION BY h.cwd) AS thread_count
+            FROM held h
+            LEFT JOIN live l ON l.scope_id = h.scope_id
+          ), left_behind AS MATERIALIZED (
+            -- A deleted thread's snapshots go, but not what its turns wrote.
+            SELECT coalesce(json_extract(d.payload_json, '$.worktreePath'), p.workspace_root)
+                AS folder,
+              MAX(coalesce(json_extract(d.payload_json, '$.lastWorkedAt'), d.deleted_at))
+                AS last_worked_at
+            FROM orchestration_v2_projection_threads d
+            LEFT JOIN projection_projects p ON p.project_id = d.project_id
+            WHERE d.deleted_at > (SELECT MIN(held_at) FROM ranked WHERE newest)
+              -- Its turns take no snapshot, so they do not count while it lives either.
+              AND json_extract(d.payload_json, '$.lineage.sideChat') IS NOT 1
+            GROUP BY folder
           )
           SELECT r.cwd, r.repository_folder, r.thread_folder, r.thread_id, r.live, r.newest,
-            r.thread_count, r.captured_at,
-            CASE WHEN r.newest AND r.status = 'ready' THEN (
-              SELECT json_extract(c.payload_json, '$.ref')
+            r.thread_count, r.held_at AS captured_at,
+            CASE WHEN r.newest AND r.has_snapshot
+              AND NOT EXISTS (
+                SELECT 1 FROM live l JOIN left_behind b ON b.folder = l.thread_folder
+                WHERE l.cwd = r.cwd AND b.last_worked_at > r.held_at)
+            THEN (
+              SELECT CASE c.status WHEN 'ready' THEN json_extract(c.payload_json, '$.ref') END
               FROM orchestration_v2_projection_checkpoints c
-              WHERE c.checkpoint_id = r.checkpoint_id
+              WHERE c.scope_id = r.scope_id AND c.status IN ('ready', 'error')
+              ORDER BY c.captured_at DESC, c.ordinal_within_scope DESC LIMIT 1
             ) END AS ref
           FROM ranked r
           WHERE r.newest OR (r.live AND r.thread_rank <= ${threadLimit})
@@ -15199,7 +15226,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             coalesce(json_extract(f.payload_json, '$.forkedFrom.runId'), source.thread_id)
               AS snapshot
           FROM orchestration_v2_projection_threads f
-          JOIN orchestration_v2_projection_checkpoint_scopes s ON s.thread_id = f.thread_id
+          -- In this order, because few threads have a worktree and every scope has a thread.
+          CROSS JOIN orchestration_v2_projection_checkpoint_scopes s ON s.thread_id = f.thread_id
             AND json_extract(s.payload_json, '$.repositoryPath') IS NULL
           JOIN orchestration_v2_projection_threads source
             ON source.thread_id = json_extract(f.payload_json, '$.lineage.parentThreadId')
@@ -15212,7 +15240,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               THEN c.ordinal_within_scope = 0
               ELSE c.run_id = json_extract(f.payload_json, '$.forkedFrom.runId') END
           WHERE f.deleted_at IS NULL
-            AND json_extract(f.payload_json, '$.worktreePath') IS NOT NULL
+            -- Spelled as the index of worktree paths has it.
+            AND CASE WHEN json_valid(f.payload_json)
+              THEN json_extract(f.payload_json, '$.worktreePath') END IS NOT NULL
             AND json_extract(f.payload_json, '$.forkWorkspace.status') = 'ready'
         `.pipe(Effect.flatMap(decodeForkOriginRows));
       return {

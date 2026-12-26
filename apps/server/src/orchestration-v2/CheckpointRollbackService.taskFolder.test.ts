@@ -514,7 +514,7 @@ it.live("rewinds the project folder and every repository a discarded turn change
   ),
 );
 
-it.live("a rewind that keeps the files leaves no snapshot to compare the worktree by", () =>
+it.live("only a rewind that restores the files leaves a snapshot to compare the worktree by", () =>
   withThread({ projectIsRepository: true }, (thread) =>
     Effect.gen(function* () {
       const { path, folders, write } = thread;
@@ -523,11 +523,14 @@ it.live("a rewind that keeps the files leaves no snapshot to compare the worktre
         .getLiveCheckouts(1)
         .pipe(Effect.map(({ checkouts }) => checkouts.find(({ cwd }) => cwd === folders.api)?.ref));
       yield* thread.turn(1, write(path.join(folders.api, "a.txt"), "1"));
+      const afterFirst = yield* newestSnapshot;
       yield* thread.turn(2, write(path.join(folders.api, "a.txt"), "2"));
       yield* thread.rewind(1, undefined, false);
       assert.isNull(yield* newestSnapshot);
       yield* thread.turn(3, write(path.join(folders.api, "b.txt"), "3"));
-      assert.isString(yield* newestSnapshot);
+      assert.notInclude([afterFirst, null, undefined], yield* newestSnapshot);
+      yield* thread.rewind(1);
+      assert.strictEqual(yield* newestSnapshot, afterFirst);
     }),
   ),
 );
