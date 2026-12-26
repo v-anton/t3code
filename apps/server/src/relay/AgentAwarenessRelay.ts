@@ -256,6 +256,9 @@ const RELAY_RESULT_ALERT_MAX_AGE_MS = 2 * 60_000;
 // So a delayed result takes a new time well before that. Android keys alerts by it, so not sooner.
 const RESULT_TIME_MAX_AGE_MS = 60_000;
 
+const isOlderThan = (time: string, ageMs: number, nowMs: number) =>
+  nowMs - Date.parse(time) > ageMs;
+
 // Android keys alerts by phase and time, so a request keeps the time it first alerted with even
 // though the thread's own time moves.
 function alertTime(alert: PhoneAlert, projectedAt: string, now: DateTime.Utc): string {
@@ -269,9 +272,6 @@ function alertTime(alert: PhoneAlert, projectedAt: string, now: DateTime.Utc): s
   }
   return alert.sentUpdatedAt;
 }
-
-const isOlderThan = (time: string, ageMs: number, nowMs: number) =>
-  nowMs - Date.parse(time) > ageMs;
 const PendingRemovalsJson = Schema.fromJsonString(Schema.Array(ThreadId));
 const decodePendingRemovals = Schema.decodeUnknownOption(PendingRemovalsJson);
 const encodePendingRemovals = Schema.encodeEffect(PendingRemovalsJson);
@@ -971,19 +971,13 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       // The state changed, as with a rename, after the relay took it under this id.
       yield* renewAlertProof(sentAlert);
     }
-    const state =
-      currentState === null
-        ? null
-        : {
-            ...currentState,
-            updatedAt:
-              sentAlert !== undefined
-                ? alertTime(sentAlert, currentState.updatedAt, now)
-                : // A fresh time makes the relay push again, which renews the activity's stale date.
-                  heartbeatDue
-                  ? DateTime.formatIso(now)
-                  : currentState.updatedAt,
-          };
+    let state = currentState;
+    if (currentState !== null && sentAlert !== undefined) {
+      state = { ...currentState, updatedAt: alertTime(sentAlert, currentState.updatedAt, now) };
+    } else if (currentState !== null && heartbeatDue) {
+      // A fresh time makes the relay push again, which renews the activity's stale date.
+      state = { ...currentState, updatedAt: DateTime.formatIso(now) };
+    }
     // The relay may keep a result even if its answer is lost, so the next run still clears it.
     if (isTerminalOrRemoved && state !== null) yield* setPendingRemoval(threadId, true);
     yield* publishState({
