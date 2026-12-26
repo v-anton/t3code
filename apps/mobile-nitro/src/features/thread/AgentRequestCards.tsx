@@ -23,6 +23,8 @@ import {
   type SecretRequestReply,
   type SecretRequestSource,
 } from "@t3tools/client-runtime/secret-request";
+import { answerNotSentMessage } from "@t3tools/client-runtime/state/needs-you-copy";
+import type { RequestAnswerHost } from "@t3tools/client-runtime/state/request-answer-host";
 import {
   isAtomCommandInterrupted,
   runAtomCommand,
@@ -52,6 +54,7 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Text, View } from "nitro-ui-renderer";
 
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
+import { useAnswerPresses } from "../../lib/useAnswerPresses.ts";
 import { openUrl } from "../../platform/native.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
@@ -165,16 +168,19 @@ export function fillPendingSecretRequest(
   return requests ? [...requests].reverse().some((fill) => fill(value, consume)) : false;
 }
 
-function SecretRequestCard(props: {
+export function SecretRequestCard(props: {
   readonly environmentId: EnvironmentId;
-  readonly projectedItem: OrchestrationV2ProjectedTurnItem;
+  readonly projectedItem: Pick<OrchestrationV2ProjectedTurnItem, "item" | "visibility">;
+  readonly host?: RequestAnswerHost;
 }) {
   const m = useMessages();
   const { item, visibility } = props.projectedItem;
   if (item.type !== "secret_request") return null;
   const display = secretRequestDisplay(item, visibility, m);
   if (display.kind === "pending") {
-    return <PendingSecretRequest environmentId={props.environmentId} item={item} />;
+    return (
+      <PendingSecretRequest environmentId={props.environmentId} item={item} host={props.host} />
+    );
   }
   return (
     <RequestOutcome
@@ -198,10 +204,11 @@ function SecretRequestCard(props: {
 function PendingSecretRequest(props: {
   readonly environmentId: EnvironmentId;
   readonly item: SecretRequestItem;
+  readonly host: RequestAnswerHost | undefined;
 }) {
   const theme = useTheme();
   const m = useMessages();
-  const { item } = props;
+  const { item, host } = props;
   const inputs = secretRequestInputs(item, m);
   const multiple = item.fields !== undefined;
   const configAtom = serverEnvironment.configValueAtom(props.environmentId);
@@ -236,6 +243,10 @@ function PendingSecretRequest(props: {
   const send = async (reply: SecretRequestReply) => {
     const input = secretRequestAnswerInput(item, reply);
     if (input === null) return;
+    const again = reply.type === "decline" ? "decline" : "send";
+    if (host && !host.begin(() => host.presses?.current?.[again]?.())) {
+      return setError(answerNotSentMessage(mNow));
+    }
     setSubmitting(true);
     setError(null);
     const result = await runAtomCommand(
@@ -248,9 +259,13 @@ function PendingSecretRequest(props: {
     setSubmitting(false);
     if (result._tag === "Success") {
       setReference("");
-    } else if (!isAtomCommandInterrupted(result)) {
-      setError(secretRequestFailureMessage(squashAtomCommandFailure(result), mNow));
+      return host?.settle(null);
     }
+    const failure = isAtomCommandInterrupted(result)
+      ? null
+      : secretRequestFailureMessage(squashAtomCommandFailure(result), mNow);
+    if (host) host.settle(failure ?? answerNotSentMessage(mNow));
+    else if (failure !== null) setError(failure);
   };
   const guarded = async (run: () => Promise<void>) => {
     if (inFlight.current) return;
@@ -278,8 +293,11 @@ function PendingSecretRequest(props: {
     return true;
   });
   const requestKey = `${props.environmentId}\u0000${item.threadId}`;
+  const hosted = host !== undefined;
   // Registers the mounted request as a paste target for this thread.
   useEffect(() => {
+    // The thread's own card takes what is pasted there, not one that is open somewhere else.
+    if (hosted) return;
     const requests = pendingRequests.get(requestKey) ?? new Set<FillSecret>();
     const take: FillSecret = (value, consume) => fill(value, consume);
     pendingRequests.set(requestKey, requests.add(take));
@@ -287,7 +305,7 @@ function PendingSecretRequest(props: {
       requests.delete(take);
       if (!requests.size) pendingRequests.delete(requestKey);
     };
-  }, [requestKey]);
+  }, [requestKey, hosted]);
   const enterValues = () =>
     guarded(async () => {
       const typed = await promptSecrets({
@@ -323,6 +341,16 @@ function PendingSecretRequest(props: {
       }
       await send({ type: "reference", source, reference });
     });
+  const decline = () => void guarded(() => send({ type: "decline" }));
+  const inactive = submitting || host?.held === true;
+  const canSaveReference = reference.trim().length > 0;
+  useAnswerPresses(host, {
+    send: () => {
+      if (source === null) void enterValues();
+      else if (canSaveReference) void saveReference();
+    },
+    decline,
+  });
 
   return (
     <Card>
@@ -386,7 +414,7 @@ function PendingSecretRequest(props: {
           icon="lock"
           tone="primary"
           fullWidth
-          disabled={submitting}
+          disabled={inactive}
           onPress={() => void enterValues()}
         />
       ) : (
@@ -394,7 +422,7 @@ function PendingSecretRequest(props: {
           label={m(msg("Save securely"))}
           tone="primary"
           fullWidth
-          disabled={submitting || reference.trim().length === 0}
+          disabled={inactive || !canSaveReference}
           onPress={() => void saveReference()}
         />
       )}
@@ -417,8 +445,8 @@ function PendingSecretRequest(props: {
           label={m(msg({ context: "verb, refuses the secret request" })`Decline`)}
           tone="text"
           compact
-          disabled={submitting}
-          onPress={() => void guarded(() => send({ type: "decline" }))}
+          disabled={inactive}
+          onPress={decline}
         />
       </View>
     </Card>

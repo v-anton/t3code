@@ -128,6 +128,7 @@ import {
   AttachmentImage,
   FILE_CARD_WIDTH,
   isImageAttachment,
+  GuestMessageAttachments,
   isMediaAttachment,
   UserMessageMedia,
 } from "./MessageAttachments.tsx";
@@ -2260,27 +2261,13 @@ export function PendingGuestMessageRow(props: {
       threadRef={threadRef}
       guestName={props.guestName}
       message={props.message}
-      renderAttachments={(attachments) => {
-        if (attachments.length === 0) return null;
-        const media = attachments.filter(isMediaAttachment);
-        return (
-          <View layout={{ gap: 6, alignItems: "flex-end" }}>
-            {media.length > 0 ? (
-              <UserMessageMedia threadRef={threadRef} attachments={media} maxWidth={mediaWidth} />
-            ) : null}
-            {attachments
-              .filter((attachment) => !isMediaAttachment(attachment))
-              .map((attachment) => (
-                <AttachmentFileCard
-                  key={attachment.id}
-                  threadRef={threadRef}
-                  attachment={attachment}
-                  maxWidth={mediaWidth}
-                />
-              ))}
-          </View>
-        );
-      }}
+      renderAttachments={(attachments) => (
+        <GuestMessageAttachments
+          threadRef={threadRef}
+          attachments={attachments}
+          maxWidth={mediaWidth}
+        />
+      )}
     />
   );
 }

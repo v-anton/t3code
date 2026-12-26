@@ -1,5 +1,4 @@
 import { useAtomValue } from "@effect/atom-react";
-import { isPendingUserInputOptionSelected } from "@t3tools/client-runtime/state/pending-user-input";
 import {
   approvalTextParts,
   FULL_ACCESS_OVERRIDE_QUESTION,
@@ -11,9 +10,13 @@ import {
   type ThreadPendingUserInput,
 } from "@t3tools/client-runtime/state/thread-requests";
 import { buildPendingUserInputAnswers } from "@t3tools/client-runtime/state/pending-user-input";
+import type { RequestAnswerHost } from "@t3tools/client-runtime/state/request-answer-host";
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import type { ProviderApprovalOption } from "@t3tools/contracts/providerPolicy";
+import type {
+  ProviderApprovalDecision,
+  ProviderApprovalOption,
+} from "@t3tools/contracts/providerPolicy";
 import { textDirection, withTextDirectionMark } from "@t3tools/shared/textDirection";
 import { msg, plural, part as gtPart } from "gt-i18n";
 import { isLiquidGlassSupported } from "nitro-ui-glass";
@@ -21,20 +24,18 @@ import { useState } from "react";
 import { ScrollView, ScrollViewContent, Text, TextInput, View } from "nitro-ui-renderer";
 
 import { useFormattingLocale, useMessages } from "../../i18n/messages.ts";
+import { useAnswerPresses } from "../../lib/useAnswerPresses.ts";
 import { useEnvironmentScope } from "../../state/server.ts";
 import {
   dismissUserInput,
   respondingRequestsAtom,
   respondToApproval,
-  selectUserInputOption,
-  setUserInputCustomAnswer,
   submitUserInput,
   userInputDrafts,
   userInputDraftsAtom,
 } from "../../state/threadRequests.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GlassSurface } from "../../ui/GlassSurface.tsx";
-import { GroupedSection } from "../../ui/Grouped.tsx";
 import { MenuOverlay } from "../../ui/MenuButton.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
@@ -42,7 +43,7 @@ import { useBottomInset } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
 import { useTheme } from "../../ui/theme.ts";
 import { useScreenSize } from "./embedWidth.ts";
-import { MessageMarkdown } from "./MessageMarkdown.tsx";
+import { PendingUserInputQuestions } from "./PendingUserInputQuestions.tsx";
 
 const NOOP_SELECT = () => {};
 
@@ -184,6 +185,9 @@ export function PendingApprovalCard(props: {
   readonly threadRef: ScopedThreadRef;
   readonly approval: ThreadPendingApproval;
   readonly canOperate: boolean;
+  /** Sends the answer for a host whose thread need not be open. */
+  readonly onRespond?: (decision: ProviderApprovalDecision) => void;
+  readonly host?: RequestAnswerHost;
 }) {
   const theme = useTheme();
   const m = useMessages();
@@ -205,6 +209,21 @@ export function PendingApprovalCard(props: {
   ];
   const warning = options.find((option) => option.warning)?.warning;
   const canRespond = approval.responseCapability === "live";
+  const disabled = !canRespond || responding || !props.canOperate;
+  const respond =
+    props.onRespond ??
+    ((decision: ProviderApprovalDecision) =>
+      void respondToApproval(props.threadRef, approval.requestId, decision));
+  // No key gives an answer that carries a warning.
+  const press = (decision: "accept" | "decline") => {
+    const option = options.find((each) => each.decision === decision);
+    if (disabled || !option || option.warning) return;
+    respond(decision);
+  };
+  useAnswerPresses(props.host, {
+    allow: () => press("accept"),
+    decline: () => press("decline"),
+  });
   const { pushHooks } = approval;
   const detail = !pushHooks && approval.detail ? approvalTextParts(approval.detail) : null;
   const detailText = (parts: ReadonlyArray<{ readonly text: string }>) =>
@@ -284,10 +303,8 @@ export function PendingApprovalCard(props: {
                     ? "danger"
                     : "secondary"
               }
-              disabled={!canRespond || responding || !props.canOperate}
-              onPress={() =>
-                void respondToApproval(props.threadRef, approval.requestId, option.decision)
-              }
+              disabled={disabled || props.host?.held === true}
+              onPress={() => respond(option.decision)}
               fullWidth
             />
           ))}
@@ -423,119 +440,12 @@ export function PendingUserInputCard(props: {
         layout={{ flex: undefined, flexShrink: 1 }}
       >
         <ScrollViewContent layout={{ gap: 10 }}>
-          {request.questions.map((question) => {
-            const draft = drafts[question.id];
-            const hint = question.multiSelect ? m(msg("Select all that apply")) : null;
-            return (
-              <View key={question.id} layout={{ gap: 8, paddingTop: 4 }}>
-                <MessageMarkdown threadRef={props.threadRef} text={question.question} />
-                {question.header.trim() && question.header.trim() !== question.question.trim() ? (
-                  <Text fontSize={14} fontWeight="medium" color={theme.secondary}>
-                    {question.header}
-                  </Text>
-                ) : null}
-                {hint ? (
-                  <Text fontSize={14} color={theme.secondary}>
-                    {hint}
-                  </Text>
-                ) : null}
-                <GroupedSection>
-                  {question.options.map((option) => {
-                    const value = option.value ?? option.label.trim();
-                    const selected = isPendingUserInputOptionSelected(question, draft, value);
-                    const description =
-                      option.description !== option.label ? option.description : undefined;
-                    const title = [option.label, description].filter(Boolean).join(", ");
-                    const selection = selected
-                      ? m(msg`${{ title }} (selected)`)
-                      : m(msg`${{ title }} (not selected)`);
-                    return (
-                      <View key={value}>
-                        <View
-                          layout={{
-                            flexDirection: "row",
-                            alignItems: "center",
-                            minHeight: 56,
-                            gap: 12,
-                            paddingLeft: 16,
-                            paddingRight: 16,
-                            paddingTop: 12,
-                            paddingBottom: 12,
-                          }}
-                          style={{ opacity: disabled ? 0.45 : 1 }}
-                        >
-                          <View layout={{ flex: 1, gap: 2 }}>
-                            <Text fontSize={16} color={theme.foreground} numberOfLines={0}>
-                              {option.label}
-                            </Text>
-                            {description ? (
-                              <Text
-                                fontSize={14}
-                                lineHeight={20}
-                                color={theme.secondary}
-                                numberOfLines={0}
-                              >
-                                {description}
-                              </Text>
-                            ) : null}
-                          </View>
-                          <View layout={{ width: 24, alignItems: "center" }}>
-                            {selected ? (
-                              <Icon name="checkmark" size={18} color={theme.primaryText} />
-                            ) : null}
-                          </View>
-                          {disabled ? null : (
-                            <MenuOverlay
-                              items={[]}
-                              onSelect={NOOP_SELECT}
-                              accessibilityTitle={hint ? [selection, hint].join(". ") : selection}
-                              onPress={() =>
-                                selectUserInputOption(props.threadRef, request, question, value)
-                              }
-                            />
-                          )}
-                        </View>
-                        {option.preview ? (
-                          <View layout={{ paddingLeft: 16, paddingRight: 16, paddingBottom: 12 }}>
-                            <MessageMarkdown threadRef={props.threadRef} text={option.preview} />
-                          </View>
-                        ) : null}
-                      </View>
-                    );
-                  })}
-                </GroupedSection>
-                {question.allowCustomAnswer !== false ? (
-                  <TextInput
-                    multiline
-                    defaultValue={draft?.customAnswer ?? ""}
-                    placeholder={
-                      question.options.length === 0
-                        ? m(msg("Type your answer"))
-                        : m(msg("Or type a custom answer"))
-                    }
-                    onTextChanged={(change) =>
-                      setUserInputCustomAnswer(props.threadRef, request, question, change.text)
-                    }
-                    layout={{
-                      minHeight: 48,
-                      maxHeight: 140,
-                      height: undefined,
-                      paddingLeft: 14,
-                      paddingRight: 14,
-                      paddingTop: 12,
-                      paddingBottom: 12,
-                      borderWidth: 1,
-                    }}
-                    style={{
-                      background: theme.inputBackground,
-                      cornerRadius: 16,
-                      borderColor: theme.inputBorder,
-                    }}
-                  />
-                ) : null}
-              </View>
-            );
-          })}
+          <PendingUserInputQuestions
+            threadRef={props.threadRef}
+            request={request}
+            drafts={drafts}
+            disabled={disabled}
+          />
         </ScrollViewContent>
       </ScrollView>
       <View layout={{ flexDirection: "row", alignItems: "center", gap: 12 }}>

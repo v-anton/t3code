@@ -30,6 +30,7 @@ import { appAtomRegistry } from "./registry.ts";
 import {
   composerSettingsAtom,
   environmentThreadDetails,
+  environmentThreadShells,
   reconcileAnswerModel,
   threadEnvironment,
 } from "./threads.ts";
@@ -146,6 +147,16 @@ export function respondToApproval(
     .get(environmentThreadDetails.pendingRequestsAtom(ref))
     ?.approvals.find((entry) => entry.requestId === requestId);
   if (approval?.responseCapability !== "live") return Promise.resolve(undefined);
+  return sendApprovalDecision(ref, requestId, decision, feedback);
+}
+
+/** The answer to an approval the caller has at hand, whose thread need not be open. */
+export function sendApprovalDecision(
+  ref: ThreadRef,
+  requestId: RuntimeRequestId,
+  decision: ProviderApprovalDecision,
+  feedback?: string,
+) {
   return whileResponding(requestId, () =>
     runAtomCommand(appAtomRegistry, threadEnvironment.respondToApproval, {
       environmentId: ref.environmentId,
@@ -189,9 +200,12 @@ export function submitUserInput(ref: ThreadRef, request: ThreadPendingUserInput)
   if (answers === null || request.responseCapability === "not_resumable") {
     return Promise.resolve(undefined);
   }
-  const thread = appAtomRegistry.get(environmentThreadDetails.threadAtom(ref));
+  // A thread answered from the Needs you queue may not be loaded, only listed.
+  const thread =
+    appAtomRegistry.get(environmentThreadDetails.threadAtom(ref))?.projection.thread ??
+    appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref));
   const pick = appAtomRegistry.get(composerSettingsAtom(ref)).modelSelection;
-  const selection = questionAnswerModel(request, thread?.projection.thread.modelSelection, pick);
+  const selection = questionAnswerModel(request, thread?.modelSelection, pick);
   return whileResponding(request.requestId, async () => {
     const result = await runAtomCommand(appAtomRegistry, threadEnvironment.respondToUserInput, {
       environmentId: ref.environmentId,

@@ -18,6 +18,8 @@ import {
   linkRequestTarget,
   rankMachinesByHint,
 } from "@t3tools/client-runtime/link-request";
+import { answerNotSentMessage } from "@t3tools/client-runtime/state/needs-you-copy";
+import type { RequestAnswerHost } from "@t3tools/client-runtime/state/request-answer-host";
 import {
   isAtomCommandInterrupted,
   runAtomCommand,
@@ -31,10 +33,11 @@ import { msg } from "gt-i18n";
 import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
 import * as Result from "effect/Result";
-import { useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { renderRoot, Text, View, ViewController } from "nitro-ui-renderer";
 
 import { m as mNow, type MessageResolver, useMessages } from "../../i18n/messages.ts";
+import { useAnswerPresses } from "../../lib/useAnswerPresses.ts";
 import { relayEnvironmentDiscovery } from "../../state/cloud.ts";
 import {
   mintPairingCodeOn,
@@ -47,6 +50,7 @@ import {
   useEnvironmentScope,
   useEnvironmentScopeDenied,
 } from "../../state/server.ts";
+import { useDeadlinePassed } from "../../state/threadList.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -96,7 +100,7 @@ export const LINK_ACCESS_CHOICES: ReadonlyArray<{
   },
 ];
 
-const accessLabel = (access: AuthMcpClientAccess, resolve: MessageResolver) => {
+export const accessLabel = (access: AuthMcpClientAccess, resolve: MessageResolver) => {
   const label = LINK_ACCESS_CHOICES.find((choice) => choice.access === access)?.label;
   return label === undefined ? access : resolve(label);
 };
@@ -107,20 +111,47 @@ const picksMachine = (item: LinkRequestItem) =>
 
 const declineOptions = { reportFailure: false, reportDefect: false } as const;
 
+/** What the user entered in the sheet. */
+interface LinkRequestEntry {
+  readonly choice: string | null;
+  readonly address: string;
+  readonly access: AuthMcpClientAccess;
+  /** Kept with the target it was pasted for, so it never goes to another machine or address. */
+  readonly pasted: { readonly key: string; readonly code: string };
+}
+
+/** Holds a credential, so it is a plain object outside React's state. */
+function linkRequestForm(item: LinkRequestItem) {
+  let entry: LinkRequestEntry = {
+    choice: null,
+    address: item.url ?? "",
+    access: linkRequestDefaultAccess(item),
+    pasted: { key: "", code: "" },
+  };
+  return {
+    read: () => entry,
+    enter: (entered: Partial<LinkRequestEntry>) => {
+      entry = { ...entry, ...entered };
+    },
+  };
+}
+type LinkRequestForm = ReturnType<typeof linkRequestForm>;
+
 /**
  * Feed card for a link an agent asked the user to make. The user picks the access in a sheet;
- * the pairing code lives only in that sheet's ref and the RPC payload, never in state or logs.
+ * the pairing code lives only in the form and the RPC payload, never in state or logs.
  */
 export function LinkRequestCard(props: {
   readonly environmentId: EnvironmentId;
-  readonly projectedItem: OrchestrationV2ProjectedTurnItem;
+  readonly projectedItem: Pick<OrchestrationV2ProjectedTurnItem, "item" | "visibility">;
+  readonly host?: RequestAnswerHost;
 }) {
   const m = useMessages();
   const { item, visibility } = props.projectedItem;
   if (item.type !== "link_request") return null;
   const display = linkRequestDisplay(item, visibility, (access) => accessLabel(access, m), m);
   if (display.kind === "pending") {
-    return <PendingLinkRequest environmentId={props.environmentId} item={item} />;
+    return <PendingLinkRequest environmentId={props.environmentId} item={item} host={props.host} />;
   }
   return (
     <RequestOutcome
@@ -141,10 +172,14 @@ export function LinkRequestCard(props: {
 function PendingLinkRequest(props: {
   readonly environmentId: EnvironmentId;
   readonly item: LinkRequestItem;
+  readonly host: RequestAnswerHost | undefined;
 }) {
   const theme = useTheme();
   const m = useMessages();
-  const { item } = props;
+  const { item, host } = props;
+  // In its thread a closed sheet starts over. A list the user goes back and forth in keeps what
+  // they entered.
+  const [form] = useState(() => linkRequestForm(item));
   const [declining, setDeclining] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const canAnswer = useAtomValue(
@@ -153,6 +188,7 @@ function PendingLinkRequest(props: {
   const decline = async () => {
     const input = linkRequestAnswerInput(item, { type: "decline" });
     if (input === null) return;
+    if (host && !host.begin(() => host.presses?.current?.decline?.())) return;
     setDeclining(true);
     setError(null);
     const result = await runAtomCommand(
@@ -161,10 +197,38 @@ function PendingLinkRequest(props: {
       { environmentId: props.environmentId, input },
       declineOptions,
     ).finally(() => setDeclining(false));
-    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      setError(linkRequestFailureMessage(squashAtomCommandFailure(result), mNow));
-    }
+    if (result._tag === "Success") return host?.settle(null);
+    const failure = isAtomCommandInterrupted(result)
+      ? null
+      : linkRequestFailureMessage(squashAtomCommandFailure(result), mNow);
+    if (host) host.settle(failure ?? answerNotSentMessage(mNow));
+    else setError(failure);
   };
+  // The sheet draws in a root of its own, so it reads the host as the card last had it.
+  const latestHost = useRef(host);
+  useLayoutEffect(() => {
+    latestHost.current = host;
+  });
+  const session = useRef(0);
+  const review = () => {
+    session.current = openLinkRequestSheet({
+      environmentId: props.environmentId,
+      item,
+      form: host ? form : linkRequestForm(item),
+      host: host && latestHost,
+    });
+  };
+  // The sheet lies over what the page says about a request that takes no answer any more.
+  const keepsSheet = host?.status === "open" || host?.status === "sending";
+  useEffect(() => {
+    if (keepsSheet) return () => closeLinkRequestSheet(session.current);
+  }, [keepsSheet]);
+  const answers = canAnswer && !declining;
+  const inactive = declining || host?.held === true;
+  useAnswerPresses(host, {
+    allow: () => answers && review(),
+    decline: () => answers && void decline(),
+  });
 
   return (
     <Card>
@@ -183,16 +247,15 @@ function PendingLinkRequest(props: {
             label={picksMachine(item) ? m(msg("Choose machine…")) : m(msg("Review link…"))}
             tone="primary"
             fullWidth
-            disabled={declining}
-            onPress={() => openLinkRequestSheet({ environmentId: props.environmentId, item })}
+            disabled={inactive}
+            onPress={review}
           />
           <View layout={{ flexDirection: "row", justifyContent: "flex-end" }}>
             <Pressable
-              onPress={() => {
-                if (!declining) void decline();
-              }}
+              onPress={() => void decline()}
+              disabled={inactive}
               layout={{ padding: 4 }}
-              style={{ opacity: declining ? 0.5 : 1 }}
+              style={{ opacity: inactive ? 0.5 : 1 }}
             >
               <Text fontSize={12} color={theme.muted}>
                 {m(msg({ context: "verb, refuses the link request" })`Decline`)}
@@ -209,7 +272,12 @@ function PendingLinkRequest(props: {
   );
 }
 
-type SheetTarget = { readonly environmentId: EnvironmentId; readonly item: LinkRequestItem };
+type SheetTarget = {
+  readonly environmentId: EnvironmentId;
+  readonly item: LinkRequestItem;
+  readonly form: LinkRequestForm;
+  readonly host: { readonly current: RequestAnswerHost | undefined } | undefined;
+};
 
 // One native sheet, reused; `session` tells an answer that lands after a close not to dismiss.
 const sheetTargetAtom = Atom.make<(SheetTarget & { readonly session: number }) | null>(null).pipe(
@@ -220,7 +288,7 @@ let native: T3UIKit | undefined;
 let sessions = 0;
 const uikit = () => (native ??= new T3UIKit());
 
-function openLinkRequestSheet(target: SheetTarget) {
+function openLinkRequestSheet(target: SheetTarget): number {
   const session = ++sessions;
   appAtomRegistry.set(sheetTargetAtom, { ...target, session });
   // Connect hosts are listed only once something asked for them, so ask on open.
@@ -254,6 +322,7 @@ function openLinkRequestSheet(target: SheetTarget) {
       }
     },
   );
+  return session;
 }
 
 function closeLinkRequestSheet(session: number) {
@@ -264,41 +333,46 @@ function closeLinkRequestSheet(session: number) {
 
 function LinkSheetContent() {
   const target = useAtomValue(sheetTargetAtom);
-  // Keyed by session: each opening starts with its own choices and an empty code.
+  // Keyed by session: each opening reads its form anew.
   return target === null ? null : (
     <LinkRequestSheet
       key={target.session}
-      environmentId={target.environmentId}
-      item={target.item}
+      {...target}
       onClose={() => closeLinkRequestSheet(target.session)}
     />
   );
 }
 
+/** A sheet that opens from the queue is read before its button counts, as the request was. */
+const SHEET_REST_MS = 500;
 const NO_PREPARED_CONNECTION = Atom.make(Option.none<unknown>());
 
-function LinkRequestSheet(props: {
-  readonly environmentId: EnvironmentId;
-  readonly item: LinkRequestItem;
-  readonly onClose: () => void;
-}) {
+function LinkRequestSheet(props: SheetTarget & { readonly onClose: () => void }) {
   const theme = useTheme();
   const m = useMessages();
-  const { item } = props;
+  const { item, form } = props;
   const pickMachine = picksMachine(item);
   const machines = rankMachinesByHint(useLinkableMachines(props.environmentId), item.hint);
-  const [choice, setChoice] = useState<string | null>(null);
-  const [address, setAddress] = useState(item.url ?? "");
-  const [access, setAccess] = useState<AuthMcpClientAccess>(() => linkRequestDefaultAccess(item));
-  // A credential: kept out of state, so only whether one is typed re-renders. It stays with
-  // the target it was pasted for, so it never goes to another machine or address.
-  const pairingCode = useRef({ key: "", code: "" });
-  const [codedFor, setCodedFor] = useState<string | null>(null);
+  const [choice, setChoice] = useState(() => form.read().choice);
+  const [address, setAddress] = useState(() => form.read().address);
+  const [access, setAccess] = useState(() => form.read().access);
+  // Only whether a code is typed re-renders.
+  const [codedFor, setCodedFor] = useState<string | null>(() => {
+    const { key, code } = form.read().pasted;
+    return code.trim() === "" ? null : key;
+  });
+  const choose = (picked: string) => {
+    setChoice(picked);
+    form.enter({ choice: picked });
+    setError(null);
+  };
   // The target the user chose to paste a code for while this app could not create one.
   const [manualFor, setManualFor] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [mintFailed, setMintFailed] = useState<ReadonlySet<EnvironmentId>>(new Set());
+  const [readFrom] = useState(() => (props.host ? Date.now() + SHEET_REST_MS : 0));
+  const read = useDeadlinePassed(readFrom);
   // Submit then a tap can both run before a re-render; this guard is synchronous.
   const inFlight = useRef(false);
   const selected = choice ?? linkRequestInitialMachine(item, machines);
@@ -358,7 +432,8 @@ function LinkRequestSheet(props: {
         environmentId: target.environmentId,
       });
     }
-    let code = pairingCode.current.key === targetKey ? pairingCode.current.code : "";
+    const { pasted } = form.read();
+    let code = pasted.key === targetKey ? pasted.code : "";
     if (canMint && targetId !== null) {
       const minted = await mintPairingCodeOn(targetId, access);
       if (Result.isFailure(minted)) {
@@ -378,6 +453,10 @@ function LinkRequestSheet(props: {
 
   const submit = async () => {
     if (inFlight.current || target.kind === "none") return;
+    const host = props.host?.current;
+    if (host && !host.begin(() => host.presses?.current?.allow?.())) {
+      return setError(answerNotSentMessage(mNow));
+    }
     inFlight.current = true;
     setBusy(true);
     setError(null);
@@ -394,13 +473,17 @@ function LinkRequestSheet(props: {
           );
     inFlight.current = false;
     setBusy(false);
-    if (result === null) return;
-    if (result._tag === "Success") {
-      pairingCode.current = { key: "", code: "" };
+    if (result?._tag === "Success") {
+      form.enter({ pasted: { key: "", code: "" } });
       props.onClose();
-    } else if (!isAtomCommandInterrupted(result)) {
-      setError(linkRequestFailureMessage(squashAtomCommandFailure(result), mNow));
+      return host?.settle(null);
     }
+    const failure =
+      result === null || isAtomCommandInterrupted(result)
+        ? null
+        : linkRequestFailureMessage(squashAtomCommandFailure(result), mNow);
+    if (failure !== null) setError(failure);
+    host?.settle(failure ?? answerNotSentMessage(mNow));
   };
 
   return (
@@ -459,10 +542,7 @@ function LinkRequestSheet(props: {
                 machine={machine}
                 selected={selected === machine.environmentId}
                 disabled={busy}
-                onPress={() => {
-                  setChoice(machine.environmentId);
-                  setError(null);
-                }}
+                onPress={() => choose(machine.environmentId)}
               />
             )),
             <ChoiceRow
@@ -474,10 +554,7 @@ function LinkRequestSheet(props: {
               )}
               selected={selected === ANOTHER_ADDRESS}
               disabled={busy}
-              onPress={() => {
-                setChoice(ANOTHER_ADDRESS);
-                setError(null);
-              }}
+              onPress={() => choose(ANOTHER_ADDRESS)}
             />,
           ]}
         </GroupedSection>
@@ -488,7 +565,10 @@ function LinkRequestSheet(props: {
             placeholder="https://machine.tailnet.ts.net"
             defaultValue={address}
             editable={!busy}
-            onChange={setAddress}
+            onChange={(text) => {
+              setAddress(text);
+              form.enter({ address: text });
+            }}
           />
           {target.kind === "machine" ? (
             <RequestNote>
@@ -519,10 +599,11 @@ function LinkRequestSheet(props: {
               <RequestField
                 // A new target starts with an empty field, as its code starts empty.
                 key={targetKey}
+                defaultValue={hasCode ? form.read().pasted.code : ""}
                 placeholder={m(msg("Paste the code"))}
                 editable={!busy}
                 onChange={(text) => {
-                  pairingCode.current = { key: targetKey, code: text };
+                  form.enter({ pasted: { key: targetKey, code: text } });
                   setCodedFor(text.trim().length > 0 ? targetKey : null);
                 }}
               />
@@ -552,7 +633,10 @@ function LinkRequestSheet(props: {
                 subtitle={m(option.description)}
                 selected={option.access === access}
                 disabled={busy}
-                onPress={() => setAccess(option.access)}
+                onPress={() => {
+                  setAccess(option.access);
+                  form.enter({ access: option.access });
+                }}
               />
             ))}
           </GroupedSection>
@@ -577,7 +661,7 @@ function LinkRequestSheet(props: {
           }
           tone="primary"
           fullWidth
-          disabled={busy || !ready}
+          disabled={busy || !ready || !read}
           onPress={() => void submit()}
         />
         <Button

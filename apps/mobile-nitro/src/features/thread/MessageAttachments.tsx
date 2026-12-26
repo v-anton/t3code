@@ -375,3 +375,31 @@ export function AttachmentFileCard(props: {
     </View>
   );
 }
+
+/** The files of a guest's message, so the owner sees them before sending it on. */
+export function GuestMessageAttachments(props: {
+  readonly threadRef: ScopedThreadRef;
+  readonly attachments: ReadonlyArray<ChatAttachment>;
+  readonly maxWidth: number;
+}) {
+  const { threadRef, attachments, maxWidth } = props;
+  if (attachments.length === 0) return null;
+  const media = attachments.filter(isMediaAttachment);
+  return (
+    <View layout={{ gap: 6, alignItems: "flex-end" }}>
+      {media.length > 0 ? (
+        <UserMessageMedia threadRef={threadRef} attachments={media} maxWidth={maxWidth} />
+      ) : null}
+      {attachments
+        .filter((attachment) => !isMediaAttachment(attachment))
+        .map((attachment) => (
+          <AttachmentFileCard
+            key={attachment.id}
+            threadRef={threadRef}
+            attachment={attachment}
+            maxWidth={maxWidth}
+          />
+        ))}
+    </View>
+  );
+}

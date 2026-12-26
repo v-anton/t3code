@@ -1,6 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
+  answerFailure,
+  type RequestAnswerHost,
+} from "@t3tools/client-runtime/state/request-answer-host";
+import {
   type AtomCommandResult,
   isAtomCommandInterrupted,
   runAtomCommand,
@@ -16,6 +20,7 @@ import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { Text, View } from "nitro-ui-renderer";
 
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
+import { useAnswerPresses } from "../../lib/useAnswerPresses.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { useEnvironmentScope } from "../../state/server.ts";
 import { environmentThreadDetails, threadEnvironment } from "../../state/threads.ts";
@@ -145,15 +150,18 @@ export function ThreadGuestPendingMessage(props: {
   readonly guestName: string;
   readonly message: ThreadGuestMessage;
   readonly renderAttachments: (attachments: ReadonlyArray<ChatAttachment>) => ReactNode;
+  readonly host?: RequestAnswerHost;
 }) {
-  const { threadRef, guestName, message } = props;
+  const { threadRef, guestName, message, host } = props;
   const theme = useTheme();
   const m = useMessages();
   const canOperate = useEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope);
   const [busy, setBusy] = useState(false);
 
   const resolve = async (decision: "send" | "dismiss") => {
-    if (busy) return;
+    if (busy || !canOperate) return;
+    const again = decision === "send" ? "allow" : "decline";
+    if (host && !host.begin(() => host.presses?.current?.[again]?.())) return;
     setBusy(true);
     const result = await runAtomCommand(
       appAtomRegistry,
@@ -170,6 +178,7 @@ export function ThreadGuestPendingMessage(props: {
       { reportFailure: false },
     );
     setBusy(false);
+    if (host) return host.settle(answerFailure(result, mNow));
     alertOnFailure(
       decision === "send"
         ? mNow(msg("Could not send guest message"))
@@ -177,12 +186,16 @@ export function ThreadGuestPendingMessage(props: {
       result,
     );
   };
+  useAnswerPresses(host, {
+    allow: () => void resolve("send"),
+    decline: () => void resolve("dismiss"),
+  });
 
   return (
     <View
       layout={{
         paddingLeft: 56,
-        paddingRight: 16,
+        paddingRight: host ? 0 : 16,
         paddingTop: 8,
         paddingBottom: 16,
         alignItems: "flex-end",
@@ -217,14 +230,14 @@ export function ThreadGuestPendingMessage(props: {
             label={m(msg("Dismiss"))}
             tone="secondary"
             compact
-            disabled={busy}
+            disabled={busy || host?.held === true}
             onPress={() => void resolve("dismiss")}
           />
           <Button
             label={m(msg({ context: "verb, button" })`Send`)}
             tone="primary"
             compact
-            disabled={busy}
+            disabled={busy || host?.held === true}
             onPress={() => void resolve("send")}
           />
         </View>
