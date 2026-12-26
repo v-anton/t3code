@@ -12,9 +12,11 @@ import {
   ProviderThreadId,
   ProviderTurnId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
+import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import type {
   OrchestrationV2Command,
   OrchestrationV2Run,
@@ -72,11 +74,20 @@ import {
   turnItemUpdatedEvent,
 } from "../../testkit/PersistenceFixtures.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
+import { userOnlyCursor } from "./pendingUserRequests.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
 import { runOutcome } from "./RestartBackgroundNote.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 
+const noQuestions = canonicalJsonDigest([]);
+const secretCard = {
+  requestId: RuntimeRequestId.make("item:secret-card"),
+  type: "card",
+  kind: "secret",
+  label: "Deploy token",
+  runId: RunId.make("active"),
+} as const;
 const driver = ProviderDriverKind.make("codex");
 const codexInstanceId = ProviderInstanceId.make("codex");
 const modelSelection = { instanceId: codexInstanceId, model: "gpt-5.4" };
@@ -656,7 +667,7 @@ const promotedMessage = Effect.gen(function* () {
   const wait = Effect.fnUntraced(function* (
     options: Pick<
       Parameters<typeof threads.waitForThread>[0],
-      "questionCursor" | "untilDelegatedWorkSettled" | "untilStarted"
+      "runId" | "questionCursor" | "userOnlyCursor" | "untilDelegatedWorkSettled" | "untilStarted"
     > = {},
   ) {
     const waiter = yield* threads
@@ -738,6 +749,57 @@ it.effect.each([
     yield* endRetry;
     expect(yield* Fiber.join(waiter)).toMatchObject({ timedOut: false, run: { id: retry.id } });
   }).pipe(Effect.provide(makeLayer())),
+);
+
+it.effect.each([
+  // An environment that predates approvals and cards asks only after questions.
+  {
+    caller: "a caller that only follows questions",
+    options: { questionCursor: noQuestions },
+    ended: true,
+  },
+  {
+    caller: "a caller that knows the card",
+    options: { questionCursor: noQuestions, userOnlyCursor: userOnlyCursor([secretCard]) },
+    // Not before its run ends, which closes the card.
+    ended: true,
+    told: { cursor: userOnlyCursor([]), requests: [] },
+  },
+  {
+    caller: "a caller that does not know the card",
+    options: { questionCursor: noQuestions, userOnlyCursor: userOnlyCursor([]) },
+    told: { cursor: userOnlyCursor([secretCard]), requests: [secretCard] },
+  },
+])(
+  "waitForThread answers $caller when its set of waiting cards changes",
+  ({ options, ended, told }) =>
+    Effect.gen(function* () {
+      const { sink, now, active, wait, endHost } = yield* promotedMessage;
+      yield* sink.write({
+        events: [
+          turnItemUpdatedEvent(
+            "secret-card",
+            makeTurnItem(active.threadId, TurnItemId.make(secretCard.requestId), now, {
+              type: "secret_request",
+              runId: active.id,
+              status: "waiting",
+              completedAt: null,
+              label: secretCard.label,
+              reason: "To deploy",
+              secretStatus: "pending",
+            }),
+          ),
+        ],
+      });
+      const waiter = yield* wait({ runId: active.id, ...options });
+      if (ended) yield* endHost;
+      const waited = yield* Fiber.join(waiter);
+      expect(waited).toMatchObject({
+        timedOut: false,
+        run: { id: active.id, status: ended ? "completed" : "running" },
+      });
+      expect(waited.pendingUserOnly).toEqual(told);
+    }).pipe(Effect.provide(makeLayer())),
 );
 
 it.effect("waitForThread untilStarted settles on an ended host with an unread message", () =>

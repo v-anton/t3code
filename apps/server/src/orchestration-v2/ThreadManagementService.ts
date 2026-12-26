@@ -1778,19 +1778,13 @@ const make = Effect.gen(function* () {
               : []),
           ] as const
         ).map((eventType) =>
-          orchestrator
-            .streamStoredEventsFrom({
-              threadId: input.threadId,
-              afterSequence,
-              eventType,
-            })
-            .pipe(
-              // Filtered here, so a streaming transcript never fills the merge.
-              Stream.filter(
-                ({ event }) =>
-                  event.type !== "turn-item.updated" || turnItemCanChangeUserWait(event.payload),
-              ),
-            ),
+          orchestrator.streamStoredEventsFrom({
+            threadId: input.threadId,
+            afterSequence,
+            eventType,
+            filter: (event) =>
+              event.type !== "turn-item.updated" || turnItemCanChangeUserWait(event.payload),
+          }),
         ),
         { concurrency: "unbounded" },
       ).pipe(
