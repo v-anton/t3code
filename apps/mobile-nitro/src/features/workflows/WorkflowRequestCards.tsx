@@ -64,6 +64,8 @@ export function WorkflowQuestionCard(props: {
     }
     const index = view.choices.findIndex((candidate) => candidate.value === choice);
     if (host && !host.begin(() => host.presses?.current?.option?.(index))) return;
+    // Should it fail, the keyboard still sends the last choice made.
+    if (reason !== null) setReason({ ...reason, for: given === "" ? "" : choice });
     setBusy(choice);
     const result = await runAtomCommand(
       appAtomRegistry,

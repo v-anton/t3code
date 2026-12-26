@@ -2069,6 +2069,8 @@ export function WorkflowQuestionCard({
     }
     const index = view.choices.indexOf(choice);
     if (host && !host.begin(() => host.presses?.current?.option?.(index))) return;
+    // Should it fail, the keyboard still sends the last choice made.
+    if (typed !== null) setTyped({ ...typed, for: given === "" ? "" : choice.value });
     setBusy(true);
     const result = await answer({
       environmentId,

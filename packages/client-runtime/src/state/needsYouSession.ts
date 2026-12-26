@@ -4,6 +4,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 
 import { nextFocusKey, stepFocusKey } from "../listFocus.ts";
+import { readWorkflowQuestion } from "../workflows.ts";
 import { arrayElementsEqual } from "./entities.ts";
 import { compareNeedsYouEntries, type NeedsYouBody, type NeedsYouEntry } from "./needsYou.ts";
 
@@ -493,5 +494,13 @@ export function needsYouKeyAction(
     return target === "text" || now < needsYouAnswersFrom(session, body) ? null : { type: "next" };
   }
   if (answer === null) return session.focused === null ? null : { type: "open" };
+  // A number past the choices must not undo the pick before it.
+  if (
+    answer.type === "option" &&
+    session.focused?.kind === "workflow-question" &&
+    answer.index >= readWorkflowQuestion(session.focused.question).choices.length
+  ) {
+    return null;
+  }
   return needsYouTakesAnswer(session, body, now) ? answer : null;
 }
