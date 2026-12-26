@@ -549,20 +549,34 @@ const entry = (id: string, minute: number): NeedsYouEntry => ({
   kind: "approval",
   requestId: RuntimeRequestId.make(id),
 });
-const guest = (count: number): NeedsYouEntry => ({
+const guest = (count: number, since: string | null = iso(9)): NeedsYouEntry => ({
   ...row("guest", 9),
   kind: "guest",
   section: "guests",
+  since,
   count,
+});
+const paused = (minute: number): NeedsYouEntry => ({
+  id: "paused",
+  environmentId: home,
+  section: "workflows",
+  title: "Release",
+  since: iso(minute),
+  kind: "workflow-paused",
+  runId: "paused",
+  run: run("paused", "paused", minute),
 });
 const unreachable = (reached: NeedsYouEntry): NeedsYouEntry => ({
   ...reached,
   section: "unreachable",
 });
-const approvalBody = (responseCapability: "live" | "not_resumable" = "live"): NeedsYouBody => ({
+const approvalBody = (
+  id = "a",
+  responseCapability: "live" | "not_resumable" = "live",
+): NeedsYouBody => ({
   kind: "approval",
   approval: {
-    requestId: RuntimeRequestId.make("a"),
+    requestId: RuntimeRequestId.make(id),
     requestKind: "command",
     createdAt: iso(1),
     responseCapability,
@@ -577,7 +591,14 @@ const list = (now: number, ...entries: ReadonlyArray<NeedsYouEntry>): NeedsYouEv
   entries,
   now,
 });
+const focus = (id: string | null): NeedsYouEvent => ({ type: "focus", id });
 const sending = (id: string): NeedsYouEvent => ({ type: "sending", id });
+const failed = (id: string, now: number): NeedsYouEvent => ({
+  type: "failed",
+  id,
+  error: "No route",
+  now,
+});
 const answered = (id: string, now: number): NeedsYouEvent => ({ type: "answered", id, now });
 const open = (...entries: ReadonlyArray<NeedsYouEntry>) =>
   apply(openNeedsYouSession({ picksFirst: true }), list(0, ...entries));
@@ -595,11 +616,11 @@ describe("the queue's focus and answers", () => {
     expect(ids(next)).toEqual(["b", "c"]);
     const relisted = apply(next, list(1_100, a, b, { ...c, title: "Renamed" }));
     expect(ids(relisted)).toEqual(["b", "c"]);
-    expect(apply(relisted, { type: "focus", id: "a" }).focused?.id).not.toBe("a");
+    expect(apply(relisted, focus("a")).focused?.id).not.toBe("a");
     expect(apply(relisted, list(1_200, b, c)).answered.size).toBe(0);
 
     // The last one goes back to the one before it, and the only one to nothing.
-    const last = apply(start, { type: "focus", id: "c" }, sending("c"), answered("c", 1));
+    const last = apply(start, focus("c"), sending("c"), answered("c", 1));
     expect(last.focused).toBe(b);
     const cleared = apply(open(a, unreachable(entry("off", 1))), sending("a"));
     expect(apply(cleared, answered("a", 1)).focused).toBeNull();
@@ -610,17 +631,38 @@ describe("the queue's focus and answers", () => {
     expect(apply(raced, answered("a", 2)).focused).toBe(b);
 
     // Focus the user moved meanwhile stays where they put it.
-    const moved = apply(start, sending("a"), { type: "focus", id: "c" }, answered("a", 1));
+    const moved = apply(start, sending("a"), focus("c"), answered("a", 1));
     expect(moved.focused).toBe(c);
   });
 
+  it("opens a new entry by itself only where it may, and not after the user went back", () => {
+    const phone = apply(openNeedsYouSession({ picksFirst: false }), list(0, a));
+    expect(phone.focused).toBeNull();
+    const cleared = apply(phone, focus("a"), sending("a"), answered("a", 1), list(2));
+    expect(apply(cleared, list(3, b)).focused).toBeNull();
+
+    const back = apply(open(a), focus(null));
+    expect(apply(back, list(1, a, b)).focused).toBeNull();
+    const moved = apply(back, { type: "move", step: 1 }, sending("a"), answered("a", 1), list(2));
+    expect(apply(moved, list(3, b)).focused).toBe(b);
+  });
+
   it("keeps a failed answer on its entry until the next try", () => {
-    const failed = apply(open(a, b), sending("a"), { type: "failed", id: "a", error: "No route" });
-    expect(failed.focused).toBe(a);
-    expect(failed.errors.get("a")).toBe("No route");
-    expect(needsYouTakesAnswer(failed, approvalBody(), 1_000)).toBe(true);
-    expect(apply(failed, { type: "move", step: 1 }).errors.get("a")).toBe("No route");
-    expect(apply(failed, sending("a")).errors.size).toBe(0);
+    const start = apply(open(a, b), sending("a"));
+    const stayed = apply(start, failed("a", 1));
+    expect(stayed.focused).toBe(a);
+    expect(stayed.errors.get("a")).toBe("No route");
+    expect(needsYouTakesAnswer(stayed, approvalBody(), 1_000)).toBe(true);
+    expect(apply(stayed, { type: "move", step: 1 }).errors.get("a")).toBe("No route");
+    expect(apply(stayed, sending("a")).errors.size).toBe(0);
+
+    // Both answers were on their way, so the one that landed left nothing to go to.
+    const landed = apply(start, focus("b"), sending("b"), answered("b", 1_000));
+    expect(landed.focused).toBeNull();
+    const returned = apply(landed, failed("a", 2_000));
+    expect(returned.focused).toBe(a);
+    expect(needsYouTakesAnswer(returned, approvalBody(), 2_499)).toBe(false);
+    expect(needsYouTakesAnswer(returned, approvalBody(), 2_500)).toBe(true);
   });
 
   it("keeps showing an entry answered elsewhere, with what was typed", () => {
@@ -632,6 +674,10 @@ describe("the queue's focus and answers", () => {
     expect(needsYouTakesAnswer(gone, approvalBody(), 2_000)).toBe(false);
     const allow = { key: "a", modifier: "none", repeat: false, target: "queue" } as const;
     expect(needsYouKeyAction(gone, allow, approvalBody(), 2_000)).toEqual({ type: "next" });
+    // Sent as it went, or pressed for the entry before it: the text stays until the user leaves.
+    const send = { ...allow, key: "Enter", modifier: "mod", target: "text" } as const;
+    expect(needsYouKeyAction(gone, send, approvalBody(), 2_000)).toBeNull();
+    expect(needsYouKeyAction(gone, allow, approvalBody(), 499)).toBeNull();
 
     const next = apply(gone, { type: "next", now: 2_000 });
     expect(next.focused).toBe(b);
@@ -643,8 +689,37 @@ describe("the queue's focus and answers", () => {
     expect(apply(open(card), { type: "typed", id: "a", text: "hunter2" }).typed.size).toBe(0);
   });
 
+  it("holds answers when what has the focus asks again", () => {
+    // A question comes back when a coordinator that could answer it stops. It is the same one.
+    const typed = apply(open(a, b), { type: "typed", id: "a", text: "Use the other branch" });
+    const returned = apply(typed, list(1_000, b), list(2_000, a, b));
+    expect(needsYouTakesAnswer(returned, approvalBody(), 2_499)).toBe(false);
+    expect(needsYouTakesAnswer(returned, approvalBody(), 2_500)).toBe(true);
+    expect(returned.typed.get("a")).toBe("Use the other branch");
+
+    // A run that pauses again is another pause to read, whether or not the list lost it between.
+    const first = apply(
+      open(paused(1), b),
+      { type: "typed", id: "paused", text: "Because" },
+      sending("paused"),
+      failed("paused", 900),
+    );
+    for (const events of [
+      [list(1_000, b), list(2_000, paused(5), b)],
+      [list(2_000, paused(5), b)],
+    ]) {
+      const again = apply(first, ...events);
+      expect(needsYouTakesAnswer(again, null, 2_499)).toBe(false);
+      expect(needsYouTakesAnswer(again, null, 2_500)).toBe(true);
+      expect([again.typed.size, again.errors.size]).toEqual([0, 0]);
+    }
+    // It paused again before the reply to the first answer: that answer does not hide it.
+    const raced = apply(first, sending("paused"), list(2_000, paused(5), b));
+    expect(ids(apply(raced, answered("paused", 2_100)))).toEqual(["paused", "b"]);
+  });
+
   it("stays on a guest's messages until the last one is handled", () => {
-    const first = apply(open(guest(2), b), { type: "focus", id: "guest" }, sending("guest"));
+    const first = apply(open(guest(2), b), focus("guest"), sending("guest"));
     // The list and the reply come in either order.
     for (const events of [
       [answered("guest", 1), list(1, b, guest(1))],
@@ -662,6 +737,35 @@ describe("the queue's focus and answers", () => {
         expect(apply(handled, sending("guest"), ...last).focused).toBe(b);
       }
     }
+
+    // The thread was renamed while the last answer was on its way.
+    const renamed = { ...guest(1), title: "Renamed" };
+    const last = apply(open(guest(1), b), sending("guest"), list(1, renamed, b));
+    expect(apply(last, answered("guest", 2), list(3, b)).focused).toBe(b);
+
+    // An older server dates nothing, and a new message hides that one was handled.
+    const undated = apply(open(guest(2, null), b), sending("guest"), answered("guest", 1_000));
+    const body: NeedsYouBody = {
+      kind: "guest",
+      threadId: ThreadId.make("guest"),
+      share: {} as Extract<NeedsYouBody, { kind: "guest" }>["share"],
+    };
+    expect(needsYouTakesAnswer(undated, body, 1_499)).toBe(false);
+    expect(needsYouTakesAnswer(undated, body, 1_500)).toBe(true);
+    const other = { ...body, threadId: ThreadId.make("other") };
+    expect(needsYouTakesAnswer(undated, other, 1_500)).toBe(false);
+
+    // Focus does not go where an answer landed and the list is about to say so.
+    const settling = apply(
+      open(guest(1), b),
+      sending("guest"),
+      focus("b"),
+      answered("guest", 1),
+      sending("b"),
+      answered("b", 2),
+    );
+    expect(settling.focused).toBeNull();
+    expect(apply(settling, list(3, guest(1, iso(10)))).focused?.id).toBe("guest");
   });
 
   it("takes an answer only for what has been read, and never from a held or repeated key", () => {
@@ -670,7 +774,9 @@ describe("the queue's focus and answers", () => {
     const later = 10_000;
     expect(needsYouKeyAction(start, press, approvalBody(), later)).toEqual({ type: "allow" });
     expect(needsYouKeyAction(start, press, undefined, later)).toBeNull();
-    expect(needsYouKeyAction(start, press, approvalBody("not_resumable"), later)).toBeNull();
+    expect(needsYouKeyAction(start, press, approvalBody("a", "not_resumable"), later)).toBeNull();
+    // The screen still holds what the entry before it asked.
+    expect(needsYouKeyAction(start, press, approvalBody("b"), later)).toBeNull();
     for (const changes of [
       { repeat: true },
       { target: "text" },
@@ -689,12 +795,18 @@ describe("the queue's focus and answers", () => {
 
     // A second press right after an answer would land on the next request, unread.
     const next = apply(start, sending("a"), answered("a", later));
-    expect(needsYouKeyAction(next, press, approvalBody(), later + 499)).toBeNull();
-    expect(needsYouKeyAction(next, press, approvalBody(), later + 500)).toEqual({ type: "allow" });
+    expect(needsYouKeyAction(next, press, approvalBody("b"), later + 499)).toBeNull();
+    expect(needsYouKeyAction(next, press, approvalBody("b"), later + 500)).toEqual({
+      type: "allow",
+    });
 
     const offline = apply(start, list(1, unreachable(a), b));
     expect(offline.focused?.id).toBe("a");
     expect(needsYouFocusStatus(offline)).toBe("unreachable");
     expect(needsYouKeyAction(offline, press, approvalBody(), later)).toBeNull();
+    // An answer that came too late is not on its way.
+    for (const late of [offline, apply(start, list(1, b))]) {
+      expect(apply(late, sending("a")).sending.size).toBe(0);
+    }
   });
 });

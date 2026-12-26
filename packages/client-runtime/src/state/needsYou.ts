@@ -101,7 +101,7 @@ export type NeedsYouBody =
       readonly item: Extract<OrchestrationV2TurnItem, { readonly type: "secret_request" }>;
     }
   | { readonly kind: "link"; readonly item: LinkRequestItem }
-  | { readonly kind: "guest"; readonly share: ThreadGuestShare };
+  | { readonly kind: "guest"; readonly threadId: ThreadId; readonly share: ThreadGuestShare };
 
 const entryId = (...parts: ReadonlyArray<string>) => JSON.stringify(parts);
 
@@ -273,7 +273,7 @@ const readBody = Effect.fn("needsYou.readBody")(function* (
     requestId !== undefined
       ? requestBody(projection, requestId)
       : share != null && pendingGuestMessageCount(share) > 0
-        ? { kind: "guest" as const, share }
+        ? { kind: "guest" as const, threadId, share }
         : null;
   // Read again after a reconnect, an entry that is over keeps showing what it asked.
   return body ?? Option.getOrNull(previous);
