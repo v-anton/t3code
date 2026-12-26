@@ -2,6 +2,7 @@ import { msg } from "gt-i18n";
 import { translatableMessage } from "../errors/translatable.ts";
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
 import type { ThreadToolOverrides } from "@t3tools/contracts/agentTools";
+import type { CapabilityProfiles } from "@t3tools/contracts/capabilityProfile";
 import {
   CommandId,
   CheckpointId,
@@ -173,6 +174,11 @@ export interface SetThreadInteractionModeInput extends ThreadCommandInput {
 
 export interface SetThreadToolOverridesInput extends ThreadCommandInput {
   readonly toolOverrides: ThreadToolOverrides;
+}
+
+export interface SetThreadCapabilityProfilesInput extends ThreadCommandInput {
+  /** Replaces every limit on the thread, inherited ones included. Empty lifts them. */
+  readonly capabilityProfiles: CapabilityProfiles;
 }
 
 export interface SetThreadGroupInput extends ThreadCommandInput {
@@ -872,6 +878,17 @@ export const setThreadToolOverrides = Effect.fn("EnvironmentCommands.setThreadTo
     });
   },
 );
+
+export const setThreadCapabilityProfiles = Effect.fn(
+  "EnvironmentCommands.setThreadCapabilityProfiles",
+)(function* (input: SetThreadCapabilityProfilesInput) {
+  return yield* dispatch({
+    type: "thread.capability-profiles.set",
+    commandId: yield* allocateCommandId(input),
+    threadId: input.threadId,
+    capabilityProfiles: input.capabilityProfiles,
+  });
+});
 
 export const setThreadGroup = Effect.fn("EnvironmentCommands.setThreadGroup")(function* (
   input: SetThreadGroupInput,
