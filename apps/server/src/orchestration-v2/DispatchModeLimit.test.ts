@@ -649,6 +649,30 @@ it.layer(layerWithProfiles)("CapabilityLimit", (it) => {
         (yield* queue).map(({ text }) => text),
         ["mixed-users-last", "mixed-agents-again", "Edited"],
       );
+
+      // Settling cancels what waits there unless a user wrote it.
+      const settlingId = ThreadId.make("thread:mixed-queue-settling");
+      yield* orchestrator.dispatch(threadCreate(settlingId, { modelSelection: onReviewer }));
+      yield* orchestrator.dispatch(sendMessage(settlingId, "settling-running"));
+      yield* orchestrator.dispatch({
+        ...sendMessage(settlingId, "settling-waiting"),
+        createdBy: "agent",
+        creationSource: "mcp",
+        dispatchMode: { type: "queue_after_active" },
+        modelSelection: { instanceId, model: "gpt-5" },
+      });
+      const settling = (type: "thread.stop" | "thread.settle") =>
+        orchestrator
+          .dispatch({ type, commandId: CommandId.make(`mixed:${type}`), threadId: settlingId })
+          .pipe(limited);
+      yield* settling("thread.stop");
+      const settled = yield* Effect.flip(settling("thread.settle"));
+      assert.equal(settled._tag, "OrchestratorCapabilityRefusedError");
+      const { runs: left } = yield* orchestrator.getThreadRecords(settlingId, ["runs"]);
+      assert.deepEqual(
+        left.map(({ status }) => status),
+        ["interrupted", "queued"],
+      );
     }),
   );
 

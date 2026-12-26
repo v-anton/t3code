@@ -770,9 +770,16 @@ it.live("a dry run sees what a call's arguments would have refused", () =>
       ...[{ runtimeMode: "full-access" }, { interactionMode: "default" }].flatMap(
         (modes) =>
           [
-            // No provider is registered here, so only the forwarded call gets as far as the modes.
+            // No provider is registered here, so this call does not get as far as the modes.
             [plansId, "delegate_task", { task: "Look", ...modes }, "permission_mode", undefined],
-            [plansId, "create_threads", { threads: [modes] }, "permission_mode", undefined],
+            // The second thread is refused before the first one is made.
+            [
+              plansId,
+              "create_threads",
+              { threads: [{}, modes] },
+              "permission_mode",
+              "_escalation_denied",
+            ],
             [
               plansId,
               "delegate_task",
@@ -792,10 +799,16 @@ it.live("a dry run sees what a call's arguments would have refused", () =>
       ],
       [linkedId, "delegate_task", { task: "Look", ...onBox }, "access", "capability_denied"],
       [linkedId, "t3_thread_handoff", {}, "access", "limited link"],
-      [fullId, "t3_thread_launch", { ...launch, ...oneMore }, "tool_profile", undefined],
+      [
+        fullId,
+        "t3_thread_launch",
+        { title: "Look", scratch: true, ...oneMore },
+        "tool_profile",
+        "at most 8",
+      ],
       [fullId, "delegate_task", { task: "Look", ...oneMore }, "tool_profile", undefined],
-      [fullId, "create_threads", { threads: [oneMore] }, "tool_profile", undefined],
-      [autoId, "t3_thread_launch", { ...launch, ...agentMode }, "permission_mode", undefined],
+      [fullId, "create_threads", { threads: [{}, oneMore] }, "tool_profile", "at most 8"],
+      [autoId, "t3_thread_launch", { ...launch, ...agentMode }, "permission_mode", "agent's own"],
       [autoId, "t3_thread_configure", agentMode, "permission_mode", "agent's own"],
       [
         autoId,
@@ -811,8 +824,9 @@ it.live("a dry run sees what a call's arguments would have refused", () =>
         "t3_thread_launch",
         { ...launch, workspaceStrategy, message: "Look" },
         "workspace_paths",
-        undefined,
+        "keeps it to its own workspace",
       ],
+      [scratchId, "t3_thread_launch", launch, "workspace_paths", "keeps it to its own workspace"],
     ] as const) {
       const session = yield* openSession(services, id);
       const foretold = yield* session.call("t3_tool_check", { tool, arguments: args });
@@ -888,6 +902,8 @@ it.live("a dry run sees what a call's arguments would have refused", () =>
     }
     yield* limitCodex({ preset: "implementer" });
     yield* refusedForQueue("t3_worktree_handoff", { branch: "feat/look" });
+    // An agent's own thread settles after its turn, too late to tell the agent.
+    yield* refusedForQueue("t3_thread_organize", { action: "settle" });
     const taskThreadId = ThreadId.make("thread:dry-run-task");
     yield* seedThread(taskThreadId, []).pipe(Effect.provide(services));
     yield* seedTask(threadId, taskThreadId).pipe(Effect.provide(services));
@@ -900,6 +916,11 @@ it.live("a dry run sees what a call's arguments would have refused", () =>
     yield* refusedForQueue("t3_thread_organize", archiveTask, taskSideChatId);
     yield* waitsElsewhere(taskThreadId);
     yield* refusedForQueue("t3_thread_organize", archiveTask, taskThreadId);
+    yield* refusedForQueue(
+      "t3_thread_organize",
+      { ...archiveTask, action: "settle" },
+      taskThreadId,
+    );
     yield* seedRun(taskThreadId).pipe(Effect.provide(services));
     yield* refusedForQueue("task_cancel", cancel, taskThreadId);
     const { runs: taskRuns } = yield* threads.getThreadRecords(taskThreadId, ["runs"]);
