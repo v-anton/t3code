@@ -32,6 +32,8 @@ export interface RequestAnswerHost {
   readonly held: boolean;
   /** The choice a number picked, counted from 0, where a press on a choice sends it at once. */
   readonly armed: number | null;
+  /** Drops that pick, for a later press on a choice that still needs its reason. */
+  readonly disarm: () => void;
   /** Called right before an answer is sent. False keeps it back. `retry` sends it once more. */
   readonly begin: (retry?: () => void) => boolean;
   /** Null once the answer landed, or why it did not. */

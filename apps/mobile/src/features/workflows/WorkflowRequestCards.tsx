@@ -58,6 +58,7 @@ export function WorkflowQuestionCard(props: {
     if (requireReason && given === "") {
       setOpenedHere(true);
       setReason({ for: choice, text: reason?.text ?? "" });
+      host?.disarm();
       return;
     }
     const index = view.choices.findIndex((candidate) => candidate.value === choice);

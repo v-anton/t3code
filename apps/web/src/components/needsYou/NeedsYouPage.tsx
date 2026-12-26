@@ -207,6 +207,7 @@ export function NeedsYouPage() {
       setArmed(undefined);
       return true;
     },
+    disarm: () => setArmed(undefined),
     settle: (entry, failure) =>
       answers.settle(
         entry,

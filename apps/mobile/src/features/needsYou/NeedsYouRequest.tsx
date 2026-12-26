@@ -51,6 +51,7 @@ const NO_REASON = Atom.make(null);
 
 export interface NeedsYouActions {
   readonly begin: (entry: NeedsYouEntry, retry?: () => void) => boolean;
+  readonly disarm: () => void;
   readonly settle: (entry: NeedsYouEntry, error: string | null) => void;
   readonly retry: (entry: NeedsYouEntry) => void;
   readonly typed: (entry: NeedsYouEntry, text: string) => void;
@@ -374,6 +375,7 @@ export function NeedsYouRequest(props: {
             status,
             held,
             armed: props.armed,
+            disarm: actions.disarm,
             begin: (retry) => actions.begin(entry, retry),
             settle: (failure) => actions.settle(entry, failure),
             ...(shown ? { presses: props.presses } : {}),

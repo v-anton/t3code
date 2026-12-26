@@ -153,6 +153,7 @@ export function NeedsYouScreen() {
       setArmed(undefined);
       return true;
     },
+    disarm: () => setArmed(undefined),
     settle: (entry, failure) =>
       void answers.settle(
         entry,

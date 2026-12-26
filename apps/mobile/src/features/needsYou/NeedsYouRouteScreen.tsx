@@ -131,6 +131,7 @@ export function NeedsYouRouteScreen({ route: { params } }: StaticScreenProps<Nee
       setArmed(undefined);
       return true;
     },
+    disarm: () => setArmed(undefined),
     settle: (entry, failure) =>
       void answers.settle(
         entry,

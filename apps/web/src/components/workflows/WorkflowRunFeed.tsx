@@ -2063,7 +2063,10 @@ export function WorkflowQuestionCard({
     if (busy) return;
     const given = reason?.trim() ?? "";
     // The server refuses it without a reason, so the field opens and says so instead.
-    if (choice.requireReason && given === "") return openReason(choice.value);
+    if (choice.requireReason && given === "") {
+      host?.disarm();
+      return openReason(choice.value);
+    }
     const index = view.choices.indexOf(choice);
     if (host && !host.begin(() => host.presses?.current?.option?.(index))) return;
     setBusy(true);
