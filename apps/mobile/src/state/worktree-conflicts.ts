@@ -20,7 +20,14 @@ const threadWorktreeConflictsAtom = createThreadWorktreeConflictsAtomFamily({
 });
 const NO_CONFLICTS_ATOM = Atom.make<WorktreeConflictsView | null>(null);
 
+const conflictsAtom = (ref: ScopedThreadRef | null) =>
+  ref === null ? NO_CONFLICTS_ATOM : threadWorktreeConflictsAtom(ref);
+
 /** `ref` is null for a thread the server does not have yet. */
 export function useThreadWorktreeConflicts(ref: ScopedThreadRef | null) {
-  return useAtomValue(ref === null ? NO_CONFLICTS_ATOM : threadWorktreeConflictsAtom(ref));
+  return useAtomValue(conflictsAtom(ref));
+}
+
+export function useThreadWorktreeConflictCount(ref: ScopedThreadRef | null) {
+  return useAtomValue(conflictsAtom(ref), (view) => view?.conflicts.length ?? 0);
 }

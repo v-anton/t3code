@@ -310,11 +310,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                   />
                 ) : null}
                 {offersConflicts ? (
-                  <ThreadWorktreeConflicts
-                    threadRef={activeThreadRef}
-                    isGitRepo={folderIsRepo}
-                    showNotes={showChanges}
-                  />
+                  <ThreadWorktreeConflicts threadRef={activeThreadRef} showNotes={showChanges} />
                 ) : null}
               </>
             ) : null,

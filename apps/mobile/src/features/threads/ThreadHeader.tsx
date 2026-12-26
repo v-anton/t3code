@@ -23,7 +23,7 @@ import {
   useEnvironmentScope,
   useEnvironmentScopeDenied,
 } from "../../state/session";
-import { useThreadWorktreeConflicts } from "../../state/worktree-conflicts";
+import { useThreadWorktreeConflictCount } from "../../state/worktree-conflicts";
 import { useNowAfter } from "../../lib/clock";
 import { useThreadListActions } from "../home/useThreadListActions";
 import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
@@ -132,7 +132,7 @@ export function ThreadHeader(props: {
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const openInEditor = useAtomCommand(shellEnvironment.openInEditor, { reportFailure: false });
   const filesVisible = props.inspectorMode === "files" && panes.auxiliaryPaneVisible;
-  const conflictCount = useThreadWorktreeConflicts(props.threadRef ?? null)?.conflicts.length ?? 0;
+  const conflictCount = useThreadWorktreeConflictCount(props.threadRef ?? null);
   const actions: AppBarAction[] = [];
   if (props.hasThreadCwd) {
     actions.push({

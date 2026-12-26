@@ -1278,6 +1278,7 @@
   "f056f9364712378b": [["count", "plural", { "one": ["Och ", ["count"], " fil till"], "other": ["Och ", ["count"], " filer till"] }]],
   "f444f51e3c42f36c": "Det går inte att kontrollera konflikter med andra worktrees.",
   "526e24b218091ebf": ["Det går inte att kontrollera konflikter med andra worktrees. Det kräver Git ", ["version"], " eller senare."],
+  "3a101ebfe4dc5968": "Inte jämförd med andra worktrees. Kontrollen misslyckades.",
   "cb910cf4fa234ac6": [["count", "plural", { "one": ["Inte jämförd med ", ["count"], " annan worktree. Bara de senaste jämförs."], "other": ["Inte jämförd med ", ["count"], " andra worktrees. Bara de senaste jämförs."] }]],
   "7f15086fbdc102df": [["count", "plural", { "one": ["Inte jämförd med ", ["count"], " annan worktree. En worktree jämförs när en omgång i den är klar."], "other": ["Inte jämförd med ", ["count"], " andra worktrees. En worktree jämförs när en omgång i den är klar."] }]],
   "afb292ef82398092": [["count", "plural", { "one": ["Inte jämförd med ", ["count"], " annan worktree. Kontrollen misslyckades."], "other": ["Inte jämförd med ", ["count"], " andra worktrees. Kontrollen misslyckades."] }]],

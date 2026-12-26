@@ -1239,6 +1239,7 @@
   "f056f9364712378b": [["count", "plural", { "one": ["And ", ["count"], " more file"], "other": ["And ", ["count"], " more files"] }]],
   "f444f51e3c42f36c": "Conflicts with other worktrees can't be checked.",
   "526e24b218091ebf": ["Conflicts with other worktrees can't be checked. This needs Git ", ["version"], " or newer."],
+  "3a101ebfe4dc5968": "Not compared with other worktrees. The check failed.",
   "cb910cf4fa234ac6": [["count", "plural", { "one": ["Not compared with ", ["count"], " other worktree. Only the most recent ones are compared."], "other": ["Not compared with ", ["count"], " other worktrees. Only the most recent ones are compared."] }]],
   "7f15086fbdc102df": [["count", "plural", { "one": ["Not compared with ", ["count"], " other worktree. A worktree is compared after a turn ends in it."], "other": ["Not compared with ", ["count"], " other worktrees. A worktree is compared after a turn ends in it."] }]],
   "afb292ef82398092": [["count", "plural", { "one": ["Not compared with ", ["count"], " other worktree. The check failed."], "other": ["Not compared with ", ["count"], " other worktrees. The check failed."] }]],

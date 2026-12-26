@@ -208,7 +208,6 @@ export function GitOverviewScreen(props?: { readonly inspector?: GitOverviewInsp
         <ThreadWorktreeConflicts
           key="conflicts"
           threadRef={threadRef}
-          isGitRepo={status?.isRepo === true}
           onOpenThread={openConflictingThread}
         />
         <GroupedSection key="navigate">

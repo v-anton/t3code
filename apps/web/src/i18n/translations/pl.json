@@ -1614,6 +1614,7 @@
   "f056f9364712378b": [["count", "plural", { "few": ["I jeszcze ", ["count"], " pliki"], "many": ["I jeszcze ", ["count"], " plików"], "one": ["I jeszcze ", ["count"], " plik"], "other": ["I jeszcze ", ["count"], " pliku"] }]],
   "f444f51e3c42f36c": "Nie można sprawdzić konfliktów z innymi worktree.",
   "526e24b218091ebf": ["Nie można sprawdzić konfliktów z innymi worktree. Wymaga to Gita w wersji ", ["version"], " lub nowszej."],
+  "3a101ebfe4dc5968": "Nie porównano z innymi worktree. Sprawdzanie nie powiodło się.",
   "cb910cf4fa234ac6": [
     [
       "count",

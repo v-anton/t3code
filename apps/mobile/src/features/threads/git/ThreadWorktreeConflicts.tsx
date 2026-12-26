@@ -23,13 +23,12 @@ import { useThreadWorktreeConflicts } from "../../../state/worktree-conflicts";
 /** The other worktrees a thread's files conflict with, and what could not be compared. */
 export function ThreadWorktreeConflicts(props: {
   readonly threadRef: ScopedThreadRef | null;
-  readonly isGitRepo: boolean;
   readonly onOpenThread: (threadRef: ScopedThreadRef) => void;
 }) {
   const m = useMessages();
   const view = useThreadWorktreeConflicts(props.threadRef);
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  if (view === null || (view.unavailable !== null && !props.isGitRepo)) return null;
+  if (view === null) return null;
   const notes =
     view.unavailable !== null
       ? worktreeConflictsUnavailableText(view.unavailable, m)

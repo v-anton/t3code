@@ -103,6 +103,24 @@ describe("worktreeConflictsView", () => {
       "Not compared with 4 other worktrees. Only the most recent ones are compared.",
       "Not compared with 3 other worktrees. The check failed.",
     ]);
+    // Git cannot read it, so nobody knows how many others there are.
+    expect(
+      view({ unchecked: [unchecked("failed", 0)] })?.notCompared.map((entry) =>
+        worktreesNotComparedText(entry),
+      ),
+    ).toEqual(["Not compared with other worktrees. The check failed."]);
+  });
+
+  it("asks for a newer Git only where that leaves a worktree unchecked", () => {
+    const tooOld = {
+      status: "unavailable",
+      requiredGitVersion: "2.43",
+      unchecked: [
+        { id: "a", worktree: worktree("/repo-a", ["me"]), peerCount: 1, reason: "git-too-old" },
+      ],
+    };
+    expect(view(tooOld)?.unavailable).toEqual({ requiredGitVersion: "2.43" });
+    expect(view(tooOld, "/no-repository")).toBe(null);
   });
 });
 

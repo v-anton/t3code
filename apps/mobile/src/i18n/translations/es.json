@@ -4340,6 +4340,7 @@
   "f056f9364712378b": [["count", "plural", { "one": ["Y ", ["count"], " archivo más"], "other": ["Y ", ["count"], " archivos más"] }]],
   "f444f51e3c42f36c": "No se pueden comprobar los conflictos con otros worktrees.",
   "526e24b218091ebf": ["No se pueden comprobar los conflictos con otros worktrees. Se necesita Git ", ["version"], " o posterior."],
+  "3a101ebfe4dc5968": "Sin comparar con otros worktrees. Falló la comprobación.",
   "cb910cf4fa234ac6": [["count", "plural", { "one": ["Sin comparar con ", ["count"], " worktree más. Solo se comparan los más recientes."], "other": ["Sin comparar con otros ", ["count"], " worktrees. Solo se comparan los más recientes."] }]],
   "7f15086fbdc102df": [["count", "plural", { "one": ["Sin comparar con ", ["count"], " worktree más. Un worktree se compara cuando termina un turno en él."], "other": ["Sin comparar con otros ", ["count"], " worktrees. Un worktree se compara cuando termina un turno en él."] }]],
   "afb292ef82398092": [["count", "plural", { "one": ["Sin comparar con ", ["count"], " worktree más. Falló la comprobación."], "other": ["Sin comparar con otros ", ["count"], " worktrees. Falló la comprobación."] }]],

@@ -4354,6 +4354,7 @@
   "f056f9364712378b": [["count", "plural", { "one": ["E mais ", ["count"], " arquivo"], "other": ["E mais ", ["count"], " arquivos"] }]],
   "f444f51e3c42f36c": "Não é possível verificar conflitos com outros worktrees.",
   "526e24b218091ebf": ["Não é possível verificar conflitos com outros worktrees. Isso requer o Git ", ["version"], " ou mais recente."],
+  "3a101ebfe4dc5968": "Não comparado com outros worktrees. A verificação falhou.",
   "cb910cf4fa234ac6": [["count", "plural", { "one": ["Não comparado com mais ", ["count"], " worktree. Só os mais recentes são comparados."], "other": ["Não comparado com outros ", ["count"], " worktrees. Só os mais recentes são comparados."] }]],
   "7f15086fbdc102df": [["count", "plural", { "one": ["Não comparado com mais ", ["count"], " worktree. Um worktree é comparado depois que um turno termina nele."], "other": ["Não comparado com outros ", ["count"], " worktrees. Um worktree é comparado depois que um turno termina nele."] }]],
   "afb292ef82398092": [["count", "plural", { "one": ["Não comparado com mais ", ["count"], " worktree. A verificação falhou."], "other": ["Não comparado com outros ", ["count"], " worktrees. A verificação falhou."] }]],

@@ -37,7 +37,6 @@ import {
 /** The other worktrees a thread's files conflict with, and what could not be compared. */
 export function ThreadWorktreeConflicts(props: {
   readonly threadRef: ScopedThreadRef;
-  readonly isGitRepo: boolean;
   /** Conflicts always show, because the header's marker opens them here. */
   readonly showNotes: boolean;
 }) {
@@ -46,11 +45,11 @@ export function ThreadWorktreeConflicts(props: {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   if (view === null || (view.conflicts.length === 0 && !props.showNotes)) return null;
   if (view.unavailable !== null) {
-    return props.isGitRepo ? (
+    return (
       <p className="px-2.5 py-1.5 text-xs text-muted-foreground">
         {worktreeConflictsUnavailableText(view.unavailable, m)}
       </p>
-    ) : null;
+    );
   }
   return (
     <div data-thread-details-worktree-conflicts className="flex flex-col">

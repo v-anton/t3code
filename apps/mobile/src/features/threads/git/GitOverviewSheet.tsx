@@ -488,7 +488,6 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
       {repository === undefined ? (
         <ThreadWorktreeConflicts
           threadRef={selectedThreadDetailRef}
-          isGitRepo={gitStatus.data?.isRepo === true}
           onOpenThread={openConflictingThread}
         />
       ) : null}

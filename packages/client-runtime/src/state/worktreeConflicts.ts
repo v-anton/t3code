@@ -127,6 +127,7 @@ export interface WorktreeConflictsView {
   readonly conflicts: ReadonlyArray<WorktreeConflictRow>;
   readonly notCompared: ReadonlyArray<{
     readonly reason: NotComparedReason;
+    /** Zero when Git cannot even tell which repository the worktree belongs to. */
     readonly worktreeCount: number;
   }>;
 }
@@ -143,14 +144,15 @@ export function worktreeConflictsView(
   environmentId: EnvironmentId,
   threadTitle: (ref: ScopedThreadRef) => string | null,
 ): WorktreeConflictsView | null {
+  const { conflicts, unchecked } = worktreeConflictsInFolder(state, folder);
   if (state.status === "unavailable") {
+    if (unchecked.length === 0) return null;
     return {
       unavailable: { requiredGitVersion: state.requiredGitVersion ?? null },
       conflicts: [],
       notCompared: [],
     };
   }
-  const { conflicts, unchecked } = worktreeConflictsInFolder(state, folder);
   const reported = unchecked.filter(({ reason }) => reason !== "pending");
   if (conflicts.length === 0 && reported.length === 0) return null;
   return {
@@ -172,10 +174,9 @@ export function worktreeConflictsView(
       };
     }),
     notCompared: NOT_COMPARED_REASONS.flatMap((reason) => {
-      const worktreeCount = reported
-        .filter((entry) => notComparedReason(entry.reason) === reason)
-        .reduce((sum, entry) => sum + entry.peerCount, 0);
-      return worktreeCount === 0 ? [] : [{ reason, worktreeCount }];
+      const entries = reported.filter((entry) => notComparedReason(entry.reason) === reason);
+      const worktreeCount = entries.reduce((sum, entry) => sum + entry.peerCount, 0);
+      return entries.length === 0 ? [] : [{ reason, worktreeCount }];
     }),
   };
 }
@@ -301,6 +302,7 @@ export function worktreesNotComparedText(
   { reason, worktreeCount: count }: WorktreeConflictsView["notCompared"][number],
   m: M = mSource,
 ): string {
+  if (count === 0) return m(msg("Not compared with other worktrees. The check failed."));
   switch (reason) {
     case "limit":
       return m(
