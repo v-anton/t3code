@@ -16,6 +16,7 @@ import * as Toolkit from "effect/ai/Toolkit";
 
 import * as HtmlRender from "../../../htmlRender/HtmlRender.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const Html = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512_000));
@@ -69,6 +70,7 @@ export const HtmlPreviewTool = Tool.make("html_preview", {
     McpInvocationContext.McpInvocationContext,
     ThreadManagementService.ThreadManagementService,
     HtmlRender.HtmlRender,
+    ProjectStore.ProjectStoreV2,
   ],
 })
   .annotate(Tool.Title, "Preview HTML")
@@ -107,6 +109,7 @@ const HtmlRenderTool = Tool.make(HTML_RENDER_TOOL_NAME, {
     McpInvocationContext.McpInvocationContext,
     ThreadManagementService.ThreadManagementService,
     HtmlRender.HtmlRender,
+    ProjectStore.ProjectStoreV2,
   ],
 })
   .annotate(Tool.Title, "Render HTML")

@@ -35,6 +35,22 @@ export const declaredFailureCode = (error: unknown) => {
   return typeof tag === "string" ? tag : undefined;
 };
 
+/** Arguments a tool's schema turns down, for a dry run. A call gets the same from the MCP server. */
+export const invalidArguments = (cause: { readonly message: string }) =>
+  new OrchestratorMcpFailure({ code: "invalid_request", message: cause.message });
+
+/** What refused a call: the tools a T3 tool profile allows, or the folder it keeps their files to. */
+export type ProfileControl = "tool_profile" | "workspace_paths";
+
+/**
+ * A refusal by a T3 tool profile. `code` stays one that linked environments on older versions can
+ * read; the finer one is for analytics and dry runs here.
+ */
+export const profileRefusal = (message: string, control: ProfileControl = "tool_profile") =>
+  Object.assign(new OrchestratorMcpFailure({ code: "capability_denied", message }), {
+    [FailureCode]: control,
+  });
+
 /** How long after a tool failed a feedback report about that tool is taken to mean that failure. */
 export const TOOL_FAILURE_REPORT_WINDOW_MS = 10 * 60_000;
 const MAX_THREADS = 256;

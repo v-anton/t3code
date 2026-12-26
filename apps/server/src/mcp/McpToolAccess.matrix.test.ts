@@ -1,0 +1,276 @@
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import { expect, it } from "@effect/vitest";
+import { EventId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { CapabilityProfile } from "@t3tools/contracts/capabilityProfile";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import * as HttpBody from "effect/http/HttpBody";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpRouter from "effect/http/HttpRouter";
+
+import * as ToolServices from "../../testkit/ToolServices.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as McpHttpServer from "./McpHttpServer.ts";
+import * as McpSessionRegistry from "./McpSessionRegistry.ts";
+import * as McpToolAccessTestkit from "./McpToolAccess.testkit.ts";
+
+type JsonSchema = Readonly<Record<string, unknown>>;
+type Arguments = Readonly<Record<string, unknown>>;
+
+const sampleOf = (schema: JsonSchema, full: boolean, name: string, root: JsonSchema): unknown => {
+  const nested = (inner: unknown, as = name) => sampleOf(inner as JsonSchema, full, as, root);
+  if (typeof schema.$ref === "string") {
+    return nested((root.$defs as JsonSchema)[schema.$ref.split("/").at(-1)!]);
+  }
+  if (Array.isArray(schema.enum)) return schema.enum[0];
+  const variants = schema.anyOf ?? schema.oneOf ?? schema.allOf;
+  if (Array.isArray(variants)) return nested(variants[0]);
+  switch (schema.type) {
+    case "object":
+      return Object.fromEntries(
+        Object.entries((schema.properties ?? {}) as JsonSchema)
+          .filter(([key]) => full || ((schema.required ?? []) as Array<string>).includes(key))
+          .map(([key, property]) => [key, nested(property, key)]),
+      );
+    case "array":
+      return full || schema.minItems !== undefined ? [nested(schema.items)] : [];
+    case "integer":
+    case "number":
+      return Math.max(1, Number(schema.minimum ?? 1));
+    case "boolean":
+      return true;
+    default:
+      return name === "mimeType" ? "image/png" : "xx";
+  }
+};
+
+/**
+ * Calls a tool's own schema describes: with only what it requires, with everything, and with each
+ * value of an enumerated argument such as `action`, on the calling thread and on another.
+ */
+const samplesOf = (schema: JsonSchema, callerThreadId: ThreadId): ReadonlyArray<Arguments> => {
+  const properties = Object.entries((schema.properties ?? {}) as Record<string, JsonSchema>);
+  const minimal = sampleOf(schema, false, "", schema) as Arguments;
+  const full = sampleOf(schema, true, "", schema) as Arguments;
+  const samples = [
+    minimal,
+    full,
+    ...properties.flatMap(([name, { enum: values }]) =>
+      Array.isArray(values)
+        ? values.flatMap((value) => [minimal, full].map((base) => ({ ...base, [name]: value })))
+        : // Arguments that rule each other out, such as `url` and `target`, decode only alone.
+          [{ ...minimal, [name]: full[name] }],
+    ),
+  ];
+  return [
+    ...samples,
+    ...samples.flatMap((sample) =>
+      "threadId" in sample ? [{ ...sample, threadId: callerThreadId }] : [],
+    ),
+  ];
+};
+
+const instanceId = ProviderInstanceId.make("codex");
+
+/** `some` tools let some calls through. Agreement alone would also hold if nothing were refused. */
+const PROFILES = {
+  reviewer: {
+    profiles: [{ preset: "reviewer" }],
+    all: ["t3_thread_read", "pull_request_read", "t3_submit_output"],
+    some: ["t3_thread_configure", "t3_queue", "t3_thread_send"],
+    none: ["delegate_task", "preview_open", "pull_request_create"],
+  },
+  implementer: {
+    profiles: [{ preset: "implementer" }],
+    all: ["delegate_task", "t3_thread_launch", "preview_open", "preview_act"],
+    some: [],
+    none: ["pull_request_create", "create_issue", "schedule_task", "t3_mcp_server_update"],
+  },
+  "deployer kept to its workspace": {
+    profiles: [{ preset: "deployer", paths: "workspace" }],
+    all: ["pull_request_create", "create_issue"],
+    some: ["preview_act"],
+    none: ["schedule_task", "t3_project_create", "t3_environment_preferences_update"],
+  },
+  "a tool and a toolkit": {
+    profiles: [{ allow: ["t3_queue", "issues"], deny: ["set_issue_state"] }],
+    all: ["t3_queue", "create_issue", "t3_submit_output"],
+    some: [],
+    none: ["set_issue_state", "t3_thread_read", "pull_request_read"],
+  },
+} as const satisfies Record<
+  string,
+  {
+    readonly profiles: ReadonlyArray<CapabilityProfile>;
+    readonly all: ReadonlyArray<string>;
+    readonly some: ReadonlyArray<string>;
+    readonly none: ReadonlyArray<string>;
+  }
+>;
+
+const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+const encodeJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+
+interface Reply {
+  readonly result?: {
+    readonly tools?: ReadonlyArray<{ readonly name: string; readonly inputSchema: JsonSchema }>;
+    readonly structuredContent?: Record<string, unknown>;
+    readonly content?: ReadonlyArray<{ readonly text?: string }>;
+  };
+  readonly error?: { readonly code: number; readonly message: string };
+}
+
+// Calls the profile lets through end at this, before their handlers: the matrix is about the gate.
+const layerUnreachableThreads = Layer.effect(
+  ThreadManagement.ThreadManagementService,
+  Effect.map(ThreadManagement.ThreadManagementService, (real) =>
+    ThreadManagement.ThreadManagementService.of({
+      ...real,
+      getThreadShell: () => Effect.die("handlers are out of reach here"),
+    }),
+  ),
+);
+
+const seedThread = (threadId: ThreadId, capabilityProfiles: ReadonlyArray<CapabilityProfile>) =>
+  Effect.flatMap(ProjectionStore.ProjectionStoreV2, (projections) =>
+    projections.apply({
+      id: EventId.make(`created:${threadId}`),
+      type: "thread.created",
+      threadId,
+      occurredAt: DateTime.makeUnsafe("2026-01-01T00:00:00.000Z"),
+      payload: {
+        ...McpToolAccessTestkit.idleThreadProjection(McpToolAccessTestkit.liveThreadShell(threadId))
+          .thread,
+        capabilityProfiles,
+      },
+    }),
+  );
+
+const openSession = Effect.fnUntraced(function* (
+  services: Context.Context<McpSessionRegistry.McpSessionRegistry>,
+  threadId: ThreadId,
+  exposure?: string,
+) {
+  const registry = Context.get(services, McpSessionRegistry.McpSessionRegistry);
+  const httpClient = yield* HttpClient.HttpClient;
+  const { config } = yield* registry.issue({ threadId, providerInstanceId: instanceId });
+  const headers: Record<string, string> = {
+    accept: "application/json, text/event-stream",
+    authorization: config.authorizationHeader,
+    ...(exposure === undefined ? {} : { "t3-tool-exposure": exposure }),
+  };
+  const post = (method: string, params: object) =>
+    httpClient.post("/mcp", {
+      headers,
+      body: HttpBody.text(
+        encodeJson({ jsonrpc: "2.0", id: 1, method, params }),
+        "application/json",
+      ),
+    });
+  const initialized = yield* post("initialize", {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: "matrix", version: "1" },
+  });
+  headers["mcp-session-id"] = initialized.headers["mcp-session-id"]!;
+  headers["mcp-protocol-version"] = "2025-06-18";
+  const rpc = (method: string, params: object) =>
+    post(method, params).pipe(
+      Effect.flatMap((response) => response.text),
+      Effect.map((text) => {
+        const messages = text
+          .split("\n")
+          .filter((line) => line.startsWith("data: ") || line.startsWith("{"))
+          .map((line) => decodeJson(line.replace(/^data: /u, "")) as Reply & { id?: number });
+        return messages.find((message) => message.id === 1) as Reply;
+      }),
+    );
+  return {
+    listed: Effect.map(
+      rpc("tools/list", {}),
+      ({ result }) => new Map(result!.tools!.map((tool) => [tool.name, tool] as const)),
+    ),
+    call: (name: string, args: object) => rpc("tools/call", { name, arguments: args }),
+  };
+});
+
+const textOf = ({ result, error }: Reply) =>
+  error?.message ?? (result?.content ?? []).map(({ text }) => text ?? "").join("");
+const INVALID_PARAMS = -32602;
+const refusedByProfile = (reply: Reply) => textOf(reply).includes("T3 tool profile");
+
+it.live("a profile decides the same in lists, search, calls, tool_call and dry runs", () =>
+  Effect.gen(function* () {
+    const services = yield* Layer.build(
+      McpSessionRegistry.layer.pipe(Layer.provideMerge(ToolServices.layerToolServices)),
+    );
+    yield* Layer.build(
+      HttpRouter.serve(
+        McpHttpServer.layerMcpTransport(
+          Layer.mergeAll(McpHttpServer.layerTools, McpHttpServer.layerToolSearch),
+        ),
+        { disableListenLog: true, disableLogger: true },
+      ).pipe(Layer.provide(layerUnreachableThreads), Layer.provide(Layer.succeedContext(services))),
+    );
+    const sessionUnder = Effect.fnUntraced(function* (
+      label: string,
+      profiles: ReadonlyArray<CapabilityProfile>,
+    ) {
+      const threadId = ThreadId.make(`thread:${label.replaceAll(" ", "-")}`);
+      yield* seedThread(threadId, profiles).pipe(Effect.provide(services));
+      const direct = yield* openSession(services, threadId);
+      const proxying = yield* openSession(services, threadId, "deferred-proxy");
+      return { threadId, direct, proxying, listed: yield* direct.listed };
+    });
+
+    const { listed: everyTool } = yield* sessionUnder("no profile", []);
+    expect(everyTool.size).toBeGreaterThan(80);
+    const disagreements: Array<string> = [];
+    for (const [label, { profiles, ...expected }] of Object.entries(PROFILES)) {
+      const { threadId, direct, proxying, listed } = yield* sessionUnder(label, profiles);
+      for (const [name, { inputSchema }] of everyTool) {
+        const note = (what: string) => disagreements.push(`${label} / ${name}: ${what}`);
+        const offered = listed.has(name);
+        const found = textOf(yield* proxying.call("tool_search", { query: name }));
+        if (found.includes(`"name":"${name}"`) !== offered)
+          note(`listed ${offered}, search differs`);
+
+        const refusals = yield* Effect.forEach(
+          samplesOf(inputSchema, threadId),
+          Effect.fnUntraced(function* (args) {
+            const called = yield* direct.call(name, args);
+            if (called.error?.code === INVALID_PARAMS) return [];
+            const refused = refusedByProfile(called);
+            const proxied = yield* proxying.call("tool_call", { name, arguments: args });
+            if (refusedByProfile(proxied) !== refused)
+              note(`refused ${refused}, tool_call differs`);
+            const checked = yield* direct.call("t3_tool_check", { tool: name, arguments: args });
+            if (refusedByProfile(checked) !== refused) {
+              note(`refused ${refused}, but its dry run says ${textOf(checked)}`);
+            }
+            return [refused];
+          }),
+          { concurrency: 8 },
+        ).pipe(Effect.map((results) => results.flat()));
+        if (refusals.length === 0) note("no sample decodes");
+        if (refusals.includes(false) !== offered) note(`listed ${offered}, refused ${refusals}`);
+        const passed = !refusals.includes(true)
+          ? "all"
+          : refusals.includes(false)
+            ? "some"
+            : "none";
+        for (const [amount, names] of Object.entries(expected)) {
+          if ((names as ReadonlyArray<string>).includes(name) && amount !== passed) {
+            note(`lets ${passed} calls through, not ${amount}`);
+          }
+        }
+      }
+    }
+    expect(disagreements).toEqual([]);
+  }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
+);

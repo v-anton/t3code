@@ -39,6 +39,7 @@ import * as PeerLinks from "../peer/PeerLinks.ts";
 import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import { fencingLinkOrigin } from "./linkOrigin.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
+import * as ToolFailures from "./ToolFailures.ts";
 
 const delegatedTaskPrefix = "thread:delegated-task:";
 
@@ -279,9 +280,7 @@ export const assertTargetUnderProfile = (
     profiled === undefined
       ? undefined
       : targetCapabilityRefusal(profiled, target.id, profiled.ceilingOf(target));
-  return message === undefined
-    ? Effect.void
-    : Effect.fail(new OrchestratorMcpFailure({ code: "capability_denied", message }));
+  return message === undefined ? Effect.void : Effect.fail(ToolFailures.profileRefusal(message));
 };
 
 /** The profile a caller asks for on a thread it starts, as that thread stores it. */

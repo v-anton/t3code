@@ -321,6 +321,15 @@ export class GitManager extends Context.Service<
       GitCreatePullRequestResult,
       GitManagerServiceError | GitPushHooksUnapprovedError | GitPullRequestNotOpenedError
     >;
+    /**
+     * The hooks `createPullRequest` would run to push first, going by what the checkout knows of
+     * its upstream; null when it would push nothing or run none.
+     */
+    readonly pullRequestPushHooks: (input: {
+      readonly cwd: string;
+      readonly headBranch?: string | undefined;
+      readonly private?: boolean | undefined;
+    }) => Effect.Effect<GitVcsDriver.PushHooks | null, GitManagerServiceError>;
     readonly subscribePullRequestStateChanges: Effect.Effect<
       Stream.Stream<ThreadPullRequestKey>,
       never,
@@ -3793,6 +3802,19 @@ export const make = Effect.gen(function* () {
   // A user is waiting on these, so a host's background rate-limit pause must not refuse them.
   const asUserAction = Effect.provideService(SourceControlRateLimit.Interactive, true);
 
+  const pullRequestPushHooks: GitManager["Service"]["pullRequestPushHooks"] = Effect.fn(
+    "GitManager.pullRequestPushHooks",
+  )(function* (input) {
+    const cwd =
+      input.headBranch === undefined
+        ? input.cwd
+        : yield* worktreeOfBranch(input.cwd, input.headBranch);
+    const pushes =
+      input.private === true ||
+      (yield* createPrNeedsPush(cwd, yield* gitCore.statusDetailsLocal(cwd)));
+    return pushes ? yield* gitCore.pushHooks(cwd) : null;
+  });
+
   const createPullRequest: GitManager["Service"]["createPullRequest"] = Effect.fn(
     "GitManager.createPullRequest",
   )(function* (request) {
@@ -5325,6 +5347,7 @@ export const make = Effect.gen(function* () {
     preparePullRequestThread,
     runStackedAction,
     createPullRequest,
+    pullRequestPushHooks,
     subscribePullRequestStateChanges: PubSub.subscribe(pullRequestStateChanges).pipe(
       Effect.map((subscription) => Stream.fromSubscription(subscription)),
     ),

@@ -236,30 +236,33 @@ const handlers = {
       },
     );
   }),
-  preview_act: McpToolAccess.actsAsCaller("screen", ({ action, ...input }) =>
-    // The flat schema offers modifiers to every action; decoding would silently drop them.
-    (input.modifiers !== undefined && !("modifiers" in PreviewAutomationActInputs[action].fields)
-      ? Effect.fail(
-          new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message: `${action} does not take modifiers; only press does.`,
-          }),
-        )
-      : decodeActInput[action](input).pipe(
-          Effect.mapError(
-            (cause) =>
-              new OrchestratorMcpFailure({ code: "invalid_request", message: cause.message }),
+  preview_act: McpToolAccess.actsAsCaller(
+    "screen",
+    ({ action, ...input }) =>
+      // The flat schema offers modifiers to every action; decoding would silently drop them.
+      (input.modifiers !== undefined && !("modifiers" in PreviewAutomationActInputs[action].fields)
+        ? Effect.fail(
+            new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: `${action} does not take modifiers; only press does.`,
+            }),
+          )
+        : decodeActInput[action](input).pipe(
+            Effect.mapError(
+              (cause) =>
+                new OrchestratorMcpFailure({ code: "invalid_request", message: cause.message }),
+            ),
+          )
+      ).pipe(
+        Effect.flatMap((decoded) =>
+          invokeTargeted<object>(
+            action,
+            decoded,
+            "timeoutMs" in decoded ? decoded.timeoutMs : undefined,
           ),
-        )
-    ).pipe(
-      Effect.flatMap((decoded) =>
-        invokeTargeted<object>(
-          action,
-          decoded,
-          "timeoutMs" in decoded ? decoded.timeoutMs : undefined,
         ),
       ),
-    ),
+    { handsOverFiles: ({ paths }) => paths !== undefined && paths.length > 0 },
   ),
   preview_evaluate: McpToolAccess.actsAsCaller("screen", ({ tabId, ...input }) =>
     invoke<unknown>("evaluate", input, undefined, tabId).pipe(

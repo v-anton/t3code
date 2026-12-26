@@ -91,6 +91,15 @@ export const answered = Effect.fn("McpClientInput.answered")(function* (key: str
   return { state, answer: "declined" as const };
 });
 
+/** Whether the calling client can show a person a form, which is how T3 Code asks for approval. */
+export const canAsk = Effect.map(Effect.serviceOption(McpSchema.McpRequestContext), (context) => {
+  const elicitation = Option.getOrUndefined(context)?.clientCapabilities.elicitation;
+  // A client that names no mode takes forms; one naming only URLs does not.
+  return (
+    elicitation !== undefined && (elicitation.form !== undefined || elicitation.url === undefined)
+  );
+});
+
 /**
  * Asks the person behind the calling MCP client to approve `message`, by MCP elicitation.
  * `state` names what is being approved: an answer counts only for the state it was given for,
@@ -103,15 +112,7 @@ export const askApproval = Effect.fn("McpClientInput.askApproval")(function* (in
   readonly pushHooks?: ProviderApprovalPushHooks;
 }): Effect.fn.Return<Approval> {
   const context = Option.getOrUndefined(yield* Effect.serviceOption(McpSchema.McpRequestContext));
-  const elicitation = context?.clientCapabilities.elicitation;
-  // The request is a form. A client that names no mode takes forms; one naming only URLs does not.
-  if (
-    context === undefined ||
-    elicitation === undefined ||
-    (elicitation.form === undefined && elicitation.url !== undefined)
-  ) {
-    return "unavailable";
-  }
+  if (context === undefined || !(yield* canAsk)) return "unavailable";
   const params = { mode: "form", message: input.message, requestedSchema: consentForm } as const;
   const pending = Option.getOrUndefined(yield* Effect.serviceOption(McpClientInput));
   const requests = yield* threadRequests;

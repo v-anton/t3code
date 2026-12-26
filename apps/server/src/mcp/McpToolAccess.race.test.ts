@@ -1,7 +1,9 @@
 import { assert, it } from "@effect/vitest";
 import { CommandId, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ServerCommand } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Effect from "effect/Effect";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
@@ -13,6 +15,7 @@ import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as CapabilityLimit from "../orchestration-v2/CapabilityLimit.ts";
 import { DispatchModeLimit } from "../orchestration-v2/DispatchModeLimit.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
@@ -89,31 +92,39 @@ const decodeOutcome = Schema.decodeUnknownEffect(
   ),
 );
 
-const renameRacingTheUser = (threadId: ThreadId, userRaises: boolean) =>
+const implementer = {
+  ceiling: [{ source: "thread", profile: { preset: "implementer" } }],
+  ceilingOf: (thread) =>
+    CapabilityLimit.capabilityCeilingOf(thread, { providerInstances: {} }, undefined),
+} as const satisfies McpInvocationContext.ScopedProfile;
+
+/** Runs the tool for `scope` while the user's `widening` lands between its check and its write. */
+const renameRacingTheUser = (
+  scope: McpInvocationContext.McpInvocationScope,
+  threadId: ThreadId,
+  widening: OrchestrationV2ServerCommand,
+) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const threads = yield* ThreadManagement.ThreadManagementService;
-    const raised = yield* Ref.make(false);
+    const widened = yield* Ref.make(false);
     const handlers = McpToolAccess.toLayer("orchestration", RenameToolkit, {
       rename: McpToolAccess.writesThreads(
         (input) => [input.threadId],
         (input) =>
           Effect.gen(function* () {
-            if (userRaises) {
-              yield* orchestrator
-                .dispatch({
-                  type: "thread.runtime-mode.set",
-                  commandId: CommandId.make("user-raise"),
-                  threadId: input.threadId,
-                  runtimeMode: "full-access",
-                })
-                .pipe(Effect.provideService(DispatchModeLimit, undefined), Effect.orDie);
-              yield* Ref.set(raised, true);
-            }
+            yield* orchestrator
+              .dispatch(widening)
+              .pipe(
+                Effect.provideService(DispatchModeLimit, undefined),
+                Effect.provideService(CapabilityLimit.CapabilityLimit, undefined),
+                Effect.orDie,
+              );
+            yield* Ref.set(widened, true);
             yield* threads
               .dispatch({
                 type: "thread.metadata.update",
-                commandId: CommandId.make(`agent-rename:${userRaises}`),
+                commandId: CommandId.make(`agent-rename:${threadId}`),
                 threadId: input.threadId,
                 title: "Renamed by the agent",
               })
@@ -136,7 +147,7 @@ const renameRacingTheUser = (threadId: ThreadId, userRaises: boolean) =>
       Effect.flatMap(({ content }) =>
         decodeOutcome(content.map((part) => (part.type === "text" ? part.text : "")).join("")),
       ),
-      Effect.provideService(McpInvocationContext.McpInvocationContext, supervisedClient),
+      Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
       Effect.provideService(McpSchema.McpServerClient, mcpClient),
       Effect.provide(
         McpHttpServer.toolkitRegistration(RenameToolkit, handlers).pipe(
@@ -144,11 +155,11 @@ const renameRacingTheUser = (threadId: ThreadId, userRaises: boolean) =>
         ),
       ),
     );
-    assert.equal(yield* Ref.get(raised), userRaises);
+    assert.isTrue(yield* Ref.get(widened));
     return outcome;
   });
 
-const createSupervisedThread = (threadId: ThreadId) =>
+const createThread = (threadId: ThreadId, runtimeMode: RuntimeMode) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     yield* orchestrator.dispatch({
@@ -158,7 +169,7 @@ const createSupervisedThread = (threadId: ThreadId) =>
       projectId: ProjectId.make("project:mcp-race"),
       title: "Before",
       modelSelection: { instanceId, model: "gpt-5" },
-      runtimeMode: "approval-required",
+      runtimeMode,
       interactionMode: "default",
       branch: null,
       worktreePath: null,
@@ -167,24 +178,52 @@ const createSupervisedThread = (threadId: ThreadId) =>
     });
   });
 
-it.layer(layerOrchestrator)("writesThreads against a mode raise", (it) => {
-  it.effect("refuses the write when the user raises the thread after the check", () =>
+it.layer(layerOrchestrator)("writesThreads against a user who widens the thread", (it) => {
+  const layerThreads = ThreadManagement.layer.pipe(
+    Layer.provide(ServerSettings.layerTest()),
+    Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
+  );
+
+  it.effect("refuses the write when the user raises its modes after the check", () =>
     Effect.gen(function* () {
       const projections = yield* ProjectionStore.ProjectionStoreV2;
       const threadId = ThreadId.make("thread:race-raised");
-      yield* createSupervisedThread(threadId);
-      const outcome = yield* renameRacingTheUser(threadId, true);
+      yield* createThread(threadId, "approval-required");
+      const outcome = yield* renameRacingTheUser(supervisedClient, threadId, {
+        type: "thread.runtime-mode.set",
+        commandId: CommandId.make("user-raise"),
+        threadId,
+        runtimeMode: "full-access",
+      });
       assert.deepEqual(outcome, { code: "runtime_mode_escalation_denied" });
       const shell = yield* projections.getThreadShell(threadId);
       assert.equal(shell?.runtimeMode, "full-access");
       assert.equal(shell?.title, "Before");
-    }).pipe(
-      Effect.provide(
-        ThreadManagement.layer.pipe(
-          Layer.provide(ServerSettings.layerTest()),
-          Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
-        ),
-      ),
-    ),
+    }).pipe(Effect.provide(layerThreads)),
+  );
+
+  it.effect("refuses the write when the user lifts its tool profile after the check", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = ThreadId.make("thread:race-lifted");
+      yield* createThread(threadId, "full-access").pipe(
+        Effect.provideService(CapabilityLimit.CapabilityLimit, implementer),
+      );
+      const caller = {
+        ...supervisedClient,
+        client: { ...supervisedClient.client!, access: "full-access" as const },
+        profiled: implementer,
+      };
+      const outcome = yield* renameRacingTheUser(caller, threadId, {
+        type: "thread.capability-profiles.set",
+        commandId: CommandId.make("user-lift"),
+        threadId,
+        capabilityProfiles: [],
+      });
+      assert.deepEqual(outcome, { code: "capability_denied" });
+      const shell = yield* projections.getThreadShell(threadId);
+      assert.deepEqual(shell?.capabilityProfiles, []);
+      assert.equal(shell?.title, "Before");
+    }).pipe(Effect.provide(layerThreads)),
   );
 });

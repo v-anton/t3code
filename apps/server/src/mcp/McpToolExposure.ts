@@ -1,6 +1,10 @@
 import type { McpToolExposureMode } from "@t3tools/provider-core/server/mcpSession";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as McpSchema from "effect/ai/McpSchema";
+
+import packageJson from "../../package.json" with { type: "json" };
 
 export const TOOL_SEARCH = "tool_search";
 export const TOOL_CALL = "tool_call";
@@ -44,6 +48,28 @@ export interface SearchableTool {
   readonly inputSchema: unknown;
   readonly isEnabled?: () => boolean;
 }
+
+/** The client a check goes by when a request names none. */
+export const enabledWhenFallbackClient = {
+  protocolVersion: "2025-06-18",
+  capabilities: {},
+  clientInfo: { name: "t3-code", version: packageJson.version },
+} as const;
+
+/** Whether the tool is there at all for this caller, as its `EnabledWhen` says for lists and calls. */
+export const isToolRegistrationEnabled = (
+  annotations: Context.Context<never>,
+  initializePayload?: (typeof McpSchema.Initialize.payloadSchema)["Type"],
+): boolean => {
+  const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
+  if (enabledWhen === undefined) return true;
+  if (initializePayload !== undefined) return enabledWhen(initializePayload);
+  const fiber = Fiber.getCurrent();
+  const client = fiber
+    ? Context.getOrUndefined(fiber.context, McpSchema.McpServerClient)
+    : undefined;
+  return enabledWhen(client?.initializePayload ?? enabledWhenFallbackClient);
+};
 
 export class McpToolExposure extends Context.Service<
   McpToolExposure,

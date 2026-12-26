@@ -17,6 +17,7 @@ import {
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -392,6 +393,22 @@ const call = (
     Effect.provideService(McpSchema.McpServerClient, mcpClient),
   );
 
+/** What a dry run of the same call says: the code of the refusal, or that T3 lets it through. */
+const dryRun = (
+  tool: string,
+  scope: McpInvocationContext.McpInvocationScope,
+  args: Record<string, unknown>,
+) =>
+  McpServer.McpServer.pipe(
+    Effect.flatMap(({ tools }) => {
+      const { annotations } = tools.find((served) => served.tool.name === tool)!;
+      return Context.get(annotations, McpToolAccess.ToolDeclaration)!.inspect(args);
+    }),
+    Effect.as("allowed"),
+    Effect.catch((error) => Effect.succeed("code" in error ? error.code : error.message)),
+    Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+  );
+
 const supervised = threadCaller(supervisedThreadId);
 const plan = threadCaller(planThreadId);
 const fullAccess = threadCaller(fullAccessThreadId);
@@ -507,7 +524,11 @@ it.layer(probeServer())("local tool access", (it) => {
     ["writes_owner_work", atCeilingClient, {}, "ran"],
     ["writes_environment", atCeilingClient, {}, "capability_denied"],
   ] as const)("%s from %o with %o: %s", ([tool, scope, args, expected]) =>
-    call(tool, scope, args).pipe(Effect.map((outcome) => expect(outcome).toBe(expected))),
+    Effect.gen(function* () {
+      expect(yield* call(tool, scope, args)).toBe(expected);
+      const refused = /_denied$|_not_active$|^invalid_request$/u.test(expected);
+      expect(yield* dryRun(tool, scope, args)).toBe(refused ? expected : "allowed");
+    }),
   );
 
   // A full-access caller elsewhere, sending through a link approved for auto.
@@ -698,7 +719,11 @@ it.layer(makeLinkedProbeServer())("linked tool access", (it) => {
       "runtime_mode_escalation_denied",
     ],
   ] as const)("a linked %s from %o with %o: %s", ([tool, scope, args, expected]) =>
-    call(tool, scope, args).pipe(Effect.map((outcome) => expect(outcome).toBe(expected))),
+    Effect.gen(function* () {
+      expect(yield* call(tool, scope, args)).toBe(expected);
+      const refused = /_denied$|_not_active$|^invalid_request$/u.test(expected);
+      expect(yield* dryRun(tool, scope, args)).toBe(refused ? expected : "allowed");
+    }),
   );
 });
 

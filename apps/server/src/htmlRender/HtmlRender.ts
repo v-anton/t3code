@@ -31,7 +31,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import { openMediaFile } from "../assets/MediaFile.ts";
+import { openMediaFile, type OpenMediaFile } from "../assets/MediaFile.ts";
 import { extractedTextPath, resolveAttachmentRelativePath } from "../attachmentPaths.ts";
 import { createAttachmentId, removeAttachmentFiles } from "../attachmentStore.ts";
 import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
@@ -42,6 +42,7 @@ import * as HeadlessChrome from "./headlessChrome.ts";
 import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
 import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
 import * as PreviewBrowserHost from "../preview/PreviewBrowserHost.ts";
+import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 
 const MIB = 1024 * 1024;
 const MAX_IMAGE_BYTES = 10 * MIB;
@@ -76,6 +77,16 @@ export class HtmlRenderFileTooLargeError extends Schema.TaggedError<HtmlRenderFi
 ) {
   override get message(): string {
     return `${this.path} is ${formatMib(this.sizeBytes)}; a page must be at most ${formatMib(MAX_PAGE_BYTES)}.`;
+  }
+}
+
+/** Says the same of a file that is not there, so it tells nobody what exists outside the folder. */
+export class HtmlRenderOutsideWorkspaceError extends Schema.TaggedError<HtmlRenderOutsideWorkspaceError>()(
+  "HtmlRenderOutsideWorkspaceError",
+  { paths: Schema.Array(Schema.String), workspace: Schema.String },
+) {
+  override get message(): string {
+    return `Not a file T3 Code may open in this thread's workspace (${this.workspace}): ${this.paths.join(", ")}. This thread's T3 tool profile keeps T3 tools to files there. Use a file inside it that has no other hard link, or pass the content itself.`;
   }
 }
 
@@ -206,11 +217,26 @@ export class HtmlRenderStoreError extends Schema.TaggedError<HtmlRenderStoreErro
 export type HtmlRenderPrepareError =
   | HtmlRenderImagesNotFoundError
   | HtmlRenderLocalImagesDeniedError
+  | HtmlRenderOutsideWorkspaceError
   | HtmlRenderImageTooLargeError
   | HtmlRenderPageTooLargeError
   | HtmlRenderViewportHeightError;
 
 export type HtmlRenderSource = { readonly html: string } | { readonly path: string };
+
+/** Which of this machine's files a page may be made from. */
+export interface HtmlRenderFiles {
+  /** Whether the caller may have local image files read for it. */
+  readonly localImages: boolean;
+  /** The folder the page and its images must really be in, whatever links name them. Unset is any. */
+  readonly within?: string | undefined;
+}
+
+type HtmlRenderPageFileError =
+  | HtmlRenderFileError
+  | HtmlRenderFileNotFoundError
+  | HtmlRenderFileTooLargeError
+  | HtmlRenderOutsideWorkspaceError;
 
 export interface HtmlPreview {
   readonly png: string;
@@ -224,38 +250,39 @@ export interface HtmlPreview {
 export class HtmlRender extends Context.Service<
   HtmlRender,
   {
-    /** `localImages`: whether the caller may have local image files read for it. */
     readonly prepare: (
       html: string,
       localImages: boolean,
+      within?: string,
     ) => Effect.Effect<string, HtmlRenderPrepareError>;
+    /** Whether the page and its images may be read, and the page file's real path. Renders nothing. */
+    readonly inspect: (
+      input: HtmlRenderSource & HtmlRenderFiles,
+    ) => Effect.Effect<
+      { readonly path?: string },
+      HtmlRenderPageFileError | HtmlRenderLocalImagesDeniedError
+    >;
     readonly publish: (
-      input: HtmlRenderSource & {
-        readonly threadId: ThreadId;
-        readonly title: string;
-        readonly height: number;
-        readonly localImages: boolean;
-      },
+      input: HtmlRenderSource &
+        HtmlRenderFiles & {
+          readonly threadId: ThreadId;
+          readonly title: string;
+          readonly height: number;
+        },
     ) => Effect.Effect<
       HtmlRenderReference,
-      | HtmlRenderFileError
-      | HtmlRenderFileNotFoundError
-      | HtmlRenderFileTooLargeError
-      | HtmlRenderPrepareError
-      | HtmlRenderStoreError
+      HtmlRenderPageFileError | HtmlRenderPrepareError | HtmlRenderStoreError
     >;
     readonly preview: (
-      input: HtmlRenderSource & {
-        readonly threadId?: ThreadId | undefined;
-        readonly width?: number | undefined;
-        readonly appearance?: ThemeAppearance | undefined;
-        readonly localImages: boolean;
-      },
+      input: HtmlRenderSource &
+        HtmlRenderFiles & {
+          readonly threadId?: ThreadId | undefined;
+          readonly width?: number | undefined;
+          readonly appearance?: ThemeAppearance | undefined;
+        },
     ) => Effect.Effect<
       HtmlPreview,
-      | HtmlRenderFileError
-      | HtmlRenderFileNotFoundError
-      | HtmlRenderFileTooLargeError
+      | HtmlRenderPageFileError
       | Exclude<HtmlRenderPrepareError, HtmlRenderImagesNotFoundError>
       | PreviewBrowser.PreviewBrowserInstallError
       | PreviewBrowser.PreviewBrowserInstallingError
@@ -442,23 +469,109 @@ const afterDoctype = (text: string, from: number) => {
   return -1;
 };
 
-const inlineLocalImages = Effect.fn("HtmlRender.inlineLocalImages")(function* (
-  html: string,
-  localImages: boolean,
+/**
+ * The real path of the first of `candidates` that is a file really inside `folder`, links followed.
+ * One with a second hard link is not: that could be a file outside, under a name inside.
+ */
+const realPathWithin = Effect.fn("HtmlRender.realPathWithin")(function* (
+  candidates: ReadonlyArray<string>,
+  folder: string,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const realFolder = yield* fileSystem.realPath(folder).pipe(Effect.option);
+  if (Option.isNone(realFolder)) return undefined;
+  for (const candidate of candidates) {
+    const real = yield* fileSystem.realPath(candidate).pipe(Effect.option);
+    if (Option.isNone(real) || !isWithinRoot(path, real.value, realFolder.value)) continue;
+    const info = yield* fileSystem.stat(real.value).pipe(Effect.option);
+    if (
+      Option.isSome(info) &&
+      info.value.type === "File" &&
+      Option.contains(info.value.nlink, 1n)
+    ) {
+      return real.value;
+    }
+  }
+  return undefined;
+});
+
+/** One read may return fewer bytes, so fill up to `maxBytes`; growth past it is ignored. */
+const readOpenFile = (path: string, file: OpenMediaFile, maxBytes: number) =>
+  Effect.tryPromise({
+    try: async () => {
+      const buffer = new Uint8Array(Math.min(Number(file.info.size), maxBytes));
+      let filled = 0;
+      while (filled < buffer.length) {
+        const { bytesRead } = await file.handle.read(buffer, filled, buffer.length - filled);
+        if (bytesRead === 0) break;
+        filled += bytesRead;
+      }
+      return buffer.subarray(0, filled);
+    },
+    catch: (cause) => new HtmlRenderFileError({ path, cause }),
+  });
+
+/** The local images a page names, each with the file to read for it, when the caller may read them. */
+const allowedLocalImages = Effect.fn("HtmlRender.allowedLocalImages")(function* (
+  html: string,
+  { localImages, within }: HtmlRenderFiles,
+) {
   const references = findLocalImages(html);
-  // Decided on the exact references read below, before any file is touched.
-  if (!localImages && references.length > 0) {
-    return yield* new HtmlRenderLocalImagesDeniedError({
-      paths: [...new Set(references.map((reference) => reference.path))],
+  const paths = [...new Set(references.map((reference) => reference.path))];
+  // Decided on the exact references read later, before any file is touched.
+  if (!localImages && paths.length > 0) {
+    return yield* new HtmlRenderLocalImagesDeniedError({ paths });
+  }
+  if (within === undefined) {
+    return {
+      references,
+      named: paths.map((path) => ({ path, candidates: filePathCandidatesFor(path) })),
+    };
+  }
+  const named = yield* Effect.forEach(
+    paths,
+    (path) =>
+      Effect.map(realPathWithin(filePathCandidatesFor(path), within), (real) => ({
+        path,
+        candidates: real === undefined ? [] : [real],
+      })),
+    { concurrency: 8 },
+  );
+  const outside = named.filter(({ candidates }) => candidates.length === 0);
+  if (outside.length > 0) {
+    return yield* new HtmlRenderOutsideWorkspaceError({
+      paths: outside.map(({ path }) => path),
+      workspace: within,
     });
   }
+  return { references, named };
+});
+
+// Opens without following links and rechecks what it opened, so nothing swapped in after
+// `realPathWithin` is read.
+const readWithinWorkspace = (realPath: string) =>
+  openMediaFile(realPath).pipe(
+    Effect.flatMap((file) =>
+      file === null || file.info.nlink !== 1n
+        ? Effect.succeedNone
+        : Effect.asSome(readOpenFile(realPath, file, MAX_IMAGE_BYTES + 1)),
+    ),
+    Effect.scoped,
+    Effect.orElseSucceed(() => Option.none<Uint8Array<ArrayBuffer>>()),
+  );
+
+const inlineLocalImages = Effect.fn("HtmlRender.inlineLocalImages")(function* (
+  html: string,
+  allowed: HtmlRenderFiles,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const { references, named } = yield* allowedLocalImages(html, allowed);
   const files = yield* Effect.forEach(
-    [...new Set(references.map((reference) => reference.path))],
-    (path) =>
+    named,
+    ({ path, candidates }) =>
       Effect.gen(function* () {
-        for (const candidate of filePathCandidatesFor(path)) {
+        for (const candidate of candidates) {
           const info = yield* fileSystem.stat(candidate).pipe(Effect.option);
           if (Option.isSome(info) && info.value.type === "File") {
             return { path, filePath: candidate, size: Number(info.value.size) };
@@ -495,9 +608,11 @@ const inlineLocalImages = Effect.fn("HtmlRender.inlineLocalImages")(function* (
     (file) =>
       Effect.gen(function* () {
         if (file.filePath === undefined) return [];
-        const read = yield* fileSystem
-          .stream(file.filePath, { bytesToRead: MAX_IMAGE_BYTES + 1 })
-          .pipe(Stream.mkUint8Array, Effect.option);
+        const read = yield* allowed.within === undefined
+          ? fileSystem
+              .stream(file.filePath, { bytesToRead: MAX_IMAGE_BYTES + 1 })
+              .pipe(Stream.mkUint8Array, Effect.option)
+          : readWithinWorkspace(file.filePath);
         if (Option.isNone(read) || !isImageBytes(read.value)) return [];
         const bytes = read.value;
         if (bytes.byteLength > MAX_IMAGE_BYTES) {
@@ -637,32 +752,54 @@ const make = Effect.gen(function* () {
     ),
   );
 
-  const readPageFile = Effect.fn("HtmlRender.readPageFile")(function* (filePath: string) {
+  /** The real path of the page file a call may open. */
+  const pageFile = Effect.fn("HtmlRender.pageFile")(function* (
+    filePath: string,
+    within: string | undefined,
+  ) {
     const unreadable = new HtmlRenderFileError({ path: filePath });
     const [primary, fallback] = filePathCandidatesFor(filePath).filter((candidate) =>
       path.isAbsolute(candidate),
     );
     if (primary === undefined) return yield* unreadable;
     // Check the resolved file, so a symlink named .html cannot reach another file.
-    const realPath = yield* fileSystem.realPath(primary).pipe(
-      Effect.catchIf(
-        (cause) =>
-          fallback !== undefined &&
-          (cause.reason._tag === "NotFound" ||
-            (cause.reason._tag === "Unknown" &&
-              Predicate.hasProperty(cause.reason.cause, "code") &&
-              cause.reason.cause.code === "ENAMETOOLONG")),
-        () => fileSystem.realPath(fallback!),
-      ),
-      Effect.mapError((cause) =>
-        cause.reason._tag === "NotFound"
-          ? new HtmlRenderFileNotFoundError({ path: filePath, cause })
-          : new HtmlRenderFileError({ path: filePath, cause }),
-      ),
-    );
+    const realPath =
+      within === undefined
+        ? yield* fileSystem.realPath(primary).pipe(
+            Effect.catchIf(
+              (cause) =>
+                fallback !== undefined &&
+                (cause.reason._tag === "NotFound" ||
+                  (cause.reason._tag === "Unknown" &&
+                    Predicate.hasProperty(cause.reason.cause, "code") &&
+                    cause.reason.cause.code === "ENAMETOOLONG")),
+              () => fileSystem.realPath(fallback!),
+            ),
+            Effect.mapError((cause) =>
+              cause.reason._tag === "NotFound"
+                ? new HtmlRenderFileNotFoundError({ path: filePath, cause })
+                : new HtmlRenderFileError({ path: filePath, cause }),
+            ),
+          )
+        : yield* realPathWithin([primary, fallback ?? primary], within).pipe(
+            Effect.provideContext(services),
+            Effect.filterOrFail(
+              (real) => real !== undefined,
+              () => new HtmlRenderOutsideWorkspaceError({ paths: [filePath], workspace: within }),
+            ),
+          );
     if (!HTML_FILE_EXTENSION.test(realPath) || (yield* isServerInternalPath(realPath))) {
       return yield* unreadable;
     }
+    return realPath;
+  });
+
+  const readPageFile = Effect.fn("HtmlRender.readPageFile")(function* (
+    filePath: string,
+    within: string | undefined,
+  ) {
+    const unreadable = new HtmlRenderFileError({ path: filePath });
+    const realPath = yield* pageFile(filePath, within);
     // Open without following links and recheck the path, so a link or FIFO swapped in is refused.
     const html = yield* Effect.scoped(
       Effect.gen(function* () {
@@ -678,53 +815,53 @@ const make = Effect.gen(function* () {
             sizeBytes: Number(file.info.size),
           });
         }
-        // One read may return fewer bytes, so fill up to the checked size; growth past it is ignored.
-        return yield* Effect.tryPromise({
-          try: async () => {
-            const buffer = Buffer.alloc(Number(file.info.size));
-            let filled = 0;
-            while (filled < buffer.length) {
-              const { bytesRead } = await file.handle.read(buffer, filled, buffer.length - filled);
-              if (bytesRead === 0) break;
-              filled += bytesRead;
-            }
-            return buffer.toString("utf8", 0, filled);
-          },
-          catch: (cause) => new HtmlRenderFileError({ path: filePath, cause }),
-        });
+        const bytes = yield* readOpenFile(filePath, file, MAX_PAGE_BYTES);
+        return Buffer.from(bytes).toString("utf8");
       }),
     );
     return HTML_DOCUMENT_START.test(html) ? html : yield* unreadable;
   });
 
-  const readSource = (input: HtmlRenderSource) =>
-    "path" in input ? readPageFile(input.path) : Effect.succeed(input.html);
+  const readSource = (input: HtmlRenderSource & HtmlRenderFiles) =>
+    "path" in input ? readPageFile(input.path, input.within) : Effect.succeed(input.html);
 
   // The bootstrap goes in first so its head scan never runs over inlined image data.
-  const inline = (html: string, localImages: boolean) =>
-    inlineLocalImages(injectHtmlRenderBootstrap(html), localImages).pipe(
-      Effect.provideContext(services),
-    );
+  const inline = (html: string, files: HtmlRenderFiles) =>
+    inlineLocalImages(injectHtmlRenderBootstrap(html), files).pipe(Effect.provideContext(services));
 
-  const prepare = Effect.fn("HtmlRender.prepare")(function* (html: string, localImages: boolean) {
+  const prepareFor = Effect.fn("HtmlRender.prepare")(function* (
+    html: string,
+    files: HtmlRenderFiles,
+  ) {
     yield* rejectViewportHeight(html);
-    const inlined = yield* inline(html, localImages);
+    const inlined = yield* inline(html, files);
     if (inlined.missing.length > 0) {
       return yield* new HtmlRenderImagesNotFoundError({ paths: inlined.missing });
     }
     return inlined.html;
   });
 
-  const publish = Effect.fn("HtmlRender.publish")(function* (
-    input: HtmlRenderSource & {
-      readonly threadId: ThreadId;
-      readonly title: string;
-      readonly height: number;
-      readonly localImages: boolean;
+  const prepare: HtmlRender["Service"]["prepare"] = (html, localImages, within) =>
+    prepareFor(html, { localImages, within });
+
+  const inspect: HtmlRender["Service"]["inspect"] = Effect.fn("HtmlRender.inspect")(
+    function* (input) {
+      const html = yield* readSource(input);
+      yield* allowedLocalImages(html, input).pipe(Effect.provideContext(services));
+      return "path" in input ? { path: yield* pageFile(input.path, input.within) } : {};
     },
+  );
+
+  const publish = Effect.fn("HtmlRender.publish")(function* (
+    input: HtmlRenderSource &
+      HtmlRenderFiles & {
+        readonly threadId: ThreadId;
+        readonly title: string;
+        readonly height: number;
+      },
   ) {
     const source = yield* readSource(input);
-    const html = yield* prepare(source, input.localImages);
+    const html = yield* prepareFor(source, input);
     // The `-html` id suffix makes the asset route serve it as a sandboxed text/html document.
     const attachmentId = createAttachmentId(input.threadId, "html");
     const filePath =
@@ -790,12 +927,12 @@ const make = Effect.gen(function* () {
   });
 
   const preview = Effect.fn("HtmlRender.preview")(function* (
-    input: HtmlRenderSource & {
-      readonly threadId?: ThreadId | undefined;
-      readonly width?: number | undefined;
-      readonly appearance?: ThemeAppearance | undefined;
-      readonly localImages: boolean;
-    },
+    input: HtmlRenderSource &
+      HtmlRenderFiles & {
+        readonly threadId?: ThreadId | undefined;
+        readonly width?: number | undefined;
+        readonly appearance?: ThemeAppearance | undefined;
+      },
   ) {
     const width = Math.min(
       MAX_PREVIEW_WIDTH,
@@ -806,7 +943,7 @@ const make = Effect.gen(function* () {
     const appearance = input.appearance ?? viewerTheme?.appearance ?? "dark";
     const source = yield* readSource(input);
     yield* rejectViewportHeight(source);
-    const inlined = yield* inline(source, input.localImages);
+    const inlined = yield* inline(source, input);
     const executable = yield* previewBrowser.executable;
     const baseTheme = htmlRenderTheme(
       appearance === "light" ? T3_CODE_LIGHT_THEME_COLORS : T3_CODE_DARK_THEME_COLORS,
@@ -844,7 +981,7 @@ const make = Effect.gen(function* () {
     } satisfies HtmlPreview;
   });
 
-  return HtmlRender.of({ prepare, publish, preview });
+  return HtmlRender.of({ prepare, inspect, publish, preview });
 });
 
 export const layer = Layer.effect(HtmlRender, make);

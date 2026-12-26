@@ -27,6 +27,7 @@ import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import { describe, expect, it } from "@effect/vitest";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as FileSystem from "effect/FileSystem";
@@ -331,13 +332,12 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       }),
     ),
   );
-  const toolkit = yield* PullRequestsToolkit.pipe(
-    Effect.provide(
-      McpToolAccess.HandlersLayer.layer(PullRequestsHandlers.layer).pipe(
-        Layer.provide(layerDependencies),
-      ),
+  const handlers = yield* Layer.build(
+    McpToolAccess.HandlersLayer.layer(PullRequestsHandlers.layer).pipe(
+      Layer.provide(layerDependencies),
     ),
   );
+  const toolkit = yield* PullRequestsToolkit.pipe(Effect.provide(handlers));
   const call = <Name extends keyof typeof PullRequestsToolkit.tools>(
     name: Name,
     params: Parameters<typeof toolkit.handle<Name>>[1],
@@ -356,7 +356,18 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       ),
       Effect.provide(layerDependencies),
     );
-  return { commands, guideRequests, syncRequests, call };
+  const dryRun = (name: keyof typeof PullRequestsToolkit.tools, params: object) =>
+    Context.get(handlers, McpToolAccess.DeclaredTools)
+      .get(name)!
+      .inspect(params)
+      .pipe(
+        Effect.provideService(
+          McpInvocationContext.McpInvocationContext,
+          invocation(["pull-requests"]),
+        ),
+        Effect.provide(layerDependencies),
+      );
+  return { commands, guideRequests, syncRequests, call, dryRun };
 });
 
 it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
@@ -1658,8 +1669,10 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
               ? Effect.succeed(opened(input.title))
               : Effect.fail(unapproved(digest()));
           });
-        return { attempts, createPullRequest };
+        const pullRequestPushHooks = () => Effect.succeed(unapproved(digest()));
+        return { attempts, createPullRequest, pullRequestPushHooks };
       };
+      const ASKS_FIRST = { approval: expect.stringContaining("asks a person") };
       const lowerThread = (runtimeMode: RuntimeMode = "auto-accept-edits") => ({
         ...makeThread([]),
         runtimeMode,
@@ -1703,6 +1716,9 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
             git,
           });
           const client = asClient(true);
+          expect(yield* harness.dryRun("pull_request_create", args).pipe(client.provide)).toEqual(
+            {},
+          );
           const result = yield* harness.call("pull_request_create", args).pipe(client.provide);
           expect(result).toMatchObject({ number: 43, created: true });
           expect(git.attempts).toEqual([undefined]);
@@ -1728,6 +1744,10 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
           const git = hooked(() => "digest-1");
           const harness = yield* makeHarness({ ...options, git });
           const client = asClient(true);
+          expect(yield* harness.dryRun("pull_request_create", args).pipe(client.provide)).toEqual(
+            ASKS_FIRST,
+          );
+          expect(git.attempts).toEqual([]);
           yield* harness.call("pull_request_create", args).pipe(client.provide, Effect.flip);
           // The only attempt approved no hook, so it pushed nothing.
           expect(git.attempts).toEqual([{ approvedDigest: null }]);
@@ -1840,9 +1860,13 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
                   attempts.push(input.pushHooks);
                   return opened(input.title);
                 }),
+              pullRequestPushHooks: () => Effect.succeed(null),
             },
           });
           const client = asClient(true);
+          expect(yield* harness.dryRun("pull_request_create", args).pipe(client.provide)).toEqual(
+            {},
+          );
           const result = yield* harness.call("pull_request_create", args).pipe(client.provide);
           expect(result).toMatchObject({ number: 43, created: true });
           expect(result).not.toHaveProperty("note");
@@ -1858,6 +1882,9 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
           Effect.gen(function* () {
             const git = hooked(() => "digest-1");
             const harness = yield* makeHarness({ thread: lowerThread(), git });
+            expect(
+              yield* asClient(false).provide(harness.dryRun("pull_request_create", args)),
+            ).toEqual({});
             const result = yield* asClient(false).provide(
               harness.call("pull_request_create", args),
             );

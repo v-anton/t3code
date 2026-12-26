@@ -43,8 +43,9 @@ export type CapabilityCeiling = ReadonlyArray<CapabilityLimit>;
 const NEVER_DENIED: ReadonlySet<string> = new Set([
   // The result a run was asked for goes through it, so no profile can take it away.
   "t3_submit_output",
-  // These only find tools and pass calls on, and each tool they reach is decided by itself.
+  // These only find tools, say what a call would meet, or pass it on to be decided by itself.
   "tool_search",
+  "t3_tool_check",
   "tool_call",
   // No agent has it. A link calls it to put a thread its user moved here back under its profiles.
   "t3_thread_import",
@@ -97,6 +98,14 @@ const refusedBy = (
   return allowed ? undefined : "not-allowed";
 };
 
+const firstRefusal = (ceiling: CapabilityCeiling, tool: ClassifiedTool, effect: ToolEffect) => {
+  for (const limit of ceiling) {
+    const refusal = refusedBy(limit, tool, effect);
+    if (refusal !== undefined) return { limit, refusal };
+  }
+  return undefined;
+};
+
 export type CapabilityDecision =
   | { readonly allowed: true }
   | {
@@ -146,18 +155,10 @@ export const decideCapability = (
 ): CapabilityDecision => {
   const [outermost] = ceiling;
   if (outermost === undefined || NEVER_DENIED.has(tool.name)) return { allowed: true };
-  // Stands for a tool with no effects, which nothing served should be: refused, never let through.
-  let first: { readonly limit: CapabilityLimit; readonly refusal: LimitRefusal } = {
-    limit: outermost,
-    refusal: "not-allowed",
-  };
-  for (const [index, effect] of tool.effects.entries()) {
-    const refused = ceiling
-      .map((limit) => ({ limit, refusal: refusedBy(limit, tool, effect) }))
-      .find((found): found is typeof first & typeof found => found.refusal !== undefined);
-    if (refused === undefined) return { allowed: true };
-    if (index === 0) first = refused;
-  }
+  const refusals = tool.effects.map((effect) => firstRefusal(ceiling, tool, effect));
+  if (refusals.includes(undefined)) return { allowed: true };
+  // A tool with no effects, which nothing served should be, is refused rather than let through.
+  const first = refusals[0] ?? { limit: outermost, refusal: "not-allowed" };
   return {
     allowed: false,
     source: first.limit.source,

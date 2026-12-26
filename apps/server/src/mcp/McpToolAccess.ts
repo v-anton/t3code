@@ -66,6 +66,8 @@ const refuseOutsideConstruction = (token: symbol) => {
 interface Effects<in P> {
   readonly possible: ReadonlyArray<ToolEffect>;
   readonly of: (params: P, callerThreadId: ThreadId | undefined) => ToolEffect;
+  /** Whether a call hands host files on by path, to something that opens them itself. */
+  readonly handsOverFiles?: ((params: P) => boolean) | undefined;
 }
 
 const always = (effect: ToolEffect): Effects<unknown> => ({
@@ -264,9 +266,10 @@ export const readsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A
 export const actsAsCaller = <P, A, E, R>(
   effect: Exclude<ToolEffect, "environment">,
   handle: (params: P, activeRunId: RunId | null) => Effect.Effect<A, E, R>,
+  options?: Pick<Effects<P>, "handsOverFiles">,
 ) =>
   declare({
-    effects: always(effect),
+    effects: { ...always(effect), ...options },
     check: () => requireThreadCaller.pipe(Effect.andThen(writingCaller)),
     handle: (params: P, { caller }) => handle(params, caller?.activeRunId ?? null),
     remote: undefined,
@@ -467,6 +470,7 @@ export const either = <P, A, E, R, A2, E2, R2>(
       effects: {
         possible: [...new Set(arms.flatMap((arm) => arm.effects.possible))],
         of: (params: P, callerThreadId) => armOf(params).effects.of(params, callerThreadId),
+        handsOverFiles: (params: P) => armOf(params).effects.handsOverFiles?.(params) === true,
       },
       check: (params: P) => armOf(params).check(params as never),
       facts: (params: P) => armOf(params).facts?.(params as never) ?? Effect.succeed<CallFacts>({}),
@@ -578,6 +582,8 @@ export class HandlersLayer<Tools extends Record<string, Tool.Any>, EX = never, R
 const checkedHandlers = <Handlers>(declarations: Declarations<Handlers>): Handlers =>
   Struct.map(declarations, checkedHandler);
 
+export type InspectionServices = Effect.Services<typeof writingCaller>;
+
 /** A served tool as its declaration classifies it, and what a call would meet before its handler. */
 export interface DeclaredTool extends ClassifiedTool {
   /**
@@ -586,11 +592,7 @@ export interface DeclaredTool extends ClassifiedTool {
    */
   readonly inspect: (
     params: object,
-  ) => Effect.Effect<
-    CallFacts & { readonly elsewhere?: true },
-    FactsFailure,
-    Effect.Services<typeof writingCaller>
-  >;
+  ) => Effect.Effect<CallFacts & { readonly elsewhere?: true }, FactsFailure, InspectionServices>;
 }
 
 /** What `toLayer` tells the registration of its tools, which annotates each served tool with it. */
@@ -604,6 +606,12 @@ export const ToolDeclaration = Context.Reference<DeclaredTool | undefined>(
   "t3/mcp/McpToolAccess/ToolDeclaration",
   { defaultValue: () => undefined },
 );
+
+/** The annotations of a served tool by name, for a tool that answers about others. */
+export class ServedTools extends Context.Service<
+  ServedTools,
+  { readonly annotationsOf: (tool: string) => Context.Context<never> | undefined }
+>()("t3/mcp/McpToolAccess/ServedTools") {}
 
 /**
  * Whether a caller's profile lets it make some call of a served tool. A tool without a declaration
@@ -630,15 +638,11 @@ const assertWithinProfile = Effect.fnUntraced(function* (
   const { ceiling } = scope.profiled;
   const effect = effects.of(params as never, scope.thread?.threadId);
   const decision = decideCapability(ceiling, { ...tool, effects: [effect] });
-  if (!decision.allowed) {
-    return yield* new OrchestratorMcpFailure({
-      code: "capability_denied",
-      message: decision.message,
-    });
-  }
+  if (!decision.allowed) return yield* ToolFailures.profileRefusal(decision.message);
+  if (limitsPaths(ceiling) === undefined) return;
+  if (effects.handsOverFiles?.(params as never) === true) return yield* filesHandedOver;
   if (
     effect === "start-work" &&
-    limitsPaths(ceiling) !== undefined &&
     Predicate.hasProperty(params, "environmentId") &&
     PeerForwarding.remoteTarget(scope, params.environmentId as EnvironmentId) !== undefined
   ) {
@@ -661,9 +665,7 @@ const underProfile = Effect.fnUntraced(function* <A, E, R>(handler: Effect.Effec
     Effect.catch((error) =>
       Effect.flatMap(Ref.get(refused), (message) =>
         Effect.fail<E | OrchestratorMcpFailure>(
-          message === undefined
-            ? error
-            : new OrchestratorMcpFailure({ code: "capability_denied", message }),
+          message === undefined ? error : ToolFailures.profileRefusal(message),
         ),
       ),
     ),
@@ -684,16 +686,27 @@ const takesLinkedEnvironment = (tool: Tool.Any) => {
   );
 };
 
-const outsideWorkspace = new OrchestratorMcpFailure({
-  code: "capability_denied",
-  message:
-    "This thread's T3 tool profile keeps it to its own workspace, so it cannot start work in another environment. Start it here, or tell the user what you needed.",
-});
+const outsideWorkspace = ToolFailures.profileRefusal(
+  "This thread's T3 tool profile keeps it to its own workspace, so it cannot start work in another environment. Start it here, or tell the user what you needed.",
+  "workspace_paths",
+);
+
+// Another process opens these after T3 Code checked them, so a check could not hold.
+const filesHandedOver = ToolFailures.profileRefusal(
+  "This thread's T3 tool profile keeps T3 tools to files in its workspace, which T3 Code cannot make sure of for an upload. Tell the user which file to upload, or continue without it.",
+  "workspace_paths",
+);
 
 const linksUnavailable = new OrchestratorMcpFailure({
   code: "orchestration_error",
   message: "This environment cannot reach linked environments.",
 });
+
+/** What a caller's credential grants for these toolkits only while the user's settings do. */
+const TOOLKIT_CAPABILITY: Partial<Record<CapabilityToolkit, "preview" | "device">> = {
+  browser: "preview",
+  devices: "device",
+};
 
 const THREAD_ONLY = new Set<unknown>([
   McpInvocationContext.hiddenFromOutsideClients,
@@ -808,6 +821,10 @@ const declaredTools = <Tools extends Record<string, Tool.Any>>(
         }
         const args = takesLinkedEnvironment(tool) ? rest : params;
         yield* check(args as never);
+        const capability = TOOLKIT_CAPABILITY[toolkitId];
+        if (capability !== undefined) {
+          yield* McpInvocationContext.requireThreadMcpCapability(capability);
+        }
         return facts === undefined ? {} : yield* facts(args as never);
       });
       return [[name, { ...classified, inspect }] as const];
