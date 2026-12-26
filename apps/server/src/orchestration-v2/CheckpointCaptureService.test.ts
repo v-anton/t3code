@@ -986,19 +986,6 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
         yield* Effect.forEach(["api", "web", "docs"], (name) =>
           thread.initRepository(`${root}/${name}`),
         );
-        const api = `${root}/api`;
-        yield* thread.git(api, "switch", "--create", "older");
-        yield* thread.write(`${api}/older.md`, "made before the thread\n");
-        yield* thread.git(api, "add", ".");
-        yield* thread.git(api, "commit", "--date=2020-01-01T00:00:00Z", "-m", "older work");
-        yield* thread.git(
-          api,
-          "rebase",
-          "--force-rebase",
-          "--committer-date-is-author-date",
-          "HEAD~1",
-        );
-        yield* thread.git(api, "switch", "-");
         yield* thread.write(`${root}/notes/todo.md`, "plain folder\n");
         yield* Ref.set(thread.folders, [
           repository("api"),
@@ -1098,13 +1085,6 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
         );
         assert.include(wholeThread.repositories?.[0]?.diff, "b/README.md");
         assert.include(wholeThread.repositories?.[0]?.diff, "b/src/main.ts");
-
-        // A merge of older work lists no file, but the last record of `api` must not stay behind.
-        assert.deepEqual(yield* thread.turn(3, thread.git(api, "merge", "--no-edit", "older")), [
-          ready("api", 3),
-          missingRoot(0, false),
-          missingRoot(3, true),
-        ]);
       }),
     ),
   );

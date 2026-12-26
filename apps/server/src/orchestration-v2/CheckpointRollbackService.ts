@@ -429,7 +429,7 @@ export const layer: Layer.Layer<
               candidate.scopeId === repository.id &&
               candidate.ordinalWithinScope > targetOrdinal &&
               candidate.status !== "stale" &&
-              candidate.runId !== null,
+              (candidate.status === "ready" || candidate.runId !== null),
           ),
       );
       if (unrestorable.length > 0) {

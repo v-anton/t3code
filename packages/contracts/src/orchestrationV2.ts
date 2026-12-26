@@ -2079,28 +2079,32 @@ export function findProviderHandoffAtRewindBoundary(
 
 /**
  * The checkpoint a file rewind to run `targetOrdinal` restores a tracked repository to, given that
- * repository scope's checkpoints. Its records are sparse: the target run's own when that run changed
- * the repository, or else the baseline taken before the first later run that did. Null when no later
- * run changed it either, or when that state was never snapshotted.
+ * repository scope's checkpoints. Its records are sparse: the first snapshot at or after the
+ * target is the target's own, or the baseline taken before the first later run that changed the
+ * repository. Null when no later run changed it, or when that state was never snapshotted.
  */
 export function repositoryRewindCheckpoint<
   Checkpoint extends Pick<OrchestrationV2Checkpoint, "ordinalWithinScope" | "runId" | "status">,
 >(checkpoints: ReadonlyArray<Checkpoint>, targetOrdinal: number): Checkpoint | null {
-  const snapshotAt = (ordinal: number) =>
-    checkpoints.find(
-      (checkpoint) => checkpoint.ordinalWithinScope === ordinal && checkpoint.status === "ready",
-    );
-  const own = snapshotAt(targetOrdinal);
-  if (own !== undefined && own.runId !== null) return own;
-  // One whose snapshot failed may have changed the repository too.
-  const nextChange = checkpoints.reduce(
-    (next, { ordinalWithinScope, runId, status }) =>
-      runId !== null && status !== "stale" && ordinalWithinScope > targetOrdinal
-        ? Math.min(next, ordinalWithinScope)
-        : next,
-    Infinity,
+  let first: Checkpoint | undefined;
+  for (const checkpoint of checkpoints) {
+    if (checkpoint.status !== "ready" || checkpoint.ordinalWithinScope < targetOrdinal) continue;
+    if (first === undefined || checkpoint.ordinalWithinScope < first.ordinalWithinScope)
+      first = checkpoint;
+  }
+  if (first === undefined) return null;
+  // A later run's own checkpoint holds that run's changes, not the state before them.
+  if (first.ordinalWithinScope !== targetOrdinal && first.runId !== null) return null;
+  // A run whose snapshot failed in between may have changed the repository unrecorded.
+  const end = first.ordinalWithinScope;
+  const unrecorded = checkpoints.some(
+    (checkpoint) =>
+      checkpoint.runId !== null &&
+      (checkpoint.status === "error" || checkpoint.status === "missing") &&
+      checkpoint.ordinalWithinScope > targetOrdinal &&
+      checkpoint.ordinalWithinScope < end,
   );
-  return snapshotAt(nextChange - 1) ?? null;
+  return unrecorded ? null : first;
 }
 
 export const OrchestrationV2CheckpointRollbackRequest = Schema.Struct({

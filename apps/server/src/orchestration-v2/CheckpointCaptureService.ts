@@ -189,11 +189,10 @@ export const layer: Layer.Layer<
           capturedAt,
           baselineCapturedAt: run.requestedAt,
           baselineRecorded: context.repositoryScopesWithBaseline.includes(target.id),
-          recorded: recorded !== undefined,
           ...excluded(target),
         });
-        // Only a repository with something to show, now or before, is recorded, so the rest cost no
-        // events, rows or bytes on the wire.
+        // Only a repository with something to show is recorded, so the rest cost no events,
+        // rows or bytes on the wire.
         return Option.match(captured, {
           onNone: () => [],
           onSome: (capture) => [{ scope: changed ? target : null, ...capture }],
