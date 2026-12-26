@@ -117,6 +117,8 @@ function PendingLinkRequest(props: {
     peerLinkEnvironment.answerRequest.permissionAtom(props.environmentId),
   );
   const target = linkRequestTargetName(item, messages);
+  // The dialog lies over the whole window, so it closes with a card that goes out of sight.
+  if (open && host && !host.presses) setOpen(false);
 
   const decline = async () => {
     const input = linkRequestAnswerInput(item, { type: "decline" });
@@ -284,21 +286,19 @@ function LinkRequestDialog(props: {
     target.kind !== "none" && (useExisting || !needsAddress || address.trim().length > 0);
   const ready = machineReady && (useExisting || canMint || pairingCode.trim().length > 0);
 
-  const reset = () => {
-    setChoice(null);
-    setAddress(item.url ?? "");
-    setAccess(linkRequestDefaultAccess(item));
-    setPasted({ key: "", code: "" });
+  // In its thread a closed dialog starts over, so a reopened one never shows the last answer or its
+  // pairing code. A list the user goes back and forth in keeps what they entered.
+  const close = () => {
+    props.onOpenChange(false);
     setManualFor(null);
     setMintFailed(new Set());
     setStep("machine");
     setError(null);
-  };
-
-  // Every close resets, so a reopened dialog never shows the last answer or its pairing code.
-  const close = () => {
-    props.onOpenChange(false);
-    reset();
+    if (host) return;
+    setChoice(null);
+    setAddress(item.url ?? "");
+    setAccess(linkRequestDefaultAccess(item));
+    setPasted({ key: "", code: "" });
   };
 
   // Settles to the answer to send, an error to show, or nothing to do.

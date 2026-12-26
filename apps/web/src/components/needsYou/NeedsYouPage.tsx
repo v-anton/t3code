@@ -372,20 +372,22 @@ export function NeedsYouPage() {
               onPick={(id) => go({ type: "focus", id, now: Date.now() })}
             />
           </div>
-          {focused === null ? (
-            wide && rows.length > 0 ? (
-              <div className="grid min-w-0 flex-1 place-items-center p-6 text-sm text-muted-foreground">
-                <T>Pick a request to read it.</T>
-              </div>
-            ) : null
-          ) : (
-            <section
-              ref={request}
-              tabIndex={-1}
-              data-workspace-focus-default={showsList ? undefined : ""}
-              aria-labelledby="needs-you-request"
-              className="flex min-h-0 min-w-0 flex-1 flex-col outline-none"
-            >
+          {focused === null && wide && rows.length > 0 ? (
+            <div className="grid min-w-0 flex-1 place-items-center p-6 text-sm text-muted-foreground">
+              <T>Pick a request to read it.</T>
+            </div>
+          ) : null}
+          <section
+            ref={request}
+            tabIndex={-1}
+            data-workspace-focus-default={showsList ? undefined : ""}
+            aria-labelledby="needs-you-request"
+            className={cn(
+              "min-h-0 min-w-0 flex-1 flex-col outline-none",
+              focused === null ? "hidden" : "flex",
+            )}
+          >
+            {focused === null ? null : (
               <header className="flex shrink-0 items-start gap-2 border-b px-4 py-2.5">
                 {wide ? null : (
                   <Button
@@ -424,16 +426,13 @@ export function NeedsYouPage() {
                   </p>
                 </div>
               </header>
-              <div
-                ref={requestScroll}
-                className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
-              >
-                {kept.map(requestOf)}
-                {focused.kind === "card" ? null : requestOf(focused)}
-              </div>
-              <QueueKeys entry={focused} status={status} />
-            </section>
-          )}
+            )}
+            <div ref={requestScroll} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+              {kept.map(requestOf)}
+              {focused === null || focused.kind === "card" ? null : requestOf(focused)}
+            </div>
+            {focused === null ? null : <QueueKeys entry={focused} status={status} />}
+          </section>
         </div>
       </div>
       {/* With the list out of sight nothing else says that another request took this one's place. */}

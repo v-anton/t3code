@@ -35,7 +35,7 @@ export interface RequestAnswerHost {
   readonly settle: (error: string | null) => void;
   /**
    * The native apps' cards put here what their buttons do now. The web app fills it once, and
-   * presses the buttons marked with `data-answer`.
+   * presses the buttons marked with `data-answer`. A card that is kept out of sight gets none.
    */
   readonly presses?: { current: RequestAnswerPresses | null };
 }

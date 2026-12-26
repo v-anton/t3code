@@ -392,7 +392,7 @@ export function NeedsYouRequest({
           host={{
             held,
             armed,
-            presses: { current: presses },
+            ...(status === null ? {} : { presses: { current: presses } }),
             begin: (retry) => actions.begin(entry, retry),
             settle: (failure) => void actions.settle(entry, failure),
           }}
