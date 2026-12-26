@@ -44,6 +44,7 @@ import { EVENT_LOG_PRUNED_THROUGH } from "../persistence/OrchestrationEventStore
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { threads } from "./threadsApi.ts";
+import { layerWorkflowHooks } from "../../testkit/WorkflowHooksHarness.ts";
 import { step, wait, workflow, type WorkflowDefinition } from "./workflow.ts";
 import { agent } from "./workflowAgent.ts";
 import { type AgentResult, agentMessageId, WorkflowAgents } from "./WorkflowAgents.ts";
@@ -210,6 +211,7 @@ const server = Effect.gen(function* () {
               WorkflowEngine.layer(registered).pipe(
                 Layer.provide(Layer.succeed(WorkflowAgents, agents)),
                 Layer.provide(Layer.succeed(WorkflowThreads.WorkflowThreads, workflowThreads)),
+                Layer.provide(layerWorkflowHooks),
                 Layer.provide(Layer.succeed(SqlClient.SqlClient, sql)),
                 Layer.provide(NodeCrypto.layer),
               ),

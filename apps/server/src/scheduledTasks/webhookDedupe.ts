@@ -47,7 +47,7 @@ export const acceptWebhookDedupe = Effect.fn("ScheduledTaskService.acceptWebhook
   request: WebhookRequest,
   deliveryId: string,
   now: number,
-  reserve: Effect.Effect<void, "first_rejected" | "rejected">,
+  reserve: Effect.Effect<void, "first_refused" | "refused">,
   reserveCoalescedLog: Effect.Effect<boolean>,
   checkCapacity: Effect.Effect<void, "queue_full" | ScheduledTaskError>,
   replaceDeliveryRequest: (ownerId: string) => Effect.Effect<void, ScheduledTaskError>,
@@ -98,7 +98,7 @@ export const acceptImmediateWebhookDedupe = Effect.fn(
   request: WebhookRequest,
   deliveryId: string,
   now: number,
-  reserve: Effect.Effect<void, "first_rejected" | "rejected" | "queue_full" | ScheduledTaskError>,
+  reserve: Effect.Effect<void, "first_refused" | "refused" | "queue_full" | ScheduledTaskError>,
 ) {
   const replayKey = key(
     task.schedule.type === "webhook" ? task.schedule.dedupe?.replayKey : undefined,

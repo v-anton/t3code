@@ -288,6 +288,8 @@ export class WorkflowStore extends Context.Service<
       readonly cause?: WorkflowCause | null | undefined;
       /** Where its event waits look from. Without it, from now. */
       readonly from?: LookFrom | undefined;
+      /** Stored with a new run, in one commit. False stores neither. */
+      readonly alongside?: Effect.Effect<boolean> | undefined;
     }) => Effect.Effect<void>;
     /**
      * Keeps, as a run that ended at once, that one was not started and why, so the workflow's
@@ -1031,7 +1033,7 @@ export const make = Effect.gen(function* () {
     runStarted: Effect.fn("WorkflowStore.runStarted")(function* (run) {
       const at = yield* now;
       // A start under a key that already has its run changes nothing, and tells nobody.
-      const inserted = yield* sql`
+      const insert = sql`
           INSERT INTO workflow_runs (
             run_id, workflow, version, engine_tag, idempotency_key, title, status, input_json,
             parent_run_id, parent_wait, started_at, updated_at, cause_json, log_from, events_from
@@ -1046,8 +1048,21 @@ export const make = Effect.gen(function* () {
           )
           ON CONFLICT DO NOTHING
           RETURNING run_id
-        `.pipe(Effect.orDie);
-      if (inserted.length === 0) return;
+        `.pipe(Effect.map((rows) => rows.length > 0));
+      const { alongside } = run;
+      const inserted = yield* (
+        alongside === undefined
+          ? insert
+          : sql.withTransaction(
+              Effect.gen(function* () {
+                if (!(yield* insert)) return false;
+                return (yield* alongside) || (yield* Effect.fail("neither" as const));
+              }),
+            )
+      ).pipe(
+        Effect.catch((cause) => (cause === "neither" ? Effect.succeed(false) : Effect.die(cause))),
+      );
+      if (!inserted) return;
       yield* PubSub.publish(changes, run.runId);
       yield* tell(run.runId, run.runId, at, { type: "workflow.run_started" });
     }),

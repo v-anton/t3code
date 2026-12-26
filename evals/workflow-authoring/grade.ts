@@ -23,6 +23,7 @@ import { loadDefinitions } from "../../apps/server/src/workflows/WorkflowRuntime
 import type { WorkflowEvent } from "../../apps/server/src/workflows/workflowEvent.ts";
 import * as Workflows from "../../apps/server/src/workflows/Workflows.ts";
 import type { WorkflowRun } from "../../apps/server/src/workflows/WorkflowStore.ts";
+import { layerWorkflowHooks } from "../../apps/server/testkit/WorkflowHooksHarness.ts";
 
 export type AgentTurnInput = Parameters<WorkflowAgents["Service"]["start"]>[0];
 
@@ -110,6 +111,7 @@ const world = Effect.fn("gradeWorkflow.world")(function* (
   const engine = (loaded: ReadonlyArray<WorkflowDefinition>) =>
     WorkflowEngine.layer(loaded).pipe(
       Layer.provide(Layer.succeed(WorkflowAgents, agents)),
+      Layer.provide(layerWorkflowHooks),
       Layer.provide(database),
       Layer.provide(NodeCrypto.layer),
       Layer.orDie,

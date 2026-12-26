@@ -18,6 +18,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { runMigrations } from "../persistence/Migrations.ts";
+import { layerWorkflowHooks } from "../../testkit/WorkflowHooksHarness.ts";
 import { type AgentResult, WorkflowAgents } from "./WorkflowAgents.ts";
 import * as WorkflowEngine from "./WorkflowEngine.ts";
 import * as WorkflowRuntime from "./WorkflowRuntime.ts";
@@ -108,6 +109,7 @@ const setup = Effect.fn("setup")(function* (
     Effect.succeed((definitions) =>
       WorkflowEngine.layer(definitions, options.store).pipe(
         Layer.provide(Layer.succeed(WorkflowAgents, options.agents ?? makeInMemoryAgents())),
+        Layer.provide(layerWorkflowHooks),
         Layer.provide(database),
         Layer.provide(NodeCrypto.layer),
       ),
@@ -195,6 +197,13 @@ it.effect(
           'T3.workflow("hooks", { version: 1, payload: T3.WebhookRequest, triggers: [T3.webhook("in"), T3.webhook("in")] }, () => Effect.void);\n',
         );
         assert.include(twoHooks.problems[0]?.message ?? "", 'two hooks named "in"');
+        // Nor one that holds a signing secret, which its problem does not repeat.
+        const secret = yield* definitions.save(
+          "secret.ts",
+          'T3.workflow("secret", { version: 1, payload: T3.WebhookRequest, triggers: [T3.webhook("in", { signature: { header: "x-signature", encoding: "hex", prefix: "", secretName: "Hunter2!" } })] }, () => Effect.void);\n',
+        );
+        assert.include(secret.problems[0]?.message ?? "", "needs a `secretName`");
+        assert.notInclude(secret.problems[0]?.message ?? "", "Hunter2");
         assert.include((yield* definitions.remove("hold.ts")).problems[0]?.message ?? "", "hold@1");
         assert.deepStrictEqual(
           (yield* definitions.read).files.map((file) => file.name),

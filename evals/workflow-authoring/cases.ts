@@ -171,19 +171,24 @@ export const cases: ReadonlyArray<Case> = [
               const hook = (yield* workflows.hooks).find((entry) => entry.name === "deploys");
               if (hook === undefined) return ["It has no webhook named deploys."];
               const [hookId, token] = hook.path.split("/").slice(-2).map(decodeURIComponent);
-              const deliver = (delivery: string, body: string) =>
-                workflows
-                  .deliver({
+              const deliver = Effect.fnUntraced(function* (delivery: string, body: string) {
+                const result = yield* Effect.orDie(
+                  workflows.deliver({
                     hookId: hookId!,
                     token: token!,
-                    request: {
-                      method: "POST",
-                      headers: { "content-type": "application/json", "x-delivery-id": delivery },
-                      query: "",
-                      body,
-                    },
-                  })
-                  .pipe(Effect.map(Option.getOrThrow));
+                    method: "POST",
+                    path: "",
+                    headers: { "content-type": "application/json", "x-delivery-id": delivery },
+                    query: "",
+                    body: new TextEncoder().encode(body),
+                    bodyText: body,
+                  }),
+                );
+                if (result._tag !== "accepted" || result.runId === undefined) {
+                  return yield* Effect.die(new Error(`The hook answered ${result._tag}.`));
+                }
+                return { runId: result.runId };
+              });
               const problems: Array<string> = [];
 
               const fine = yield* deliver("d1", SUCCEEDED);

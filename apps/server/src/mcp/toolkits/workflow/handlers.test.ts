@@ -1,4 +1,5 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -12,7 +13,10 @@ import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
 
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
+import * as WorkflowHooks from "../../../workflows/WorkflowHooks.ts";
 import * as Workflows from "../../../workflows/Workflows.ts";
+import { layerWorkflowHooks } from "../../../../testkit/WorkflowHooksHarness.ts";
 import * as McpHttpServer from "../../McpHttpServer.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -23,6 +27,11 @@ import { ThreadWorkflowToolkit, WorkflowToolkit } from "./tools.ts";
 const fullAccess = { sessionId: "session-1", label: "t3 CLI", access: "full-access" } as const;
 const supervised = { sessionId: "session-2", label: "Bot", access: "approval-required" } as const;
 
+const layerHooks = layerWorkflowHooks.pipe(
+  Layer.provide(SqlitePersistence.layerMemory),
+  Layer.provide(NodeServices.layer),
+);
+
 const handlersWith = (
   workflows: Partial<Workflows.Workflows["Service"]>,
   scope: Partial<McpInvocationContext.McpInvocationScope> = {},
@@ -32,6 +41,7 @@ const handlersWith = (
       Layer.mergeAll(
         NodeCrypto.layer,
         McpToolAccessTestkit.liveThreadsLayer,
+        layerHooks,
         Layer.succeed(McpInvocationContext.McpInvocationContext, {
           environmentId: EnvironmentId.make("environment:workflow"),
           requestNamespace: "client:workflow",
@@ -103,6 +113,9 @@ const changes: ReadonlyArray<WorkflowCallInput> = [
   { action: "withdraw", runId: "run-1", wait: "review" },
   { action: "store_set", key: "switch", value: true },
   { action: "store_delete", key: "switch" },
+  { action: "deliveries" },
+  { action: "secret_set", secretName: "github", value: "hunter2" },
+  { action: "secret_remove", secretName: "github" },
 ];
 
 it.effect("a caller below the broadest mode reads runs but does not start or change them", () =>
@@ -152,6 +165,20 @@ it.effect("hook paths go only to a caller at the broadest mode", () =>
     expect(refused).toMatchObject({ code: "capability_denied" });
     expect(JSON.stringify(refused)).not.toContain("token");
   }),
+);
+
+it.effect("a signing secret is kept by its name and no answer holds it", () =>
+  Effect.gen(function* () {
+    const hooks = yield* WorkflowHooks.WorkflowHooks;
+    const secret = { action: "secret_set", secretName: "github" };
+    expect(yield* call({ ...secret, value: "hunter2\n" })).toEqual({ secretIsSet: true });
+    expect(yield* hooks.secret("github")).toBe("hunter2");
+    const refused = yield* call({ ...secret, value: { typed: "hunter3" } });
+    expect(refused).toMatchObject({ code: "invalid_request" });
+    expect(JSON.stringify(refused)).not.toContain("hunter3");
+    expect(yield* call({ ...secret, action: "secret_remove" })).toEqual({ secretIsSet: false });
+    expect(yield* hooks.secret("github")).toBeNull();
+  }).pipe(Effect.provide(handlersWith({}))),
 );
 
 it.effect("under an administrator's ceiling, a caller at the ceiling starts runs", () =>
@@ -229,6 +256,7 @@ it.effect(
             Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
             Layer.provide(NodeCrypto.layer),
             Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+            Layer.provide(layerHooks),
             Layer.provide(
               Layer.succeed(
                 Workflows.Workflows,
@@ -305,6 +333,7 @@ const serverFor = Effect.fnUntraced(function* (workflows: Partial<Workflows.Work
     ).pipe(
       Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
       Layer.provide(NodeCrypto.layer),
+      Layer.provide(layerHooks),
       Layer.provide(
         Layer.effect(
           ThreadManagement.ThreadManagementService,

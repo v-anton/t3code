@@ -1,5 +1,10 @@
 // What starts a run by itself. A trigger hands its workflow one value, so a workflow that lists
 // a trigger takes that value as its payload: `Tick` for a schedule, `WebhookRequest` for a hook.
+import {
+  MAX_WEBHOOK_DELIVERY_AGE_MINUTES,
+  type ScheduledTaskWebhookSignature,
+} from "@t3tools/contracts/scheduledTask";
+import { WorkflowSecretName } from "@t3tools/contracts/workflow";
 import * as Duration from "effect/Duration";
 import * as Schema from "effect/Schema";
 
@@ -33,10 +38,16 @@ export interface ScheduleTrigger {
         readonly weekdays?: ReadonlyArray<number>;
       };
 }
+export interface WebhookSignature extends ScheduledTaskWebhookSignature {
+  /** The secret's name. The secret itself is never in the file: the server keeps it. */
+  readonly secretName: string;
+}
 export interface WebhookTrigger {
   readonly kind: "webhook";
   readonly name: string;
   readonly key: ((request: WebhookRequest) => string | undefined) | undefined;
+  readonly signature: WebhookSignature | null;
+  readonly maxAgeMinutes: number | null;
 }
 /** New issues or pull requests of a project, which the engine looks for by itself. */
 export interface OpenedTrigger {
@@ -123,17 +134,61 @@ export const daily = (
   };
 };
 
+const isSecretName = Schema.is(WorkflowSecretName);
+
+const signatureOf = (what: string, signature: WebhookSignature): WebhookSignature => {
+  checkOptions(what, signature, ["header", "encoding", "prefix", "secretName"]);
+  const { header, encoding, prefix, secretName } = signature;
+  if (typeof header !== "string" || header.trim() === "") {
+    throw new Error(`${what} needs the \`header\` it is sent in, such as "x-hub-signature-256".`);
+  }
+  if (encoding !== "hex" && encoding !== "base64") {
+    throw new Error(`${what} needs an \`encoding\`: "hex" or "base64".`);
+  }
+  if (typeof prefix !== "string") {
+    throw new Error(`${what} needs the \`prefix\` before the digest, such as "sha256=", or "".`);
+  }
+  // Not shown back: a secret put here by mistake would end up in the file's problem.
+  if (!isSecretName(secretName)) {
+    throw new Error(
+      `${what} needs a \`secretName\` of lower-case letters, digits and dashes. Set the secret itself with \`t3 workflow secret set <name>\`.`,
+    );
+  }
+  return { header: header.trim(), encoding, prefix, secretName };
+};
+
+const maxAgeMinutesOf = (what: string, maxAge: Duration.Input) => {
+  const minutes = Duration.toMinutes(durationOf(what, maxAge));
+  if (minutes < 1 || minutes > MAX_WEBHOOK_DELIVERY_AGE_MINUTES) {
+    throw new Error(`${what} is from one minute to 24 hours, the longest a request is held.`);
+  }
+  return minutes;
+};
+
 /**
- * A run for each request to this workflow's hook URL (`t3 workflow hooks` prints it). The run
- * decides what the request means, `stop` included. Two requests for which `key` gives the same
- * text are one run, which is how a sender's retries are told from new deliveries.
+ * A run for each request to this workflow's hook URL. Requests for which `key` gives the same text
+ * are one run, which tells a sender's retries from new deliveries. One without the `signature`, or
+ * held for longer than `maxAge` while this server was away, is refused before `key` or a run sees it.
  */
 export const webhook = (
   name: string,
-  options?: { readonly key?: (request: WebhookRequest) => string | undefined },
+  options?: {
+    readonly key?: (request: WebhookRequest) => string | undefined;
+    readonly signature?: WebhookSignature;
+    readonly maxAge?: Duration.Input;
+  },
 ): Trigger<WebhookRequest> => {
-  checkOptions(`webhook("${name}")`, options, ["key"]);
-  return { kind: "webhook", name, key: options?.key };
+  const what = `webhook("${name}")`;
+  checkOptions(what, options, ["key", "signature", "maxAge"]);
+  const signature = options?.signature ?? null;
+  const maxAge = options?.maxAge ?? null;
+  return {
+    kind: "webhook",
+    name,
+    key: options?.key,
+    signature: signature === null ? null : signatureOf(`${what}'s signature`, signature),
+    maxAgeMinutes: maxAge === null ? null : maxAgeMinutesOf(`${what}'s maxAge`, maxAge),
+  };
 };
 
 /** Refuses two hooks of one name, or two triggers that would fire on the same thing. */

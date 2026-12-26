@@ -13,11 +13,15 @@ import {
 import * as Context from "effect/Context";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-import type { WebhookRequest } from "./triggers.ts";
+import type {
+  WebhookIngressError,
+  WebhookTriggerRequest,
+  WebhookTriggerResult,
+} from "../scheduledTasks/WebhookIngress.ts";
+import type { SecretStoreError } from "../auth/ServerSecretStore.ts";
 import type { LookFrom } from "./WorkflowEventLog.ts";
 import type * as WorkflowStore from "./WorkflowStore.ts";
 
@@ -59,23 +63,12 @@ export class WorkflowInputError extends Schema.TaggedError<WorkflowInputError>()
   }
 }
 
-/** A hook that has started as many runs as it may for now. */
-export class WorkflowHookBusyError extends Schema.TaggedError<WorkflowHookBusyError>()(
-  "WorkflowHookBusyError",
-  { hook: Schema.String },
-) {
-  override get message(): string {
-    return `Hook ${this.hook} has started as many runs as it may in a minute.`;
-  }
-}
-
 export { WorkflowQuestion };
 
 export type WorkflowError =
   | WorkflowNotRegisteredError
   | WorkflowRunNotFoundError
-  | WorkflowInputError
-  | WorkflowHookBusyError;
+  | WorkflowInputError;
 
 export class Workflows extends Context.Service<
   Workflows,
@@ -209,16 +202,12 @@ export class Workflows extends Context.Service<
     /** The hook URLs of the registered workflows. */
     readonly hooks: Effect.Effect<ReadonlyArray<WorkflowHook>, WorkflowInputError>;
     /**
-     * Start the run a request to a hook asks for. Nothing, for a hook or token that is not known.
-     * `deliveryId` names the delivery when its carrier vouches for one, so its retry is one run.
-     * A hook starts a bounded number of new runs a minute and is busy past that.
+     * Start the run a request to a hook asks for, once it has passed the checks scheduled tasks'
+     * hooks have too. The answer is given once the run and the delivery's log row are stored.
      */
-    readonly deliver: (delivery: {
-      readonly hookId: string;
-      readonly token: string;
-      readonly request: WebhookRequest;
-      readonly deliveryId?: string;
-    }) => Effect.Effect<Option.Option<{ readonly runId: string }>, WorkflowError>;
+    readonly deliver: (
+      request: WebhookTriggerRequest,
+    ) => Effect.Effect<WebhookTriggerResult, WebhookIngressError | SecretStoreError>;
     /** What workflows keep in the store under keys starting with `prefix`, for a person to see. */
     readonly stored: (
       prefix: string,
@@ -273,7 +262,7 @@ export const disabled = Workflows.of({
   registered: Effect.succeed([]),
   hooks: Effect.succeed([]),
   deliver: Effect.fn("Workflows.deliver")(function* () {
-    return yield* Effect.succeed(Option.none<{ readonly runId: string }>());
+    return yield* Effect.succeed<WebhookTriggerResult>({ _tag: "not_found" });
   }),
   stored: Effect.fn("Workflows.stored")(function* () {
     return yield* Effect.succeed<ReadonlyArray<{ key: string; value: Schema.Json }>>([]);

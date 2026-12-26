@@ -1,6 +1,11 @@
 import { TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
-import { WorkflowHook } from "@t3tools/contracts/workflow";
+import {
+  WorkflowHook,
+  WorkflowHookDelivery,
+  WorkflowHookRequest,
+  WorkflowSecretName,
+} from "@t3tools/contracts/workflow";
 import * as Schema from "effect/Schema";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -9,6 +14,7 @@ import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as WorkflowHooks from "../../../workflows/WorkflowHooks.ts";
 import * as Workflows from "../../../workflows/Workflows.ts";
 import { WorkflowRun, WorkflowRunStatus, WorkflowStep } from "../../../workflows/WorkflowStore.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -22,11 +28,14 @@ const ExactName = Schema.String.check(
 
 const WorkflowTool = Tool.make("t3_workflow", {
   description:
-    "Durable workflow runs on this server. start: `workflow`, `input`, `idempotencyKey` (same key, same run). list: runs, newest first, by `status`, `tag` and `subject` (the web address or thread id a run is about); page with `limit` and `before` (the last run's id), and `more` says whether older runs follow (a page lists a skipped run no other run invoked only by `status`). read: one run and its steps. questions: what runs ask a person, by `kind`. hooks: the URL paths that start runs. store: what workflows keep, under keys starting with `key`; store_set a `key` to `value`; store_delete. signal: wake a wait with `value`, addressed by `runId` and `wait`, or by `workflow` and `channel`; answers a question as `{choice, reason?}`. withdraw: end the question `wait` of `runId` unanswered, with an optional `reason`; its run goes on as if the question timed out. resume: run a paused run's failed step again. cancel.",
+    "Durable workflow runs on this server. start: `workflow`, `input`, `idempotencyKey` (same key, same run). list: runs, newest first, by `status`, `tag` and `subject` (the web address or thread id a run is about); page with `limit` and `before` (the last run's id), and `more` says whether older runs follow (a page lists a skipped run no other run invoked only by `status`). read: one run and its steps. questions: what runs ask a person, by `kind`. hooks: the URL paths that start runs, each with its T3 Connect `url`, and the signing secret its file names. deliveries: the requests hooks got and what became of each, newest first, by `workflow`, `hook` and `limit`; with `deliveryId`, that one with its headers and body. secret_set: keep `value`, a string, as the signing secret `secretName`; no action shows it again. secret_remove. store: what workflows keep, under keys starting with `key`; store_set a `key` to `value`; store_delete. signal: wake a wait with `value`, addressed by `runId` and `wait`, or by `workflow` and `channel`; answers a question as `{choice, reason?}`. withdraw: end the question `wait` of `runId` unanswered, with an optional `reason`; its run goes on as if the question timed out. resume: run a paused run's failed step again. cancel.",
   parameters: Schema.Struct({
     action: Schema.Literals([
       ...WORKFLOW_READ_ACTIONS,
       "hooks",
+      "deliveries",
+      "secret_set",
+      "secret_remove",
       "start",
       "signal",
       "resume",
@@ -59,6 +68,9 @@ const WorkflowTool = Tool.make("t3_workflow", {
       }),
     ),
     reason: Schema.optional(Schema.String),
+    hook: Schema.optional(ExactName),
+    deliveryId: Schema.optional(TrimmedNonEmptyString),
+    secretName: Schema.optional(WorkflowSecretName),
     before: Schema.optional(TrimmedNonEmptyString),
     limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 500 }))),
   }),
@@ -69,6 +81,9 @@ const WorkflowTool = Tool.make("t3_workflow", {
     more: Schema.optional(Schema.Boolean),
     questions: Schema.optional(Schema.Array(Workflows.WorkflowQuestion)),
     hooks: Schema.optional(Schema.Array(WorkflowHook)),
+    deliveries: Schema.optional(Schema.Array(WorkflowHookDelivery)),
+    request: Schema.optional(WorkflowHookRequest),
+    secretIsSet: Schema.optional(Schema.Boolean),
     entries: Schema.optional(
       Schema.Array(Schema.Struct({ key: Schema.String, value: Schema.Json })),
     ),
@@ -81,6 +96,7 @@ const WorkflowTool = Tool.make("t3_workflow", {
   dependencies: [
     McpInvocationContext.McpInvocationContext,
     Workflows.Workflows,
+    WorkflowHooks.WorkflowHooks,
     ThreadManagementService.ThreadManagementService,
     SecureRandom.SecureRandom,
   ],

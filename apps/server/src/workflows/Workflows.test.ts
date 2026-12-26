@@ -41,6 +41,7 @@ import {
 } from "./workflow.ts";
 import { type AgentResult, WorkflowAgentError, WorkflowAgents } from "./WorkflowAgents.ts";
 import { runMigrations } from "../persistence/Migrations.ts";
+import { layerWorkflowHooks } from "../../testkit/WorkflowHooksHarness.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkflowEngine from "./WorkflowEngine.ts";
 import {
@@ -1137,6 +1138,7 @@ const harness = Effect.fnUntraced(function* (
     WorkflowEngine.layer(registered, store).pipe(
       Layer.provide(Layer.succeed(WorkflowAgents, agentService(agents))),
       Layer.provide(Layer.succeed(WorkflowForge, forge.service)),
+      Layer.provide(layerWorkflowHooks),
       Layer.provide(database),
       Layer.provide(NodeCrypto.layer),
     );
@@ -3107,59 +3109,72 @@ it.effect("does not run an issue trigger again after its skipped run is pruned",
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+/** A request as the route hands it on. `relayId` is one the relay's proof vouched for. */
+const requestTo = (
+  path: string,
+  body: string,
+  { headers = {}, relayId }: { headers?: Record<string, string>; relayId?: string } = {},
+) => {
+  const [hookId, token] = path.split("/").slice(-2).map(decodeURIComponent);
+  return {
+    hookId: hookId!,
+    token: token!,
+    method: "POST",
+    path: "",
+    headers,
+    query: "",
+    body: new TextEncoder().encode(body),
+    bodyText: body,
+    ...(relayId === undefined ? {} : { relayDeliveryId: relayId }),
+  };
+};
+const delivered = (
+  workflows: Workflows.Workflows["Service"],
+  ...request: Parameters<typeof requestTo>
+) =>
+  Effect.map(workflows.deliver(requestTo(...request)), (result) => {
+    if (result._tag !== "accepted") return { outcome: result._tag, runId: "" };
+    return { outcome: result.outcome, runId: result.runId ?? "" };
+  });
+
 it.effect("a request to a hook starts a run, its retry is the same run, and a bad token none", () =>
   Effect.gen(function* () {
     const { boot } = yield* harness();
-    const request = (body: string, delivery: string) => ({
-      method: "POST",
-      headers: { "x-delivery": delivery },
-      query: "",
-      body,
-    });
-    const token = yield* boot(
+    const path = yield* boot(
       Effect.gen(function* () {
         const workflows = yield* Workflows.Workflows;
         const [hook] = yield* workflows.hooks;
         assert.equal(hook?.workflow, "inbound");
-        const [hookId, token] = hook!.path.split("/").slice(-2).map(decodeURIComponent);
-        const deliver = (body: string, delivery: string, withToken = token!) =>
-          workflows.deliver({
-            hookId: hookId!,
-            token: withToken,
-            request: request(body, delivery),
-          });
+        const { path } = hook!;
+        const deliver = (body: string, delivery: string) =>
+          delivered(workflows, path, body, { headers: { "x-delivery": delivery } });
 
-        assert.isTrue(Option.isNone(yield* deliver("hello", "d1", "not the token")));
-        const first = Option.getOrThrow(yield* deliver("hello", "d1"));
-        assert.deepStrictEqual(Option.getOrThrow(yield* deliver("hello", "d1")), first);
-        const done = yield* workflows.waitFor(first.runId, status("completed"));
+        const stranger = yield* delivered(workflows, `${path}x`, "hello");
+        assert.equal(stranger.outcome, "not_found");
+        const { runId } = yield* deliver("hello", "d1");
+        assert.deepStrictEqual(yield* deliver("hello", "d1"), { outcome: "duplicate", runId });
+        const done = yield* workflows.waitFor(runId, status("completed"));
         assert.equal(done.result, "hello");
 
-        const ping = Option.getOrThrow(yield* deliver("ping", "d2"));
+        const ping = yield* deliver("ping", "d2");
         const skipped = yield* workflows.waitFor(ping.runId, status("skipped"));
         assert.equal(skipped.detail, "only a ping");
 
-        const send = (headers: Record<string, string>, body: string) =>
-          workflows.deliver({
-            hookId: hookId!,
-            token: token!,
-            request: { method: "POST", headers, query: "", body },
-          });
         // With no key from the workflow, the id the sender keeps on its retry makes it one run.
-        const github = { "x-github-delivery": "g1" };
-        const sent = Option.getOrThrow(yield* send(github, "{}"));
-        assert.deepStrictEqual(Option.getOrThrow(yield* send(github, "{}")), sent);
+        const github = { headers: { "x-github-delivery": "g1" } };
+        const sent = yield* delivered(workflows, path, "{}", github);
+        assert.equal((yield* delivered(workflows, path, "{}", github)).runId, sent.runId);
         // A key the workflow cannot read off the request turns the request down.
-        const unreadable = yield* send({}, "not json").pipe(Effect.flip);
-        assert.equal(unreadable._tag, "WorkflowInputError");
-        return token;
+        const unreadable = yield* workflows.deliver(requestTo(path, "not json"));
+        assert.equal(unreadable._tag, "invalid");
+        return path;
       }),
     );
     // The URL a sender was given still works after a restart.
     yield* boot(
       Effect.gen(function* () {
         const workflows = yield* Workflows.Workflows;
-        assert.isTrue((yield* workflows.hooks)[0]?.path.endsWith(`/${token}`));
+        assert.equal((yield* workflows.hooks)[0]?.path, path);
       }),
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
@@ -3172,26 +3187,106 @@ it.effect("a hook starts sixty runs a minute; a retry of one it started still an
       Effect.gen(function* () {
         const workflows = yield* Workflows.Workflows;
         const [hook] = yield* workflows.hooks;
-        const [hookId, token] = hook!.path.split("/").slice(-2).map(decodeURIComponent);
         const deliver = (delivery: string) =>
-          workflows.deliver({
-            hookId: hookId!,
-            token: token!,
-            request: { method: "POST", headers: { "x-delivery": delivery }, query: "", body: "hi" },
-          });
+          delivered(workflows, hook!.path, "hi", { headers: { "x-delivery": delivery } });
         // Time stands still, so every request falls in the same minute.
         yield* clock.close;
-        const first = Option.getOrThrow(yield* deliver("d0"));
+        const { runId } = yield* deliver("d0");
         for (let sent = 1; sent < 60; sent++) yield* deliver(`d${sent}`);
-        const refused = yield* deliver("d60").pipe(Effect.flip);
-        assert.equal(refused._tag, "WorkflowHookBusyError");
-        assert.deepStrictEqual(Option.getOrThrow(yield* deliver("d0")), first);
+        assert.equal((yield* deliver("d60")).outcome, "rate_limited");
+        assert.deepStrictEqual(yield* deliver("d0"), { outcome: "duplicate", runId });
         yield* TestClock.adjust("1 minute");
-        assert.isTrue(Option.isSome(yield* deliver("d60")));
+        assert.equal((yield* deliver("d60")).outcome, "accepted");
         yield* clock.open;
       }),
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "a relay delivery is one run, however often it comes and wherever the server stopped",
+  () =>
+    Effect.gen(function* () {
+      let stops: "before the commit" | "after the commit" | undefined;
+      const store = Layer.effect(
+        WorkflowStore.WorkflowStore,
+        Effect.map(WorkflowStore.make, (real) =>
+          WorkflowStore.WorkflowStore.of({
+            ...real,
+            runStarted: (run) => {
+              const at = stops;
+              stops = undefined;
+              const stop = Effect.die("the server stopped");
+              if (at === "after the commit") return Effect.andThen(real.runStarted(run), stop);
+              if (at === undefined || run.alongside === undefined) return real.runStarted(run);
+              return real.runStarted({ ...run, alongside: Effect.andThen(run.alongside, stop) });
+            },
+          }),
+        ),
+      );
+      let keys = 0;
+      const inbound = workflow(
+        "inbound",
+        {
+          version: 1,
+          payload: WebhookRequest,
+          // Another key each time it is read, so only the relay's own id can tell a repeat.
+          triggers: [webhook("push", { key: () => `key-${++keys}` })],
+        },
+        (request) => Effect.succeed(request.body),
+      );
+      const { boot, database } = yield* harness(store);
+      const relayed = (relayId: string) =>
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const [hook] = yield* workflows.hooks;
+          return yield* delivered(workflows, hook!.path, relayId, { relayId });
+        });
+      const stored = Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const runs = yield* sql<{ run_id: string }>`SELECT run_id FROM workflow_runs`;
+        const log = yield* sql<{ run_id: string }>`SELECT run_id FROM workflow_hook_deliveries`;
+        return { runs: runs.map((row) => row.run_id), logged: log.map((row) => row.run_id) };
+      }).pipe(Effect.provide(database));
+
+      const runId = yield* boot(
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          stops = "before the commit";
+          assert.isTrue(Exit.isFailure(yield* Effect.exit(relayed("r1"))));
+          assert.deepStrictEqual(yield* stored, { runs: [], logged: [] });
+
+          const first = yield* relayed("r1");
+          assert.equal(first.outcome, "accepted");
+          assert.deepStrictEqual(yield* stored, { runs: [first.runId], logged: [first.runId] });
+          yield* Effect.flatMap(
+            SqlClient.SqlClient,
+            (sql) => sql`DELETE FROM workflow_hook_deliveries`,
+          ).pipe(Effect.provide(database));
+          assert.deepStrictEqual(yield* relayed("r1"), { ...first, outcome: "duplicate" });
+
+          const [one, two] = yield* Effect.all([relayed("r2"), relayed("r2")], { concurrency: 2 });
+          assert.equal(one.runId, two.runId);
+          assert.lengthOf((yield* stored).runs, 2);
+          yield* workflows.waitFor(one.runId, status("completed"));
+
+          stops = "after the commit";
+          assert.isTrue(Exit.isFailure(yield* Effect.exit(relayed("r3"))));
+          return (yield* stored).logged.at(-1)!;
+        }),
+        [inbound],
+      );
+      yield* boot(
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          assert.deepStrictEqual(yield* relayed("r3"), { outcome: "duplicate", runId });
+          const run = yield* workflows.waitFor(runId, status("completed"));
+          assert.equal(run.result, "r3");
+          assert.lengthOf((yield* stored).runs, 3);
+        }),
+        [inbound],
+      );
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
 it.effect("a step finds runs by their key, wakes everyone at a key, and cancels another run", () =>

@@ -9,7 +9,6 @@ import * as EntityType from "effect/cluster/EntityType";
 import * as MessageStorage from "effect/cluster/MessageStorage";
 import * as Sharding from "effect/cluster/Sharding";
 import * as SingleRunner from "effect/cluster/SingleRunner";
-import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -39,6 +38,7 @@ import {
   workflowQuestionKey,
 } from "@t3tools/contracts/workflow";
 
+import type { SecretStoreError } from "../auth/ServerSecretStore.ts";
 import { checkOutput, rejectionText } from "../orchestration-v2/runOutput.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -49,8 +49,12 @@ import {
   nextScheduledRunAt,
   rezonedFixedTimeSlot,
 } from "../scheduledTasks/Schedule.ts";
-import { currentScheduleId } from "./triggers.ts";
-import { constantTimeEquals } from "../scheduledTasks/webhookVerification.ts";
+import { currentScheduleId, type WebhookRequest, type WebhookTrigger } from "./triggers.ts";
+import {
+  ScheduledTaskWebhookOrigin,
+  WEBHOOK_ROUTE_PREFIX,
+} from "../scheduledTasks/ScheduledTaskService.ts";
+import * as WebhookIngress from "../scheduledTasks/WebhookIngress.ts";
 import {
   answerStamped,
   END_STEP,
@@ -96,7 +100,6 @@ import {
 } from "./WorkflowForge.ts";
 import {
   hookId as hookIdOf,
-  WorkflowHookBusyError,
   WorkflowInputError,
   WorkflowNotRegisteredError,
   WorkflowRunNotFoundError,
@@ -106,8 +109,10 @@ import { causeOfAgent, hopTo } from "./workflowCause.ts";
 import { isEventWatch } from "./workflowEvent.ts";
 import * as WorkflowPump from "./workflowPump.ts";
 import { mayTell } from "./WorkflowEventLog.ts";
+import * as WorkflowHooks from "./WorkflowHooks.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 import { routineSpan, withoutRoutineSpans } from "@t3tools/shared/observability";
+import { withLocalTracing } from "@t3tools/shared/relayTracing";
 
 const SWEEP_EVERY = Duration.seconds(15);
 const STOP_RETRY_EVERY = Duration.seconds(30);
@@ -142,8 +147,6 @@ const DELIVERY_HEADERS = [
   "webhook-id",
   "idempotency-key",
 ];
-// The relay's limit for one hook, kept here too: a hook's URL can be called without the relay.
-const HOOK_RUNS_PER_MINUTE = 60;
 const CANCEL_WAITS = Duration.seconds(30);
 const decodeTurnWatch = Schema.decodeUnknownEffect(Schema.toCodecJson(TurnWatch));
 const encodeTurnEnd = Schema.encodeEffect(Schema.toCodecJson(TurnEnd));
@@ -166,7 +169,9 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   const agents = yield* WorkflowAgents;
   const stopTurn = plain(agents.interrupt);
   const random = yield* SecureRandom.SecureRandom;
-  const digest = yield* Digest.Digest;
+  const ingress = yield* WebhookIngress.WebhookIngress;
+  const kept = yield* WorkflowHooks.WorkflowHooks;
+  const origin = yield* ScheduledTaskWebhookOrigin;
   const context = yield* Effect.context<WorkflowEngine.WorkflowEngine>();
   // The engine keeps 64-bit ids, which this SQLite client only reads when asked for BigInts.
   // Callers keep their own span annotations, so a user's start or cancel is not marked routine.
@@ -372,7 +377,17 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     }
   });
 
-  const start: Workflows["Service"]["start"] = Effect.fn("Workflows.start")(
+  const start: (
+    workflow: string,
+    input: unknown,
+    options: Parameters<Workflows["Service"]["start"]>[2] & {
+      /**
+       * Stored in one commit with the run, if this starts it. The start then ends there: the
+       * engine is handed the run after, and by the sweep if that fails or the engine closes.
+       */
+      readonly alongside?: (runId: string) => Effect.Effect<boolean>;
+    },
+  ) => ReturnType<Workflows["Service"]["start"]> = Effect.fn("Workflows.start")(
     function* (name, input, options) {
       // A parent written against one version of a child must not get another one's payload.
       const found =
@@ -388,6 +403,17 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         });
       }
       const [definition, engine] = found;
+      const hand = <E, R>(runId: string, execute: Effect.Effect<unknown, E, R>) => {
+        const handing = handOver(runId, execute);
+        return options.alongside === undefined
+          ? handing
+          : handing.pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("A workflow run was not handed to the engine", { runId, cause }),
+              ),
+              Effect.forkIn(scope),
+            );
+      };
       // A key is one run of the workflow: the engine's own id also counts the version, so a
       // start after a new version would otherwise begin the same work again.
       const other = Effect.fnUntraced(function* (earlier: WorkflowStore.RunRow) {
@@ -400,7 +426,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
             problem: `Run ${earlier.run_id} of ${name} was started by something else under this key, so it cannot be invoked. Give the invoke a key of its own.`,
           });
         }
-        if (earlier.ended_at === null) yield* handOver(earlier.run_id, dispatch(earlier));
+        if (earlier.ended_at === null) yield* hand(earlier.run_id, dispatch(earlier));
         return { runId: earlier.run_id };
       });
       const earlier = yield* store.runByKey(name, options.idempotencyKey);
@@ -459,6 +485,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         title: options.title,
         cause: hop.cause,
         from: options.from,
+        alongside: options.alongside?.(runId),
       });
       // The key is unique, so the row holding it is the run, even one another version started.
       const holder = yield* store.runByKey(name, options.idempotencyKey);
@@ -469,7 +496,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       if (fromThread !== undefined) {
         yield* noteFor(store, runId, null, threadReference({ threadId: fromThread }));
       }
-      yield* handOver(runId, withEngine(engine.execute(payload, { discard: true })));
+      yield* hand(runId, withEngine(engine.execute(payload, { discard: true })));
       if (options.parent !== undefined) {
         // The key named a run that someone else started: it would never tell this parent.
         const row = yield* store.run(runId);
@@ -809,62 +836,98 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     }
   }).pipe(Effect.withSpan("Workflows.fireWatches"));
 
+  const admitted = Effect.fnUntraced(function* (
+    hook: { readonly id: string; readonly workflow: string; readonly trigger: WebhookTrigger },
+    delivery: WebhookIngress.AdmittedWebhookDelivery,
+  ): Effect.fn.Return<WebhookIngress.WebhookTriggerResult, WebhookIngress.WebhookIngressError> {
+    const { workflow, trigger } = hook;
+    const { method, headers, query, bodyText, relayDeliveryId } = delivery.request;
+    const request: WebhookRequest = { method, headers, query, body: bodyText };
+    const log = (
+      outcome: "accepted" | "duplicate" | "invalid" | "rate_limited",
+      details: { readonly runId?: string; readonly error?: string } = {},
+    ) => kept.log({ workflow, hook: trigger.name, delivery, outcome, ...details });
+    const accepted = (outcome: "accepted" | "duplicate", runId: string) => {
+      delivery.refundFloodSlot();
+      return { _tag: "accepted", deliveryId: delivery.id, outcome, runId } as const;
+    };
+    const invalid = Effect.fnUntraced(function* (problem: string) {
+      const first = yield* delivery.settle(log("invalid", { error: problem }));
+      return first ? ({ _tag: "invalid", problem } as const) : yield* delivery.duplicate;
+    });
+
+    const authored = Result.try({
+      try: () => trigger.key?.(request),
+      catch: (error) =>
+        `The key of hook ${trigger.name} could not be read from the request: ${text(error)}`,
+    });
+    if (Result.isFailure(authored)) return yield* invalid(authored.failure);
+    // A sender's own delivery id is kept on its retry, so the retry is the same run.
+    const sent = DELIVERY_HEADERS.find((header) => headers[header]);
+    const key =
+      authored.success ??
+      (sent === undefined ? undefined : `${sent}:${headers[sent]}`) ??
+      relayDeliveryId ??
+      delivery.id;
+    const idempotencyKey = `hook:${hook.id}:${key}`;
+    const at = DateTime.toEpochMillis(delivery.now);
+    // A retry of a run that exists starts nothing, so it takes none of the minute.
+    if (!(yield* store.runSeen(workflow, idempotencyKey))) {
+      const slot = ingress.runs.take(hook.id, { at });
+      if (slot !== "taken") {
+        if (slot === "first_refused") yield* log("rate_limited");
+        return { _tag: "rate_limited", outcome: "rate_limited" };
+      }
+    }
+    let stored = false;
+    const started = yield* start(workflow, request, {
+      idempotencyKey,
+      alongside: Effect.fnUntraced(function* (runId) {
+        if (!(yield* delivery.claim(runId))) return false;
+        yield* log("accepted", { runId });
+        stored = true;
+        return true;
+      }, Effect.orDie),
+    }).pipe(Effect.result);
+    if (Result.isFailure(started)) return yield* invalid(started.failure.message);
+    const { runId } = started.success;
+    if (stored) return accepted("accepted", runId);
+    const logged = ingress.loggedDuplicates.take(hook.id, { at }) === "taken";
+    const first = yield* delivery.settle(logged ? log("duplicate", { runId }) : Effect.void, runId);
+    // Not the first, `runId` may be a run that was not stored: the first attempt's key can differ.
+    return first ? accepted("duplicate", runId) : yield* delivery.duplicate;
+  }, withLocalTracing);
+
   const hooks = yield* Effect.forEach(
     latestDefinitions.flatMap((definition) =>
       definition.triggers.flatMap((trigger) =>
-        trigger.kind === "webhook" ? [{ definition, trigger }] : [],
+        trigger.kind === "webhook" ? [{ workflow: definition.name, trigger }] : [],
       ),
     ),
-    Effect.fnUntraced(function* ({ definition, trigger }) {
-      const hookId = hookIdOf(definition.name, trigger.name);
-      const token = yield* store.hookToken(hookId, yield* random.uuidV4());
-      return {
-        hookId,
+    Effect.fnUntraced(function* ({ workflow, trigger }) {
+      const id = hookIdOf(workflow, trigger.name);
+      const token = yield* store.hookToken(id, yield* random.uuidV4());
+      const { signature } = trigger;
+      const hook: WebhookIngress.WebhookHook<SecretStoreError> = {
+        id,
         token,
-        trigger,
-        workflow: definition.name,
-        name: trigger.name,
-        path: `/api/hooks/${encodeURIComponent(hookId)}/${token}`,
+        enabled: true,
+        signature,
+        secret: signature === null ? Effect.succeed(null) : kept.secret(signature.secretName),
+        maxAgeMinutes: trigger.maxAgeMinutes,
+        log: (delivery, outcome, error) =>
+          kept.log({ workflow, hook: trigger.name, delivery, outcome, error }),
+        admitted: (delivery) => admitted({ id, workflow, trigger }, delivery),
       };
+      return { ...hook, workflow, trigger, path: `${encodeURIComponent(id)}/${token}` };
     }),
   );
-  const hookStarts = new Map<string, ReadonlyArray<number>>();
   const deliver: Workflows["Service"]["deliver"] = Effect.fn("Workflows.deliver")(
-    function* (delivery) {
-      const hook = hooks.find((candidate) => candidate.hookId === delivery.hookId);
-      // A wrong token reads the same as an unknown hook, so the URL does not say which exist.
-      const known =
-        hook !== undefined &&
-        (yield* constantTimeEquals(delivery.token, hook.token).pipe(
-          Effect.provideService(Digest.Digest, digest),
-          Effect.orElseSucceed(() => false),
-        ));
-      if (!known) return Option.none();
-      const authored = yield* Effect.try({
-        try: () => hook.trigger.key?.(delivery.request),
-        catch: (error) =>
-          new WorkflowInputError({
-            problem: `The key of hook ${hook.name} could not be read from the request: ${text(error)}`,
-          }),
-      });
-      // A sender's own delivery id is kept on its retry, so the retry is the same run.
-      const sent = DELIVERY_HEADERS.find((header) => delivery.request.headers[header]);
-      const key =
-        authored ??
-        (sent === undefined ? undefined : `${sent}:${delivery.request.headers[sent]}`) ??
-        delivery.deliveryId ??
-        (yield* random.uuidV4());
-      const idempotencyKey = `hook:${hook.hookId}:${key}`;
-      // A retry of a run that exists starts nothing, so it takes none of the minute.
-      if (!(yield* store.runSeen(hook.workflow, idempotencyKey))) {
-        const now = DateTime.toEpochMillis(yield* DateTime.now);
-        const recent = (hookStarts.get(hook.hookId) ?? []).filter((at) => now - at < 60_000);
-        if (recent.length >= HOOK_RUNS_PER_MINUTE) {
-          return yield* new WorkflowHookBusyError({ hook: hook.name });
-        }
-        hookStarts.set(hook.hookId, [...recent, now]);
-      }
-      return Option.some(yield* start(hook.workflow, delivery.request, { idempotencyKey }));
+    function* (request) {
+      return yield* ingress.receive(
+        request,
+        Effect.succeed(Option.fromNullishOr(hooks.find((hook) => hook.id === request.hookId))),
+      );
     },
   );
 
@@ -1734,7 +1797,27 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   return Workflows.of({
     start,
     registered: Effect.succeed(summaries),
-    hooks: Effect.succeed(hooks.map(({ workflow, name, path }) => ({ workflow, name, path }))),
+    hooks: Effect.gen(function* () {
+      const { relayHookBaseUrl } = yield* origin;
+      return yield* Effect.forEach(
+        hooks,
+        Effect.fnUntraced(function* ({ workflow, trigger, path, secret }) {
+          const { signature } = trigger;
+          return {
+            workflow,
+            name: trigger.name,
+            path: `${WEBHOOK_ROUTE_PREFIX}/${path}`,
+            ...(relayHookBaseUrl === null ? {} : { url: `${relayHookBaseUrl}/${path}` }),
+            ...(signature === null
+              ? {}
+              : { signingSecret: { name: signature.secretName, isSet: (yield* secret) !== null } }),
+          };
+        }),
+      );
+    }).pipe(
+      Effect.mapError((error) => new WorkflowInputError({ problem: error.message })),
+      Effect.withSpan("Workflows.hooks"),
+    ),
     // A cancelled run whose cleanup has not worked yet still needs its version to run it.
     unfinished: Effect.map(
       Effect.all([store.unfinished, store.runsToEnd(END_STEP, END_TRIES, endTags)]),

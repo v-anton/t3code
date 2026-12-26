@@ -5,9 +5,11 @@ import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
+import * as Option from "effect/Option";
 import type * as Schema from "effect/Schema";
 
 import { withoutWebhookUrlToken } from "../../../scheduledTasks/webhookUrlToken.ts";
+import * as WorkflowHooks from "../../../workflows/WorkflowHooks.ts";
 import * as Workflows from "../../../workflows/Workflows.ts";
 import { jsonText, jsonValue } from "../../../workflows/WorkflowStore.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -21,7 +23,7 @@ const required = <A>(value: A | undefined, name: string) =>
   value === undefined
     ? Effect.fail(invalid(`This action needs \`${name}\`.`))
     : Effect.succeed(value);
-const refused = (error: Workflows.WorkflowError) => invalid(error.message);
+const refused = (error: { readonly message: string }) => invalid(error.message);
 const isRead = (action: string): action is (typeof WORKFLOW_READ_ACTIONS)[number] =>
   (WORKFLOW_READ_ACTIONS as ReadonlyArray<string>).includes(action);
 
@@ -84,12 +86,37 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
         return yield* workflows.get(runId).pipe(Effect.mapError(refused));
       }),
     ),
-    McpToolAccess.writesOwnerWork("start or change workflow runs, or read hook paths", (input) =>
+    McpToolAccess.writesOwnerWork("start or change workflow runs, or use their hooks", (input) =>
       Effect.gen(function* () {
         const workflows = yield* Workflows.Workflows;
         // A hook's path holds its secret, and posting to it starts a run.
         if (input.action === "hooks") {
           return { hooks: yield* workflows.hooks.pipe(Effect.mapError(refused)) };
+        }
+        const hooks = yield* WorkflowHooks.WorkflowHooks;
+        // What a hook was sent is as private as the runs it starts are to change.
+        if (input.action === "deliveries") {
+          if (input.deliveryId === undefined) {
+            const { workflow, hook, limit } = input;
+            return { deliveries: yield* hooks.deliveries({ workflow, hook, limit }) };
+          }
+          const found = yield* hooks.delivery(input.deliveryId);
+          if (Option.isNone(found)) {
+            return yield* invalid(`No delivery ${input.deliveryId} is in the log.`);
+          }
+          return { deliveries: [found.value.delivery], request: found.value.request };
+        }
+        if (input.action === "secret_set") {
+          const name = yield* required(input.secretName, "secretName");
+          const value = typeof input.value === "string" ? input.value.trim() : "";
+          if (value === "") return yield* invalid("This action needs `value`, the secret's text.");
+          yield* hooks.setSecret(name, value).pipe(Effect.mapError(refused));
+          return { secretIsSet: true };
+        }
+        if (input.action === "secret_remove") {
+          const name = yield* required(input.secretName, "secretName");
+          yield* hooks.removeSecret(name).pipe(Effect.mapError(refused));
+          return { secretIsSet: false };
         }
         if (input.action === "start") {
           const name = yield* required(input.workflow, "workflow");
