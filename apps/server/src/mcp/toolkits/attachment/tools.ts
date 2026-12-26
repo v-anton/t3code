@@ -14,6 +14,7 @@ import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 import * as ServerSecretStore from "../../../auth/ServerSecretStore.ts";
@@ -52,7 +53,12 @@ const AttachmentDiscardTool = Tool.make("t3_attachment_discard", {
 }).annotate(Tool.Destructive, true);
 const AttachmentSendTool = Tool.make("t3_thread_send_attachments", {
   ...shared,
-  dependencies: [...shared.dependencies, DocumentText.DocumentText, Digest.Digest],
+  dependencies: [
+    ...shared.dependencies,
+    DocumentText.DocumentText,
+    Digest.Digest,
+    SqlClient.SqlClient,
+  ],
   description:
     "Send attachments to a thread within your mode limits. Retry with the same `clientRequestId`. Success confirms T3 accepted it.",
   parameters: Schema.Struct({

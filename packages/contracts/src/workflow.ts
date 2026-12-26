@@ -1,5 +1,6 @@
 import * as Schema from "effect/Schema";
 
+import { EnvironmentId, NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { IssueRef } from "./issue.ts";
 import { PullRequestRef } from "./pullRequest.ts";
 
@@ -14,6 +15,22 @@ export const WorkflowRunStatus = Schema.Literals([
   "cancelled",
 ]);
 export type WorkflowRunStatus = typeof WorkflowRunStatus.Type;
+
+/**
+ * The workflows behind something a workflow set off, however many turns, runs and linked
+ * environments lie between. Something a person did has none.
+ */
+export const WorkflowCause = Schema.Struct({
+  /** The run it all goes back to. */
+  root: Schema.Struct({ environmentId: EnvironmentId, runId: TrimmedNonEmptyString }),
+  /** How many times an event or an agent, and not a workflow's own step, started the next run. */
+  hops: NonNegativeInt,
+  /** Each workflow on the way, once: a name is a workflow of one environment. */
+  workflows: Schema.Array(
+    Schema.Struct({ environmentId: EnvironmentId, name: TrimmedNonEmptyString }),
+  ),
+});
+export type WorkflowCause = typeof WorkflowCause.Type;
 
 /**
  * The one thing a run is about, as the workflow declared it: an issue, a pull request, a thread

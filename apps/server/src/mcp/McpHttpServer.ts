@@ -37,6 +37,7 @@ import { OrchestrationV2LinkedSender } from "@t3tools/contracts/orchestrationV2"
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { PreviewAutomationError } from "@t3tools/contracts/previewAutomation";
 import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import { WorkflowCause } from "@t3tools/contracts/workflow";
 
 import packageJson from "../../package.json" with { type: "json" };
 import * as PendingUploadOwners from "../assets/PendingUploadOwners.ts";
@@ -303,6 +304,29 @@ const withSenderThread = (
     : { ...invocation, client: { ...invocation.client, senderThread: decoded.value } };
 };
 
+const decodeWorkflowCause = Schema.decodeUnknownOption(Schema.fromJsonString(WorkflowCause));
+
+const withWorkflowCause = (
+  invocation: McpInvocationContext.McpInvocationScope,
+  request: HttpServerRequest.HttpServerRequest,
+): McpInvocationContext.McpInvocationScope => {
+  const header = request.headers[McpInvocationContext.WORKFLOW_CAUSE_HEADER];
+  if (header === undefined || invocation.client?.linked !== true) return invocation;
+  let json: string;
+  try {
+    json = decodeURIComponent(header);
+  } catch {
+    return invocation;
+  }
+  return Option.match(decodeWorkflowCause(json), {
+    onNone: () => invocation,
+    onSome: (workflowCause) => ({
+      ...invocation,
+      client: { ...invocation.client!, workflowCause },
+    }),
+  });
+};
+
 /** Same bound as a client name at registration (`McpOAuth`). */
 const LINK_LABEL_MAX_LENGTH = 100;
 
@@ -468,7 +492,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       });
     }
     const asked = withModeLimit(
-      withLinkLabel(withSenderThread(invocation, request), request),
+      withLinkLabel(withWorkflowCause(withSenderThread(invocation, request), request), request),
       request,
     );
     if (asked === undefined) return invalidModeLimit;

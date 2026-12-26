@@ -1,4 +1,5 @@
 import {
+  type WorkflowCause,
   type WorkflowCounts,
   type WorkflowHook,
   type WorkflowRunReference,
@@ -16,6 +17,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import type { WebhookRequest } from "./triggers.ts";
+import type { LookFrom } from "./WorkflowEventLog.ts";
 import type * as WorkflowStore from "./WorkflowStore.ts";
 
 /** Hook ids of workflows start with this; a scheduled task's hook id never does. */
@@ -89,6 +91,12 @@ export class Workflows extends Context.Service<
         readonly version?: number;
         /** What a new run is about. A start that finds its run already there leaves it be. */
         readonly subject?: WorkflowStore.ReferenceInput;
+        /** The workflows behind the start, or none: a person, a schedule, a hook. */
+        readonly cause?: WorkflowCause | null;
+        /** What a new run is called until its body says. */
+        readonly title?: string;
+        /** Where a new run's event waits look from, when that is not now. */
+        readonly from?: LookFrom;
       },
     ) => Effect.Effect<{ readonly runId: string }, WorkflowError>;
     /**
@@ -106,6 +114,8 @@ export class Workflows extends Context.Service<
         readonly answeredBy?: string | undefined;
         /** The client session that sent it, where one did. A name is shared; this is not. */
         readonly answeredBySession?: string | undefined;
+        /** The workflows behind the signal, or none: a person, a hook. */
+        readonly cause?: WorkflowCause | null | undefined;
       },
     ) => Effect.Effect<"delivered" | "buffered" | "already_delivered", WorkflowInputError>;
     /**

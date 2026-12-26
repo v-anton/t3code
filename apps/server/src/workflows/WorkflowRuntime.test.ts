@@ -17,16 +17,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import WorkflowsMigration from "../persistence/Migrations/110_Workflows.ts";
-import WorkflowSkippedRunsMigration from "../persistence/Migrations/113_WorkflowSkippedRuns.ts";
-import WorkflowRunTagsMigration from "../persistence/Migrations/115_WorkflowRunTags.ts";
-import WorkflowMailSenderMigration from "../persistence/Migrations/117_WorkflowMailSender.ts";
-import WorkflowPoolsMigration from "../persistence/Migrations/118_WorkflowPools.ts";
-import WorkflowRunSubjectMigration from "../persistence/Migrations/119_WorkflowRunSubject.ts";
-import WorkflowOpenedRunReceiptsMigration from "../persistence/Migrations/122_WorkflowOpenedRunReceipts.ts";
-import WorkflowRunTagIndexMigration from "../persistence/Migrations/123_WorkflowRunTagIndex.ts";
-import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/131_WorkflowRunResultPreviews.ts";
-import WorkflowStepMessageMigration from "../persistence/Migrations/182_WorkflowStepMessage.ts";
+import { runMigrations } from "../persistence/Migrations.ts";
 import { type AgentResult, WorkflowAgents } from "./WorkflowAgents.ts";
 import * as WorkflowEngine from "./WorkflowEngine.ts";
 import * as WorkflowRuntime from "./WorkflowRuntime.ts";
@@ -112,19 +103,7 @@ const setup = Effect.fn("setup")(function* (
   const { fileSystem, path, home, directory, at } = yield* makeFolder();
   yield* fileSystem.writeFileString(at("hold.ts"), hold);
   const database = NodeSqliteClient.layer({ filename: path.join(home, "state.sqlite") });
-  yield* Effect.provide(
-    Effect.andThen(WorkflowsMigration, WorkflowSkippedRunsMigration).pipe(
-      Effect.andThen(WorkflowRunTagsMigration),
-      Effect.andThen(WorkflowMailSenderMigration),
-      Effect.andThen(WorkflowPoolsMigration),
-      Effect.andThen(WorkflowRunSubjectMigration),
-      Effect.andThen(WorkflowOpenedRunReceiptsMigration),
-      Effect.andThen(WorkflowRunTagIndexMigration),
-      Effect.andThen(WorkflowRunResultPreviewsMigration),
-      Effect.andThen(WorkflowStepMessageMigration),
-    ),
-    database,
-  );
+  yield* Effect.provide(runMigrations(), database);
   const made = WorkflowRuntime.make(
     Effect.succeed((definitions) =>
       WorkflowEngine.layer(definitions, options.store).pipe(

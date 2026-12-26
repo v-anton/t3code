@@ -22,6 +22,7 @@ import { OrchestratorMcpThreadListItem } from "@t3tools/contracts/orchestratorMc
 import { Project } from "@t3tools/contracts/project";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { SourceControlCloneRepositoryInput } from "@t3tools/contracts/sourceControl";
+import type { WorkflowCause } from "@t3tools/contracts/workflow";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
@@ -57,6 +58,7 @@ import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SourceControlRepositoryService from "../sourceControl/SourceControlRepositoryService.ts";
+import { causeOfMessage, messageCaused } from "../workflows/workflowCause.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
@@ -78,6 +80,8 @@ interface Seen {
   readonly clones: ReadonlyArray<SourceControlCloneRepositoryInput>;
   /** Commands dispatched and delegated-task stops, as `<type> <threadId>`. */
   readonly stops: ReadonlyArray<string>;
+  /** The workflows behind each message sent or launched with, as B kept them before it. */
+  readonly causes: ReadonlyArray<WorkflowCause | null>;
 }
 const nothingSeen: Seen = {
   sends: [],
@@ -87,7 +91,15 @@ const nothingSeen: Seen = {
   projects: [],
   clones: [],
   stops: [],
+  causes: [],
 };
+
+const sawCause = (seen: Ref.Ref<Seen>, sql: SqlClient.SqlClient, messageId: string) =>
+  Effect.orDie(causeOfMessage(sql, messageId)).pipe(
+    Effect.flatMap((cause) =>
+      Ref.update(seen, (current) => ({ ...current, causes: [...current.causes, cause] })),
+    ),
+  );
 
 const makeRun = (threadId: ThreadId, status: OrchestrationV2Run["status"]): OrchestrationV2Run => ({
   id: boxRun,
@@ -144,6 +156,7 @@ const wrapBoxThreads = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) =>
     ThreadManagement.ThreadManagementService,
     Effect.gen(function* () {
       const real = yield* ThreadManagement.ThreadManagementService;
+      const sql = yield* SqlClient.SqlClient;
       const attachLinkOrigin = <T extends { readonly id: ThreadId }>(thread: T): Effect.Effect<T> =>
         thread.id !== boxThread
           ? Effect.succeed(thread)
@@ -203,6 +216,7 @@ const wrapBoxThreads = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) =>
           ),
         sendToThread: (input) =>
           Ref.update(seen, (current) => ({ ...current, sends: [...current.sends, input] })).pipe(
+            Effect.andThen(sawCause(seen, sql, input.messageId)),
             Effect.as({
               dispatch: { sequence: 1, storedEvents: [] },
               message: {
@@ -293,7 +307,7 @@ const wrapBoxThreads = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) =>
 const wrapBoxLaunches = (seen: Ref.Ref<Seen>) =>
   Layer.effect(
     ThreadLaunch.ThreadLaunchService,
-    Effect.map(ThreadLaunch.ThreadLaunchService, (real) =>
+    Effect.zipWith(ThreadLaunch.ThreadLaunchService, SqlClient.SqlClient, (real, sql) =>
       ThreadLaunch.ThreadLaunchService.of({
         ...real,
         launch: (input) =>
@@ -301,6 +315,7 @@ const wrapBoxLaunches = (seen: Ref.Ref<Seen>) =>
             ...current,
             launches: [...current.launches, input],
           })).pipe(
+            Effect.andThen(sawCause(seen, sql, input.initialMessage?.messageId ?? "")),
             Effect.as({
               threadId: input.threadId!,
               projection: idleThreadProjection({
@@ -492,9 +507,18 @@ const mcpClient = McpSchema.McpServerClient.of({
   getClient: Effect.die("unused"),
 });
 
+/** What the laptop's workflow `watch` leads to, as a turn it asked `thread:laptop-workflow` for. */
+const watchCause: WorkflowCause = {
+  root: { environmentId: laptop.environmentId, runId: "watch-1" },
+  hops: 1,
+  workflows: [{ environmentId: laptop.environmentId, name: "watch" }],
+};
 const seedLaptopThreads = Layer.effectDiscard(
   Effect.gen(function* () {
     const eventSink = yield* EventSink.EventSinkV2;
+    const asked = MessageId.make("message:watch");
+    const workflowThread = ThreadId.make("thread:laptop-workflow");
+    yield* messageCaused(asked, watchCause);
     const shells = [
       liveThreadShell(ThreadId.make("thread:laptop-full"), { runtimeMode: "full-access" }),
       liveThreadShell(ThreadId.make("thread:laptop-other"), { runtimeMode: "full-access" }),
@@ -509,6 +533,7 @@ const seedLaptopThreads = Layer.effectDiscard(
         // Work another environment's link started on this laptop.
         linkOrigin: { sessionId: "session:desk", label: "T3 Code · Desk" },
       },
+      liveThreadShell(workflowThread, { runtimeMode: "full-access" }),
     ];
     yield* eventSink.write({
       events: shells.flatMap((shell, index): ReadonlyArray<OrchestrationV2DomainEvent> => {
@@ -527,10 +552,40 @@ const seedLaptopThreads = Layer.effectDiscard(
             threadId: shell.id,
             runId,
             occurredAt: DateTime.makeUnsafe(0),
-            payload: { ...makeRun(shell.id, "running"), id: runId },
+            payload: {
+              ...makeRun(shell.id, "running"),
+              id: runId,
+              startedAt: DateTime.makeUnsafe(0),
+            },
           },
         ];
       }),
+    });
+    const runId = RunId.make(`run:laptop:${shells.length - 1}`);
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make("seed:laptop:message"),
+          type: "message.updated",
+          threadId: workflowThread,
+          runId,
+          occurredAt: DateTime.makeUnsafe(0),
+          payload: {
+            id: asked,
+            threadId: workflowThread,
+            runId,
+            nodeId: null,
+            createdBy: "system",
+            creationSource: "server",
+            role: "user",
+            text: "Look there.",
+            attachments: [],
+            streaming: false,
+            createdAt: DateTime.makeUnsafe(0),
+            updatedAt: DateTime.makeUnsafe(0),
+          },
+        },
+      ],
     });
   }),
 );
@@ -555,7 +610,7 @@ const makeLaptop = Effect.gen(function* () {
     Layer.provide(McpToolkitSupport.layerMcpToolkitSupport),
     Layer.provide(seedLaptopThreads),
     Layer.provide(FetchHttpClient.layer),
-    Layer.provide(Layer.succeedContext(linking)),
+    Layer.provide(Layer.succeedContext(Context.omit(SqlClient.SqlClient)(linking))),
     Layer.provide(layerLaptopCore),
     Layer.provide(
       ServerConfig.layerTest(process.cwd(), { prefix: "t3-peer-forwarding-laptop-" }).pipe(
@@ -900,6 +955,29 @@ it.effect("launches in a linked environment with the caller's modes, retry-safe"
       expect(failureOf(withUpload)).toMatchObject({ code: "invalid_request" });
       expect(yield* Ref.get(b.bearers)).toEqual([]);
       expect((yield* Ref.get(seen)).launches).toHaveLength(2);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a linked environment knows which workflows a send or a launch goes back to", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a, seen } = yield* setupLinked("full-access");
+      for (const caller of ["thread:laptop-workflow", "thread:laptop-full"]) {
+        yield* a.call(caller, "t3_thread_send", {
+          environmentId: box.environmentId,
+          threadId: boxThread,
+          message: "Carry on there.",
+        });
+        yield* a.call(caller, "t3_thread_launch", {
+          environmentId: box.environmentId,
+          projectId: boxProject,
+          title: "Run the suite there",
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+          message: "Run the suite.",
+        });
+      }
+      expect((yield* Ref.get(seen)).causes).toEqual([watchCause, watchCause, null, null]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

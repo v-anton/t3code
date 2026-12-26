@@ -35,7 +35,12 @@ import {
   normalizeThreadPullRequestKey,
   threadPullRequestsOf,
 } from "../sourceControl/threadPullRequests.ts";
-import { issueReference, noteReference, pullRequestReference } from "./runReferences.ts";
+import {
+  issueReference,
+  noteReference,
+  pullRequestReference,
+  threadReference,
+} from "./runReferences.ts";
 import { isProjectPath } from "./WorkflowAgents.ts";
 import type { ReferenceInput } from "./WorkflowStore.ts";
 
@@ -296,12 +301,7 @@ export const subjectReference = (what: string, subject: SubjectInput) => {
     return { ...issueReference(issue), ...seen } satisfies ReferenceInput;
   }
   if ("threadId" in subject && nonEmpty(subject.threadId)) {
-    return {
-      kind: WorkflowReferenceKind.thread,
-      key: subject.threadId,
-      address: { threadId: subject.threadId },
-      title: "",
-    } satisfies ReferenceInput;
+    return threadReference({ threadId: subject.threadId });
   }
   throw new Error(`${what} takes ${SUBJECT_EXAMPLE}.`);
 };

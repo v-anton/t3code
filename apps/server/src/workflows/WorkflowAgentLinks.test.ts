@@ -59,7 +59,7 @@ const peerLinksLayer = (disabledByOrg?: string) => {
       }),
     ),
     Layer.provide(settings),
-    Layer.provide(SqlitePersistence.layerMemory),
+    Layer.provideMerge(SqlitePersistence.layerMemory),
     Layer.provide(secrets),
     Layer.provide(FetchHttpClient.layer),
     Layer.provide(environment),

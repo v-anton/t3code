@@ -12,6 +12,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as Upload from "../../../assets/AttachmentUpload.ts";
 import * as Claims from "../../../orchestration-v2/AttachmentClaims.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
+import { messageCaused } from "../../../workflows/workflowCause.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
   isThreadManagementError,
@@ -142,6 +143,7 @@ export const layer = McpToolAccess.toLayer(
               projection.thread.id,
               input,
             );
+            yield* messageCaused(messageId, scope.client?.workflowCause);
             const result = yield* sendToThread({
               retryable: input.clientRequestId !== undefined,
               projectId: projection.thread.projectId,

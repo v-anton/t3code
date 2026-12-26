@@ -27,13 +27,8 @@ import {
   KeyValues,
   Runs,
 } from "./stepServices.ts";
-import {
-  checkTriggers,
-  type OpenedTrigger,
-  type ScheduleTrigger,
-  type Trigger,
-  type WebhookTrigger,
-} from "./triggers.ts";
+import { type AnyTrigger, checkTriggers, type Trigger } from "./triggers.ts";
+import { type EventTrigger, isEventWatch, WorkflowEvent } from "./workflowEvent.ts";
 import type { WorkflowAgents } from "./WorkflowAgents.ts";
 import {
   type SubjectInput,
@@ -82,6 +77,8 @@ export class RunContext extends Context.Service<
     readonly inFlight: InFlight;
     /** Have the engine see the agent turn behind the open wait `wait` through, and wake it. */
     readonly watchTurn: (wait: string) => Effect.Effect<void>;
+    /** An event wait opened: its event may have happened already. */
+    readonly eventsWanted: Effect.Effect<void>;
     /** Queue the wait `name` for a place in `pool`, which wakes it once it has one. */
     readonly placeAsked: (name: string, pool: string, size: number) => Effect.Effect<void>;
     readonly placeLeft: (name: string) => Effect.Effect<void>;
@@ -639,6 +636,7 @@ const waitClaimed = Effect.fnUntraced(function* <A, I>(
       );
       // Only the pool lets a queued step in, so no signal kept for its name is delivered.
       if (options.pool === undefined) yield* deliverEarly(first, firstToken);
+      if (isEventWatch(options.watch)) yield* run.eventsWanted;
     }),
   });
   // A value that fit the wait's JSON Schema can still fail its codec. It was not for this wait,
@@ -679,22 +677,52 @@ const waitClaimed = Effect.fnUntraced(function* <A, I>(
   }
 });
 
-/**
- * Sleep until something outside signals this wait; `None` when the timeout passes first.
- * Addressed by run and wait name, or by `channel` (scoped to the workflow's name) when the sender
- * cannot know the run. A signal sent before the wait opened is delivered when it opens.
- */
-export const wait = <A, I>(
+/** Sleep until a signal, or with `on` until an event; `None` when the timeout passes first. */
+export const wait: {
+  /**
+   * Addressed by run and wait name, or by `channel` (scoped to the workflow's name) when the sender
+   * cannot know the run. A signal sent before the wait opened is delivered when it opens.
+   */
+  <A, I>(
+    name: string,
+    options: {
+      readonly returns: Schema.Codec<A, I>;
+      readonly timeout?: Duration.Input;
+      readonly channel?: string;
+    },
+  ): Effect.Effect<Option.Option<A>, never, InRun>;
+  /**
+   * Counts events from when the run started, or from the one it was started on, also when the wait
+   * opens later. One event wakes one wait of a run.
+   */
+  (
+    name: string,
+    options: { readonly on: EventTrigger; readonly timeout?: Duration.Input },
+  ): Effect.Effect<Option.Option<WorkflowEvent>, never, InRun>;
+} = (
   name: string,
-  options: {
-    readonly returns: Schema.Codec<A, I>;
-    readonly timeout?: Duration.Input;
-    readonly channel?: string;
-  },
-): Effect.Effect<Option.Option<A>, never, InRun> => {
-  checkOptions(`wait("${name}")`, options, ["returns", "timeout", "channel"]);
-  return Effect.orDie(waitAs("wait", name, options));
+  options: Pick<WaitOptions<unknown, unknown>, "returns" | "timeout" | "channel"> | EventWait,
+): Effect.Effect<Option.Option<never>, never, InRun> => {
+  if (!("on" in options)) {
+    checkOptions(`wait("${name}")`, options, ["returns", "timeout", "channel"]);
+    return Effect.orDie(waitAs("wait", name, options as WaitOptions<never, never>));
+  }
+  checkOptions(`wait("${name}")`, options, ["on", "timeout"]);
+  if (options.on?.kind !== "event") {
+    throw new Error(`wait("${name}") takes what \`on\` returns: { on: T3.on({ types: [...] }) }.`);
+  }
+  return Effect.orDie(
+    waitAs("wait", name, {
+      returns: WorkflowEvent as unknown as Schema.Codec<never, never>,
+      timeout: options.timeout,
+      watch: { on: options.on.filter as unknown as Schema.Json },
+    }),
+  );
 };
+interface EventWait {
+  readonly on: EventTrigger;
+  readonly timeout?: Duration.Input;
+}
 
 /** The pools the code running here holds a place in, and what took each. */
 const PoolsHeld = Context.Reference<ReadonlyMap<string, "within" | "concurrency">>(
@@ -897,7 +925,7 @@ export interface WorkflowDefinition<P = never, A = unknown> {
   readonly returns: Schema.Codec<unknown, unknown>;
   /** How long a paused run rests before it is resumed by itself, per pause in a row. */
   readonly resumeAfter: ReadonlyArray<Duration.Input>;
-  readonly triggers: ReadonlyArray<ScheduleTrigger | WebhookTrigger | OpenedTrigger>;
+  readonly triggers: ReadonlyArray<AnyTrigger>;
   /** The kinds of question it asks, each with the label a list shows, in the order to show them. */
   readonly asks: AskKinds;
   /** How many of its runs may go on at once; undefined for no limit. */
@@ -1203,6 +1231,7 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
             watchTurn: Effect.fn("RunContext.watchTurn")(function* (wait: string) {
               if (link.current !== undefined) yield* link.current.watchTurn(runId, wait);
             }),
+            eventsWanted: Effect.suspend(() => link.current?.eventsWanted ?? Effect.void),
             placeAsked: Effect.fn("RunContext.placeAsked")(function* (name, pool, size) {
               if (link.current !== undefined) {
                 yield* link.current.placeAsked({ runId, name, pool, size });

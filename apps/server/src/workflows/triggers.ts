@@ -5,6 +5,7 @@ import * as Schema from "effect/Schema";
 
 import { parseTimeOfDay } from "../scheduledTasks/Schedule.ts";
 import { checkOptions, durationOf } from "./options.ts";
+import type { EventTrigger } from "./workflowEvent.ts";
 import type { Issue, PullRequest } from "./WorkflowForge.ts";
 
 /** The time a scheduled run was due, which is not the time it started. */
@@ -46,8 +47,9 @@ export interface OpenedTrigger {
   readonly labels?: ReadonlyArray<string> | undefined;
   readonly query?: string | undefined;
 }
+export type AnyTrigger = ScheduleTrigger | WebhookTrigger | OpenedTrigger | EventTrigger;
 /** `Fires` is what the trigger gives the run it starts. */
-export type Trigger<Fires> = (ScheduleTrigger | WebhookTrigger | OpenedTrigger) & {
+export type Trigger<Fires> = AnyTrigger & {
   readonly fires?: (value: Fires) => void;
 };
 
@@ -135,10 +137,7 @@ export const webhook = (
 };
 
 /** Refuses two hooks of one name, or two triggers that would fire on the same thing. */
-export const checkTriggers = (
-  workflow: string,
-  triggers: ReadonlyArray<ScheduleTrigger | WebhookTrigger | OpenedTrigger>,
-) => {
+export const checkTriggers = (workflow: string, triggers: ReadonlyArray<AnyTrigger>) => {
   const seen = new Set<string>();
   for (const trigger of triggers) {
     // Labels are all-of, so repeats match the same issues; saved ids keep them to keep cursors.

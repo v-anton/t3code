@@ -12,6 +12,7 @@ import {
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { AgentFeedbackMode } from "@t3tools/contracts/settings";
+import type { WorkflowCause } from "@t3tools/contracts/workflow";
 import * as Context from "effect/Context";
 import type * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -56,6 +57,8 @@ export interface McpClientCaller {
   readonly narrowedTo?: ClientModes | undefined;
   /** A linked environment's thread this request is made for (`T3-Sender-Thread`). */
   readonly senderThread?: OrchestrationV2LinkedSender | undefined;
+  /** The workflows there that led to this request (`T3-Workflow-Cause`). */
+  readonly workflowCause?: WorkflowCause | undefined;
   /** An outside client's thread links go through this hosted app, as Copy thread's do. */
   readonly hostedAppUrl?: string | undefined;
 }
@@ -80,6 +83,12 @@ export const LINK_EXPIRES_AT_HEADER = "t3-link-expires-at";
  * it. Read only from a linked client.
  */
 export const SENDER_THREAD_HEADER = "t3-sender-thread";
+
+/**
+ * `T3-Workflow-Cause: <URI-encoded JSON>`: the workflows another environment's request goes back
+ * to, so that a loop of workflows across the two is stopped. Read only from a linked client.
+ */
+export const WORKFLOW_CAUSE_HEADER = "t3-workflow-cause";
 
 /** A header because older peers reject unknown tool arguments. */
 export const QUESTION_CURSOR_HEADER = "t3-question-cursor";

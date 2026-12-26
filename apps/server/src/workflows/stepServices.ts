@@ -1,6 +1,6 @@
 // What a step's own code may use besides plain Effect: state shared between runs, and a way to
 // wake a run that waits. Both touch the world, so they are for inside `step` and `onEnd`.
-import type { WorkflowRunSubject } from "@t3tools/contracts/workflow";
+import type { WorkflowCause, WorkflowRunSubject } from "@t3tools/contracts/workflow";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -42,7 +42,11 @@ export class KeyValues extends Context.Service<
 export type SendSignal = (
   address: SignalAddress,
   value: Schema.Json,
-  options: { readonly id: string; readonly ttl?: Duration.Input },
+  options: {
+    readonly id: string;
+    readonly ttl?: Duration.Input;
+    readonly cause: WorkflowCause | null;
+  },
 ) => Effect.Effect<"delivered" | "buffered", WorkflowInputError>;
 
 /** Everyone who waits on a key, in one workflow or in all of them. */
@@ -50,7 +54,11 @@ export interface EveryoneAt {
   readonly channel: string;
   readonly workflow?: string | undefined;
 }
-export type SendSignalToAll = (address: EveryoneAt, value: Schema.Json) => Effect.Effect<number>;
+export type SendSignalToAll = (
+  address: EveryoneAt,
+  value: Schema.Json,
+  cause: WorkflowCause | null,
+) => Effect.Effect<number>;
 
 /** A run as a step of another run sees it. `key` is what it was started with. */
 export interface RunSummary {
@@ -83,7 +91,7 @@ export interface RunFilter {
 export class Signals extends Context.Service<
   Signals,
   {
-    readonly sendAll: SendSignalToAll;
+    readonly sendAll: (address: EveryoneAt, value: Schema.Json) => Effect.Effect<number>;
     readonly send: (
       address: SignalAddress,
       value: Schema.Json,
@@ -101,6 +109,8 @@ export type StartRun = (
     /** The version the caller was written against. Without it, the newest registered. */
     readonly version?: number;
     readonly subject?: ReferenceInput;
+    /** The workflows behind the start. */
+    readonly cause?: WorkflowCause | null;
   },
 ) => Effect.Effect<{ readonly runId: string }, WorkflowError>;
 
@@ -148,6 +158,8 @@ export class EngineLink extends Context.Service<
           readonly ended: (runId: string) => Effect.Effect<void>;
           /** Watch the agent turn behind an open wait of `runId` until it ends. */
           readonly watchTurn: (runId: string, wait: string) => Effect.Effect<void>;
+          /** Look for events now, as a run that waits for one has just asked. */
+          readonly eventsWanted: Effect.Effect<void>;
           /** Queue the step `name` of `runId` for a place in `pool`; true when it has one now. */
           readonly placeAsked: (place: {
             readonly runId: string;
@@ -250,11 +262,12 @@ export const forStep = (
           return yield* send(address, value, {
             id: options?.id ?? `${owner}/signal/${to}/${before}`,
             ...(options?.ttl === undefined ? {} : { ttl: options.ttl }),
+            cause: yield* store.causedBy(runId),
           });
         }),
         sendAll: Effect.fn("Signals.sendAll")(function* (address, value) {
           const engine = yield* engineOf(link);
-          return yield* engine.signalAll(address, value);
+          return yield* engine.signalAll(address, value, yield* store.causedBy(runId));
         }),
       }),
     ),
@@ -263,7 +276,10 @@ export const forStep = (
       Runs.of({
         start: Effect.fn("Runs.start")(function* (workflow, input, options) {
           const engine = yield* engineOf(link);
-          return yield* engine.start(workflow, input, options);
+          return yield* engine.start(workflow, input, {
+            ...options,
+            cause: yield* store.causedBy(runId),
+          });
         }),
         cancel: Effect.fn("Runs.cancel")(function* (target, reason) {
           // Cancelling interrupts the run, and this step is the run: it would cut itself off
