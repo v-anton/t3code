@@ -365,6 +365,16 @@ export const make = (
     orUnavailable,
   );
 
+  /** See `readSharedCommit`. Commits after the first count as one merged branch. */
+  const readBase = (git: ReturnType<typeof gitFor>, cwd: string, commits: ReadonlyArray<string>) =>
+    // Exits 1 when they share no history.
+    git(cwd, ["merge-base", "--all", ...commits], READ_ENV, /^/, 1).pipe(
+      Effect.map(({ stdout }) => {
+        const bases = stdout.trim().split("\n");
+        return bases.length === 1 && bases[0] ? bases[0] : null;
+      }),
+    );
+
   const readOwn = Effect.fnUntraced(function* (
     git: ReturnType<typeof gitFor>,
     { cwd, base, commit }: { readonly cwd: string; readonly base: string; readonly commit: string },
@@ -384,10 +394,7 @@ export const make = (
   const readSharedCommit: VcsDriver.VcsCheckpointOps["readSharedCommit"] = Effect.fn(
     "GitVcsDriver.checkpoints.readSharedCommit",
   )(function* ({ cwd, heads }) {
-    const git = gitFor("GitVcsDriver.checkpoints.readSharedCommit");
-    // Exits 1 when they share no history.
-    const shared = yield* git(cwd, ["merge-base", ...heads], READ_ENV, /^/, 1);
-    return shared.stdout.trim() || (yield* Effect.fail(unavailable("no-common-ancestor")));
+    return yield* readBase(gitFor("GitVcsDriver.checkpoints.readSharedCommit"), cwd, heads);
   }, orUnavailable);
 
   const readChangesSince: VcsDriver.VcsCheckpointOps["readChangesSince"] = Effect.fn(
@@ -426,10 +433,8 @@ export const make = (
       ref?.startsWith("refs/remotes/") && tip ? [tip] : [],
     );
     if (defaultBranches.length === 0) return changes(null);
-    // Exits 1 when they share no history.
-    const mergeBase = yield* git(cwd, ["merge-base", head, ...defaultBranches], READ_ENV, /^/, 1);
-    const base = mergeBase.stdout.trim();
-    if (base === "") return changes(null);
+    const base = yield* readBase(git, cwd, [head, ...defaultBranches]);
+    if (base === null) return changes(null);
     return changes(yield* readOwn(git, { cwd, base, commit }));
   }, orUnavailable);
 

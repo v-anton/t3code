@@ -102,6 +102,7 @@ interface Comparable extends Worktree {
 }
 
 type Changes = VcsDriver.VcsBranchChanges;
+type BranchPair = Pick<VcsDriver.VcsCheckBranchConflictsInput, "a" | "b">;
 
 interface Readable {
   readonly worktree: Comparable;
@@ -127,7 +128,7 @@ interface Pair {
   readonly worktrees: readonly [Worktree, Worktree];
   /** Everything the answer depends on. */
   readonly input: string;
-  /** False when the branches changed nothing in common, so no merge ran. */
+  /** False once it is known that the branches changed nothing in common, so no merge runs. */
   readonly merges: boolean;
   /** A conflict stays until the check of newer files answers. */
   readonly answer: Answer;
@@ -309,7 +310,7 @@ const make = Effect.gen(function* () {
   // By the two commits of the default branch they lie between.
   const renames = new Map<string, VcsDriver.VcsRenames>();
   // Without a default branch, by the two commits the branches are on.
-  const sharedCommits = new Map<string, string>();
+  const sharedCommits = new Map<string, string | null>();
   // Then also by such a shared commit and a snapshot's.
   const changesSince = new Map<string, Pick<Changes, "own">>();
   // Where a fork's starting snapshot was taken, by fork and repository; null is not known.
@@ -438,18 +439,59 @@ const make = Effect.gen(function* () {
     }
   });
 
+  /** What Git found is kept by the commits it depends on; what it could not read is not. */
+  const remember = Effect.fnUntraced(function* <A extends string | object | null>(
+    known: Map<string, A>,
+    commits: ReadonlyArray<string>,
+    read: Effect.Effect<A | VcsDriver.VcsConflictsUnavailable>,
+  ) {
+    const key = commits.join(" ");
+    const before = known.get(key);
+    if (before !== undefined) return before;
+    const found = yield* read;
+    if (Predicate.isTagged(found, "Unavailable")) return undefined;
+    known.set(key, found);
+    return found;
+  });
+
+  /**
+   * Whether two branches changed anything in common since they parted. For a pair without a default
+   * branch to tell what is whose; it takes Git calls, so it runs with the check and not the pass.
+   */
+  const meetSinceParting = Effect.fnUntraced(function* (
+    { git, root: cwd }: Comparable,
+    { a, b }: BranchPair,
+  ) {
+    const heads = a.head < b.head ? ([a.head, b.head] as const) : ([b.head, a.head] as const);
+    const base =
+      a.head === b.head
+        ? a.head
+        : yield* remember(sharedCommits, heads, git.readSharedCommit({ cwd, heads }));
+    if (base == null) return true;
+    const [sinceA, sinceB] = yield* Effect.forEach([a, b], ({ commit }) =>
+      remember(changesSince, [base, commit], git.readChangesSince({ cwd, base, commit })),
+    );
+    return sinceA === undefined || sinceB === undefined || branchChangesMeet(sinceA, sinceB);
+  });
+
   const check = Effect.fn("WorktreeConflictReactor.check")(function* (
     id: string,
     input: string,
-    { git, root }: Comparable,
-    branchPair: Pick<VcsDriver.VcsCheckBranchConflictsInput, "a" | "b">,
+    worktree: Comparable,
+    branchPair: BranchPair,
     origin: LocatedFork | undefined,
   ) {
-    const result = yield* git.checkBranchConflicts({
-      cwd: root,
-      ...branchPair,
-      ...(origin === undefined ? {} : { forkPointRef: yield* forkPointRef(origin) }),
-    });
+    const merges =
+      origin !== undefined ||
+      (branchPair.a.own !== null && branchPair.b.own !== null) ||
+      (yield* meetSinceParting(worktree, branchPair));
+    const result: VcsDriver.VcsConflictCheck = merges
+      ? yield* worktree.git.checkBranchConflicts({
+          cwd: worktree.root,
+          ...branchPair,
+          ...(origin === undefined ? {} : { forkPointRef: yield* forkPointRef(origin) }),
+        })
+      : { _tag: "Clean" };
     if (result._tag === "Unavailable") {
       yield* Effect.logWarning("Worktrees could not be checked for conflicts", result);
     }
@@ -458,6 +500,7 @@ const make = Effect.gen(function* () {
     if (pair?.input !== input) return;
     pairs.set(id, {
       ...pair,
+      merges,
       answer:
         result._tag === "Conflicts"
           ? {
@@ -469,6 +512,9 @@ const make = Effect.gen(function* () {
           : { _tag: result._tag === "Clean" ? "Clean" : "Failed" },
     });
     yield* publish;
+    const tookPlaceOf = (other: Pair) =>
+      other.answer._tag === "OverLimit" && other.worktrees[0].repository === worktree.repository;
+    if (!merges && [...pairs.values()].some(tookPlaceOf)) yield* wake;
   });
 
   const folderOf = (cwd: string) => checkouts.get(cwd)?.folder ?? cwd;
@@ -510,39 +556,15 @@ const make = Effect.gen(function* () {
     ),
   );
 
-  /** What Git found is kept by the commits it depends on; what it could not read is not. */
-  const remember = Effect.fnUntraced(function* <A extends string | object>(
-    known: Map<string, A>,
-    commits: ReadonlyArray<string>,
-    read: Effect.Effect<A | VcsDriver.VcsConflictsUnavailable>,
-  ) {
-    const key = commits.join(" ");
-    const before = known.get(key);
-    if (before !== undefined) return before;
-    const found = yield* read;
-    if (Predicate.isTagged(found, "Unavailable")) return undefined;
-    known.set(key, found);
-    return found;
-  });
-
   const needMerge = Effect.fnUntraced(function* ({ worktree, changes: a }: Readable, b: Changes) {
-    const { git, root: cwd } = worktree;
-    if (a.own === null || b.own === null) {
-      const heads = a.head < b.head ? ([a.head, b.head] as const) : ([b.head, a.head] as const);
-      const base =
-        a.head === b.head
-          ? a.head
-          : yield* remember(sharedCommits, heads, git.readSharedCommit({ cwd, heads }));
-      if (base === undefined) return true;
-      const [sinceA, sinceB] = yield* Effect.forEach([a, b], ({ commit }) =>
-        remember(changesSince, [base, commit], git.readChangesSince({ cwd, base, commit })),
-      );
-      return sinceA === undefined || sinceB === undefined || branchChangesMeet(sinceA, sinceB);
-    }
     if (branchChangesMeet(a, b)) return true;
-    const [from = "", to = ""] = [a.own.base, b.own.base].toSorted();
+    const [from = "", to = ""] = [a.own?.base, b.own?.base].toSorted();
     if (from === to) return false;
-    const between = yield* remember(renames, [from, to], git.readRenames({ cwd, from, to }));
+    const between = yield* remember(
+      renames,
+      [from, to],
+      worktree.git.readRenames({ cwd: worktree.root, from, to }),
+    );
     return between === undefined || branchChangesMeet(a, b, between);
   });
 
@@ -609,12 +631,11 @@ const make = Effect.gen(function* () {
     );
     const needsMerge = yield* Effect.forEach(
       candidates,
-      ({ id, a, b, origin, input }) => {
-        const known = pairs.get(id);
-        if (known?.input === input) return Effect.succeed(known.merges);
+      ({ id, a, b, origin, input }) =>
         // A fork can undo what it inherited, which is no change of its branch.
-        return origin === undefined ? needMerge(a, b.changes) : Effect.succeed(true);
-      },
+        origin !== undefined || pairs.get(id)?.input === input
+          ? Effect.succeed(true)
+          : needMerge(a, b.changes),
       { concurrency: CONCURRENT_CHECKS },
     );
 
@@ -623,8 +644,8 @@ const make = Effect.gen(function* () {
     let mergeCount = 0;
     // Without a wait in between, or the answer of a check that ends meanwhile is lost.
     for (const [index, { id, a, b, origin, input }] of candidates.entries()) {
-      const merges = needsMerge[index]!;
       const known = pairs.get(id);
+      const merges = known?.input === input ? known.merges : needsMerge[index]!;
       if (merges) mergeCount += 1;
       const pair = { worktrees: [a.worktree, b.worktree] as const, input, merges };
       if (merges && mergeCount > MAX_MERGED_PAIRS) {
@@ -696,8 +717,10 @@ const make = Effect.gen(function* () {
         if (!key.split(" ").every((commit) => commits.has(commit))) known.delete(key);
       }
     }
+    const bases = new Set<string | null | undefined>([...commits, ...sharedCommits.values()]);
     for (const key of changesSince.keys()) {
-      if (!commits.has(key.split(" ")[1])) changesSince.delete(key);
+      const [base, commit] = key.split(" ");
+      if (!bases.has(base) || !commits.has(commit)) changesSince.delete(key);
     }
     const forks = new Set<string>(forkOrigins.map(({ scopeId }) => scopeId));
     for (const key of captureFolders.keys()) {

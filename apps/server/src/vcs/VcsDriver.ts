@@ -324,11 +324,14 @@ export interface VcsCheckpointOps {
   readonly readBranchChanges: (
     input: Pick<VcsRestoreCheckpointInput, "cwd" | "checkpointRef">,
   ) => Effect.Effect<VcsBranchChanges | VcsConflictsUnavailable>;
-  /** The newest commit that two branches share, by the commits they are on. */
+  /**
+   * Where two branches parted, by the commits they are on. Null without a shared commit, and with
+   * several: changes since only one of them can miss what the branches disagree on.
+   */
   readonly readSharedCommit: (input: {
     readonly cwd: string;
     readonly heads: readonly [string, string];
-  }) => Effect.Effect<string | VcsConflictsUnavailable>;
+  }) => Effect.Effect<string | null | VcsConflictsUnavailable>;
   /** `readBranchChanges` from a commit that the caller chose. */
   readonly readChangesSince: (input: {
     readonly cwd: string;

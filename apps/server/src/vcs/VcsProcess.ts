@@ -114,6 +114,7 @@ const gitMetricOperations = new Set([
   "GitVcsDriver.checkpoints.listAuthoredPaths",
   "GitVcsDriver.checkpoints.readBranchChanges",
   "GitVcsDriver.checkpoints.readChangesSince",
+  "GitVcsDriver.checkpoints.readRenames",
   "GitVcsDriver.checkpoints.readSharedCommit",
   "GitVcsDriver.checkpoints.resolveCheckpointCommit",
   "GitVcsDriver.checkpoints.resolveGitCommonDir",

@@ -317,6 +317,36 @@ it.layer(layerTest)("checkConflicts", (it) => {
       }),
   );
 
+  it.effect("branches that merged each other parted at no single commit", () =>
+    Effect.gen(function* () {
+      const { cwd, checkpoints, git, commit, commitBranch } = yield* makeRepository();
+      yield* commit({ "file.txt": "start\n" });
+      yield* commitBranch("a", { "file.txt": "a\n" });
+      yield* commitBranch("b", { "file.txt": "b\n" });
+      yield* git(["branch", "a-before", "a"]);
+      // Each keeps its own text, so since either commit only one of them changed the file.
+      yield* git(["merge", "-s", "ours", "-m", "test", "a-before"]);
+      yield* commit({ "b.txt": "b\n" });
+      yield* git(["checkout", "a"]);
+      yield* git(["merge", "-s", "ours", "-m", "test", "b~2"]);
+      yield* commit({ "a.txt": "a\n" });
+
+      const read = (name: string) => checkpoints.readBranchChanges({ cwd, ...branch(name) });
+      const [a, b] = [yield* read("a"), yield* read("b")];
+      assert(a._tag === "BranchChanges" && b._tag === "BranchChanges");
+      assert.deepEqual(yield* checkpoints.checkBranchConflicts({ cwd, a, b }), {
+        _tag: "Conflicts",
+        paths: ["file.txt"],
+      });
+      assert.isNull(yield* checkpoints.readSharedCommit({ cwd, heads: [a.head, b.head] }));
+
+      yield* git(["update-ref", "refs/remotes/origin/HEAD", "b"]);
+      const withDefault = yield* read("a");
+      assert(withDefault._tag === "BranchChanges");
+      assert.isNull(withDefault.own);
+    }),
+  );
+
   it.effect("compares a worktree with the branch it left by the branch it is on now", () =>
     Effect.gen(function* () {
       const { cwd, checkpoints, git, write, commit, commitBranch, capture } =

@@ -31,7 +31,7 @@ const conflicts = (...paths: ReadonlyArray<string>) => ({ _tag: "Conflicts", pat
 const anyChange = (commit: CheckpointRef): VcsDriver.VcsBranchChanges => ({
   _tag: "BranchChanges",
   commit,
-  head: `head of ${commit}`,
+  head: `head-${commit}`,
   own: null,
 });
 const oneChange = (
@@ -413,10 +413,74 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layer))("WorktreeConflictRea
       yield* reactor.drain;
       assert.strictEqual(yield* Queue.size(checks), 0);
       assert.deepEqual([...asked].toSorted(), [
-        "head of a1 + head of c2",
-        "head of b1 + head of c2",
+        "head-a1 + head-c2",
+        "head-b1 + head-c2",
         "shared..c2",
       ]);
+    }),
+  );
+
+  it.effect("a pair with nothing in common gives its place to one that the limit left out", () =>
+    Effect.gen(function* () {
+      const bases: Record<string, string> = { p1: "base-1", q1: "base-2", q2: "base-3" };
+      const parted = yield* Deferred.make<void>();
+      const asking = yield* Deferred.make<void>();
+      const renamed = yield* Deferred.make<void>();
+      const only = (commit: string, base: string) =>
+        oneChange(CheckpointRef.make(commit), base, `only ${commit}`);
+      const { reactor, checks, capture, event, start } = yield* makeRadar({
+        readBranchChanges: ({ checkpointRef }) => {
+          const base = bases[checkpointRef];
+          return Effect.succeed(
+            base === undefined ? anyChange(checkpointRef) : only(checkpointRef, base),
+          );
+        },
+        readSharedCommit: () => Deferred.await(parted).pipe(Effect.as("shared")),
+        // What the last one changed is not known, so it meets every other.
+        readChangesSince: ({ base, commit }) =>
+          Effect.succeed(commit === "last" ? { own: null } : only(commit, base)),
+        readRenames: ({ to }) =>
+          (to === "base-3"
+            ? Deferred.succeed(asking, undefined).pipe(Effect.andThen(Deferred.await(renamed)))
+            : Effect.void
+          ).pipe(Effect.as(new Map())),
+      });
+      for (let index = 0; index < 14; index += 1) yield* capture(`w${index}`, `w${index}`);
+      yield* capture("p", "p1");
+      const folder = yield* capture("q", "q1");
+      const clock = Effect.forever(TestClock.adjust("1 second"));
+      /** Waits until what the server shows for the repository matches. */
+      const shows = (matches: (reasons: ReadonlyArray<string>) => boolean) =>
+        reactor.events.pipe(
+          Stream.mapEffect(() => reactor.readRepositories([folder])),
+          Stream.filter(({ unchecked }) => matches(unchecked.map(({ reason }) => reason))),
+          Stream.runHead,
+          Effect.raceFirst(clock),
+        );
+      yield* start;
+      yield* shows((reasons) => reasons.includes("limit"));
+
+      // The first checks end while the next pass still waits for Git.
+      yield* capture("q", "q2");
+      yield* event;
+      yield* Deferred.await(asking).pipe(Effect.raceFirst(clock));
+      yield* Deferred.succeed(parted, undefined);
+      yield* shows((reasons) => !reasons.includes("pending"));
+      yield* Deferred.succeed(renamed, undefined);
+      yield* shows((reasons) => reasons.length === 0);
+      assert.strictEqual(yield* Queue.size(checks), 0);
+
+      yield* capture("last", "last");
+      yield* event;
+      yield* shows((reasons) => reasons.includes("pending"));
+      yield* Queue.take(checks).pipe(
+        Effect.flatMap(({ answer }) => Deferred.succeed(answer, conflicts("same.txt"))),
+        Effect.forever,
+        Effect.forkScoped,
+      );
+      yield* shows((reasons) => !reasons.includes("pending"));
+      const { conflicts: shown, unchecked } = yield* reactor.readRepositories([folder]);
+      assert.deepEqual([shown.length, unchecked], [16, []]);
     }),
   );
 
