@@ -2,6 +2,7 @@ import type { OrchestratorMcpToolCheckResult } from "@t3tools/contracts/orchestr
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Predicate from "effect/Predicate";
 
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as McpToolExposure from "../../McpToolExposure.ts";
@@ -52,6 +53,9 @@ export const layer = McpToolAccess.toLayer(
           decidedBy: "availability",
           reason: `T3 Code does not offer ${tool} here: a setting turns it off, or it is for another kind of caller.`,
         };
+      }
+      if (tool === McpToolExposure.TOOL_CALL && typeof args.name === "string") {
+        return yield* check(args.name, Predicate.isObject(args.arguments) ? args.arguments : {});
       }
       return yield* declared.inspect(args).pipe(
         Effect.map(({ elsewhere, approval, path }): OrchestratorMcpToolCheckResult => {

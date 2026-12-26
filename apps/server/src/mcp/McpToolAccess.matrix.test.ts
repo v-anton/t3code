@@ -872,6 +872,11 @@ it.live("a dry run sees what a call's arguments would have refused", () =>
         verdict: "denied",
         decidedBy,
       });
+      const throughToolCall = yield* session.call("t3_tool_check", {
+        tool: "tool_call",
+        arguments: { name: tool, arguments: args },
+      });
+      expect(throughToolCall.result?.structuredContent).toEqual(foretold.result?.structuredContent);
       if (refusal !== undefined) {
         expect(textOf(yield* session.call(tool, args)), encodeJson([tool, args])).toContain(
           refusal,
