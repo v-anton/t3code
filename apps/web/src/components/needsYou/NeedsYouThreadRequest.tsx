@@ -223,7 +223,7 @@ export function NeedsYouQuestion({
           <Button
             size="sm"
             variant="outline"
-            disabled={requests.activePendingIsResponding}
+            disabled={host.status === "sending" || requests.activePendingIsResponding}
             onClick={() => step(requests.onPreviousActivePendingUserInputQuestion)}
           >
             {gt({ context: "button that goes to the previous question" })`Previous`}

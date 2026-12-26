@@ -151,7 +151,7 @@ export function NeedsYouQuestion(props: {
         workspaceRoot={worktreePath ?? project?.workspaceRoot ?? null}
         pendingUserInput={question}
         drafts={drafts}
-        disabled={responding || !canOperate}
+        disabled={host.status === "sending" || responding || !canOperate}
         held={host.held}
         numberedQuestionId={props.numbered ? questions[current]?.id : undefined}
         onSelectOption={requests.onSelectUserInputOption}
