@@ -13,6 +13,7 @@ import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import { OrchestratorDispatchError } from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import { CapabilityLimit } from "./CapabilityLimit.ts";
 import * as ThreadImportService from "./ThreadImportService.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
@@ -163,6 +164,24 @@ it.effect("an import writes the conversation as imported history, once", () =>
       assert.notEqual(again.threadId, first.threadId);
       assert.isNull(again.runId);
       assert.equal((yield* Ref.get(dispatched)).length, 2);
+    }).pipe(Effect.provide(layerFor(dispatched)));
+  }),
+);
+
+it.effect("a thread that moves here stays under the T3 tool profiles it was under", () =>
+  Effect.gen(function* () {
+    const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
+    yield* Effect.gen(function* () {
+      const imports = yield* ThreadImportService.ThreadImportService;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const reviewer = { preset: "reviewer" } as const;
+      const { threadId } = yield* imports.importThread(request).pipe(
+        Effect.provideService(CapabilityLimit, {
+          ceiling: [{ source: "link", profile: reviewer }],
+        }),
+      );
+      const shell = yield* projections.getThreadShell(threadId);
+      assert.deepEqual(shell?.capabilityProfiles, [reviewer]);
     }).pipe(Effect.provide(layerFor(dispatched)));
   }),
 );

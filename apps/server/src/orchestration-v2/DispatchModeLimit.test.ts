@@ -1,11 +1,14 @@
 import { assert, it } from "@effect/vitest";
 import { CommandId, EventId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { CapabilityProfile } from "@t3tools/contracts/capabilityProfile";
+import type { OrchestrationV2ServerCommand } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { CapabilityLimit } from "./CapabilityLimit.ts";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -302,6 +305,193 @@ it.layer(layerWithCeiling)("runtime mode ceiling", (it) => {
       yield* orchestrator.dispatch(sendMessage(threadId, "first"));
       assert.lengthOf((yield* orchestrator.getThreadRecords(threadId, ["runs"])).runs, 1);
       assert.equal((yield* projections.getThreadShell(threadId))?.title, "After");
+    }),
+  );
+});
+
+const reviewerInstanceId = ProviderInstanceId.make("codex-reviewer");
+const layerProfileDatabase = SqlitePersistence.layerMemory;
+const layerWithProfiles = Layer.mergeAll(
+  layerProfileDatabase,
+  ProjectionStore.layer.pipe(
+    Layer.provide(NodeCrypto.layerDigest),
+    Layer.provide(layerProfileDatabase),
+  ),
+  ProviderReplayHarness.layerWithRegistry(
+    { name: "capability-limit" },
+    ProviderAdapterRegistry.layerFromAdapters([
+      adapter,
+      { ...adapter, instanceId: reviewerInstanceId },
+    ]),
+    {
+      databaseLayer: layerProfileDatabase,
+      runEffectWorker: false,
+      settings: {
+        providerInstances: {
+          [reviewerInstanceId]: {
+            driver: ProviderDriverKind.make("codex"),
+            capabilityProfile: { preset: "reviewer" },
+          },
+        },
+      },
+    },
+  ),
+);
+
+const profileProjectId = ProjectId.make("project:dispatch-mode-limit");
+/** The profile an agent's call runs under, in a thread that works in the project's own folder. */
+const under = (profile: CapabilityProfile, source: "thread" | "provider" = "thread") =>
+  Effect.provideService(CapabilityLimit, {
+    ceiling: [{ source, profile }],
+    workspace: { projectId: profileProjectId, worktreePath: null },
+  });
+
+const threadCreate = (
+  threadId: ThreadId,
+  options: Partial<Extract<OrchestrationV2ServerCommand, { type: "thread.create" }>> = {},
+) =>
+  ({
+    type: "thread.create",
+    commandId: CommandId.make(`create:${threadId}`),
+    threadId,
+    projectId: profileProjectId,
+    title: "Before",
+    modelSelection: { instanceId, model: "gpt-5" },
+    ...supervised,
+    branch: null,
+    worktreePath: null,
+    createdBy: "agent",
+    creationSource: "mcp",
+    ...options,
+  }) as const satisfies OrchestrationV2ServerCommand;
+
+it.layer(layerWithProfiles)("CapabilityLimit", (it) => {
+  it.effect("puts every thread a profiled call creates under its profile", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const profilesOf = (threadId: ThreadId) =>
+        Effect.map(projections.getThreadShell(threadId), (shell) => shell?.capabilityProfiles);
+      const implementer = { preset: "implementer" } as const;
+
+      const childId = ThreadId.make("thread:profiled-child");
+      yield* orchestrator.dispatch(threadCreate(childId)).pipe(under(implementer));
+      assert.deepEqual(yield* profilesOf(childId), [implementer]);
+
+      // Asking for more than the caller has leaves the caller's limit on it too.
+      const widerId = ThreadId.make("thread:profiled-wider");
+      const deployer = { preset: "deployer" } as const;
+      yield* orchestrator
+        .dispatch(threadCreate(widerId, { capabilityProfiles: [deployer] }))
+        .pipe(under(implementer));
+      assert.deepEqual(yield* profilesOf(widerId), [implementer]);
+
+      const narrowerId = ThreadId.make("thread:profiled-narrower");
+      const reviewer = { preset: "reviewer" } as const;
+      yield* orchestrator
+        .dispatch(threadCreate(narrowerId, { capabilityProfiles: [reviewer] }))
+        .pipe(under(implementer));
+      assert.deepEqual(yield* profilesOf(narrowerId), [reviewer]);
+
+      // A provider's profile holds the caller, not the child, which can run on another provider.
+      const providerChildId = ThreadId.make("thread:profiled-by-provider");
+      yield* orchestrator
+        .dispatch(threadCreate(providerChildId))
+        .pipe(under(implementer, "provider"));
+      assert.deepEqual(yield* profilesOf(providerChildId), [implementer]);
+    }),
+  );
+
+  it.effect(
+    "refuses to drive or fork a thread its profile does not cover, and records nothing",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const implementer = { preset: "implementer" } as const;
+        const coveredId = ThreadId.make("thread:covered");
+        const freeId = ThreadId.make("thread:free");
+        yield* orchestrator.dispatch(threadCreate(freeId));
+        yield* orchestrator.dispatch(
+          threadCreate(coveredId, { capabilityProfiles: [implementer] }),
+        );
+
+        const fork = {
+          type: "thread.fork",
+          commandId: CommandId.make("fork:free"),
+          sourceThreadId: freeId,
+          targetThreadId: ThreadId.make("thread:free-fork"),
+          sourcePoint: { type: "latest_stable" },
+          createdBy: "agent",
+          creationSource: "mcp",
+        } as const;
+        for (const command of [
+          sendMessage(freeId, "free"),
+          {
+            type: "thread.metadata.update",
+            commandId: CommandId.make("rename:free"),
+            threadId: freeId,
+            title: "After",
+          },
+          fork,
+        ] as const satisfies ReadonlyArray<OrchestrationV2ServerCommand>) {
+          const refused = yield* orchestrator
+            .dispatch(command)
+            .pipe(under(implementer), Effect.flip);
+          assert.equal(refused._tag, "OrchestratorCapabilityRefusedError", command.type);
+        }
+        assert.equal((yield* projections.getThreadShell(freeId))?.title, "Before");
+        assert.isNull(yield* projections.getThreadShell(fork.targetThreadId));
+        assert.lengthOf((yield* orchestrator.getThreadRecords(freeId, ["runs"])).runs, 0);
+
+        yield* orchestrator.dispatch(sendMessage(coveredId, "covered")).pipe(under(implementer));
+        assert.lengthOf((yield* orchestrator.getThreadRecords(coveredId, ["runs"])).runs, 1);
+      }),
+  );
+
+  it.effect("refuses to move a thread off the provider whose profile limits the caller", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = ThreadId.make("thread:on-reviewer-provider");
+      yield* orchestrator.dispatch(
+        threadCreate(threadId, {
+          modelSelection: { instanceId: reviewerInstanceId, model: "gpt-5" },
+        }),
+      );
+      const selectModel = (selected: ProviderInstanceId, id: string) =>
+        orchestrator
+          .dispatch({
+            type: "thread.model-selection.set",
+            commandId: CommandId.make(`select:${id}`),
+            threadId,
+            modelSelection: { instanceId: selected, model: "gpt-5-codex" },
+          })
+          .pipe(under({ preset: "reviewer" }, "provider"));
+
+      yield* selectModel(reviewerInstanceId, "same");
+      const refused = yield* selectModel(instanceId, "other").pipe(Effect.flip);
+      assert.equal(refused._tag, "OrchestratorCapabilityRefusedError");
+      const shell = yield* projections.getThreadShell(threadId);
+      assert.equal(shell?.modelSelection.instanceId, reviewerInstanceId);
+      assert.equal(shell?.modelSelection.model, "gpt-5-codex");
+    }),
+  );
+
+  it.effect("keeps the threads of a caller kept to its workspace in that workspace", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const kept = { preset: "implementer", paths: "workspace" } as const;
+      for (const [id, elsewhere] of [
+        ["project", { projectId: ProjectId.make("project:another") }],
+        ["worktree", { worktreePath: "/another/worktree" }],
+      ] as const) {
+        const refused = yield* orchestrator
+          .dispatch(threadCreate(ThreadId.make(`thread:kept-${id}`), elsewhere))
+          .pipe(under(kept), Effect.flip);
+        assert.equal(refused._tag, "OrchestratorCapabilityRefusedError", id);
+      }
+      yield* orchestrator.dispatch(threadCreate(ThreadId.make("thread:kept"))).pipe(under(kept));
     }),
   );
 });

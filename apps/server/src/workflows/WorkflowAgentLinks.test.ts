@@ -222,6 +222,7 @@ it.effect("starts a thread there by the project's folder, with the step's key as
     const options = {
       workspace: { type: "worktree", baseRef: "origin/main", startFromOrigin: true },
       runtimeMode: "auto-accept-edits",
+      capabilityProfile: { preset: "reviewer" },
     } as const;
     const [turn, continued] = yield* Effect.provide(
       Effect.flatMap(WorkflowAgentLinks.make, (links) =>
@@ -252,6 +253,7 @@ it.effect("starts a thread there by the project's folder, with the step's key as
       projectId: "p-app",
       title: "fix: write",
       runtimeMode: "auto-accept-edits",
+      capabilityProfile: { preset: "reviewer" },
       workspaceStrategy: { type: "worktree", baseRef: "origin/main", startFromOrigin: true },
       message: "Write the fix.",
       outputSchema: { type: "object" },

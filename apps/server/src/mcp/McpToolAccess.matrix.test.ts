@@ -1,12 +1,13 @@
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { expect, it } from "@effect/vitest";
-import { EventId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, EventId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { CapabilityProfile } from "@t3tools/contracts/capabilityProfile";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClient from "effect/http/HttpClient";
@@ -15,6 +16,7 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as ToolServices from "../../testkit/ToolServices.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import * as McpToolAccessTestkit from "./McpToolAccess.testkit.ts";
@@ -204,19 +206,38 @@ const textOf = ({ result, error }: Reply) =>
 const INVALID_PARAMS = -32602;
 const refusedByProfile = (reply: Reply) => textOf(reply).includes("T3 tool profile");
 
+/** Every T3 tool on a real `/mcp`, with handlers out of reach. Returns the services behind it. */
+const serveTools = Effect.fnUntraced(function* (
+  settingsUnreadable: Effect.Effect<boolean> = Effect.succeed(false),
+) {
+  const services = yield* Layer.build(
+    McpSessionRegistry.layer.pipe(Layer.provideMerge(ToolServices.layerToolServices)),
+  );
+  const settings = Context.get(services, ServerSettings.ServerSettingsService);
+  yield* Layer.build(
+    HttpRouter.serve(
+      McpHttpServer.layerMcpTransport(
+        Layer.mergeAll(McpHttpServer.layerTools, McpHttpServer.layerToolSearch),
+      ),
+      { disableListenLog: true, disableLogger: true },
+    ).pipe(
+      Layer.provide(layerUnreachableThreads),
+      Layer.provide(
+        Layer.succeedContext(
+          Context.add(services, ServerSettings.ServerSettingsService, {
+            ...settings,
+            hidesCapabilityProfile: settingsUnreadable,
+          }),
+        ),
+      ),
+    ),
+  );
+  return services;
+});
+
 it.live("a profile decides the same in lists, search, calls, tool_call and dry runs", () =>
   Effect.gen(function* () {
-    const services = yield* Layer.build(
-      McpSessionRegistry.layer.pipe(Layer.provideMerge(ToolServices.layerToolServices)),
-    );
-    yield* Layer.build(
-      HttpRouter.serve(
-        McpHttpServer.layerMcpTransport(
-          Layer.mergeAll(McpHttpServer.layerTools, McpHttpServer.layerToolSearch),
-        ),
-        { disableListenLog: true, disableLogger: true },
-      ).pipe(Layer.provide(layerUnreachableThreads), Layer.provide(Layer.succeedContext(services))),
-    );
+    const services = yield* serveTools();
     const sessionUnder = Effect.fnUntraced(function* (
       label: string,
       profiles: ReadonlyArray<CapabilityProfile>,
@@ -272,5 +293,41 @@ it.live("a profile decides the same in lists, search, calls, tool_call and dry r
       }
     }
     expect(disagreements).toEqual([]);
+  }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.live("a change of profile holds from the next call of a session that is already open", () =>
+  Effect.gen(function* () {
+    const unreadable = yield* Ref.make(false);
+    const services = yield* serveTools(Ref.get(unreadable));
+    const threads = Context.get(services, ThreadManagement.ThreadManagementService);
+    const threadId = ThreadId.make("thread:changing-profile");
+    yield* seedThread(threadId, []).pipe(Effect.provide(services));
+    const { call, listed } = yield* openSession(services, threadId);
+    const delegates = Effect.gen(function* () {
+      const refused = refusedByProfile(yield* call("delegate_task", { task: "Look" }));
+      expect((yield* listed).has("delegate_task")).toBe(!refused);
+      return !refused;
+    });
+    const setProfiles = (id: string, capabilityProfiles: ReadonlyArray<CapabilityProfile>) =>
+      threads.dispatch({
+        type: "thread.capability-profiles.set",
+        commandId: CommandId.make(id),
+        threadId,
+        capabilityProfiles: [...capabilityProfiles],
+      });
+
+    expect(yield* delegates).toBe(true);
+    yield* setProfiles("narrow", [{ preset: "reviewer" }]);
+    expect(yield* delegates).toBe(false);
+    yield* setProfiles("lift", []);
+    expect(yield* delegates).toBe(true);
+
+    yield* Ref.set(unreadable, true);
+    expect(yield* delegates).toBe(false);
+    const reading = yield* call("t3_project_list", {});
+    expect(textOf(reading)).toContain("check that T3 Code's settings.json is valid");
+    const submitted = yield* call("t3_submit_output", { output: "{}" });
+    expect(refusedByProfile(submitted)).toBe(false);
   }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
 );

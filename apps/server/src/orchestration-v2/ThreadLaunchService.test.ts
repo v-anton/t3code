@@ -387,6 +387,40 @@ it.live("an agent's launch never starts work above the modes it asks for", () =>
   }),
 );
 
+it.live("an agent's launch never lands on a thread whose T3 tools its user has freed since", () =>
+  withGitRepo("launch-profile-replay-", ({ repo }) => {
+    const fixture = makeLaunchFixture({ workspaceRoot: repo });
+    return Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const launch = (message?: string) =>
+        launches.launch({
+          ...launchInput({
+            command: "command:launch:profiled",
+            thread: "thread:profiled",
+            ...(message === undefined ? {} : { message }),
+          }),
+          capabilityProfiles: [{ preset: "reviewer" }],
+          createdBy: "agent",
+          creationSource: "mcp",
+        });
+      const { threadId } = yield* launch();
+      yield* threads.dispatch({
+        type: "thread.capability-profiles.set",
+        commandId: CommandId.make("command:user-lifts"),
+        threadId,
+        capabilityProfiles: [],
+      });
+      const failed = yield* launch("Review this").pipe(Effect.flip);
+      assert.ok(failed._tag === "ThreadLaunchError");
+      assert.equal(failed.operation, "dispatch-message");
+      const projection = yield* threads.getThreadProjection(threadId);
+      assert.equal(projection.runs.length, 0);
+      assert.equal(projection.messages.length, 0);
+    }).pipe(Effect.provide(fixture.layer));
+  }),
+);
+
 it.live("a run asked for a result stores what its agent submits once it fits the schema", () =>
   withGitRepo("launch-output-schema-", ({ repo }) => {
     const fixture = makeLaunchFixture({ workspaceRoot: repo, runSetup: () => Effect.never });

@@ -77,7 +77,6 @@ import * as SourceControlBuiltInDrivers from "../src/sourceControl/builtInDriver
 import * as ServerSourceControlHost from "../src/sourceControl/ServerSourceControlHost.ts";
 import * as SourceControlProviderRegistry from "../src/sourceControl/SourceControlProviderRegistry.ts";
 import * as SourceControlRepositoryService from "../src/sourceControl/SourceControlRepositoryService.ts";
-import * as AnalyticsService from "../src/telemetry/AnalyticsService.ts";
 import * as TerminalManager from "../src/terminal/Manager.ts";
 import * as TextGeneration from "../src/textGeneration/TextGeneration.ts";
 import * as GitVcsDriver from "../src/vcs/GitVcsDriver.ts";
@@ -96,6 +95,7 @@ import * as ModelManifest from "../src/provider/ModelManifest.ts";
 import * as ProviderInstallationGate from "../src/provider/ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "../src/provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../src/provider/ProviderRegistry.ts";
+import { layerTestAnalytics } from "./AnalyticsFixtures.ts";
 
 const layerOfflineHttpClient = Layer.succeed(
   HttpClient.HttpClient,
@@ -206,7 +206,7 @@ const layerSecrets = Layer.mergeAll(
 const layerIdentityAndStores = Layer.mergeAll(
   ServerEnvironment.layer,
   AssetSigner.layer,
-  AnalyticsService.layer,
+  layerTestAnalytics,
   DocumentText.layer,
   EnvironmentThemeService.layer,
   HomeWidgets.layer,
