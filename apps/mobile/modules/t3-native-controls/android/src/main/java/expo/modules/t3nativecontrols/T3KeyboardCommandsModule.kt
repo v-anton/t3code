@@ -2,14 +2,11 @@ package expo.modules.t3nativecontrols
 
 import android.content.Context
 import android.os.Build
-import android.text.Spannable
 import android.view.KeyEvent
 import android.view.View
 import android.view.Window
 import android.view.accessibility.AccessibilityNodeInfo
-import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.InputMethodManager
-import android.widget.TextView
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -131,11 +128,9 @@ class T3KeyboardCommandsView(
       press != null -> mapOf("command" to "needsYouKey", "press" to press)
       else -> return false
     }
-    // Escape and Enter belong to the text that is still being composed.
-    val composing = press != null && composes(focused)
     // A chord that is held down opens the page once.
     val held = chord && event.repeatCount != 0
-    if (!composing && !held) {
+    if (!held) {
       val target = press?.get("target")
       if (target == "control" || (target == "text" && press["key"] == "Escape")) takeFocus()
       onCommand(payload)
@@ -181,11 +176,6 @@ private fun targetOf(focused: View?): String = when {
   focused.onCheckIsTextEditor() -> "text"
   focused.isClickable && !focused.isInTouchMode -> "control"
   else -> "queue"
-}
-
-private fun composes(focused: View?): Boolean {
-  val text = (focused as? TextView)?.text as? Spannable
-  return text != null && BaseInputConnection.getComposingSpanStart(text) != -1
 }
 
 private val QUEUE_KEYS =
