@@ -101,10 +101,11 @@ const PROFILES = {
     none: ["schedule_task", "t3_project_create", "t3_environment_preferences_update"],
   },
   "a tool and a toolkit": {
-    profiles: [{ allow: ["t3_queue", "issues"], deny: ["set_issue_state"] }],
+    // `schedule_task` is named, but what it starts would run on without the profile.
+    profiles: [{ allow: ["t3_queue", "issues", "schedule_task"], deny: ["set_issue_state"] }],
     all: ["t3_queue", "create_issue", "t3_submit_output"],
     some: [],
-    none: ["set_issue_state", "t3_thread_read", "pull_request_read"],
+    none: ["set_issue_state", "t3_thread_read", "pull_request_read", "schedule_task"],
   },
 } as const satisfies Record<
   string,
@@ -367,21 +368,23 @@ it.live("a change of profile holds from the next call of a session that is alrea
 );
 
 it.live(
-  "a session is under the profile of the provider that runs it, and needs a known thread",
+  "a session is under its own provider's profile, and one T3 cannot make out refuses every tool",
   () =>
     Effect.gen(function* () {
       const services = yield* serveTools();
       const threadId = ThreadId.make("thread:switched-provider");
       yield* seedThread(threadId, []).pipe(Effect.provide(services));
       const providerInstanceId = ProviderInstanceId.make("claude_reviews");
-      yield* Context.get(services, ServerSettings.ServerSettingsService).updateSettings({
-        providerInstances: {
-          [providerInstanceId]: {
-            driver: ProviderDriverKind.make("claudeAgent"),
-            capabilityProfile: { preset: "reviewer" },
+      const limitProvider = (capabilityProfile: CapabilityProfile) =>
+        Context.get(services, ServerSettings.ServerSettingsService).updateSettings({
+          providerInstances: {
+            [providerInstanceId]: {
+              driver: ProviderDriverKind.make("claudeAgent"),
+              capabilityProfile,
+            },
           },
-        },
-      });
+        });
+      yield* limitProvider({ preset: "reviewer" });
       const reads = ["t3_project_list", {}] as const;
       const delegates = ["delegate_task", { task: "Look" }] as const;
 
@@ -390,6 +393,9 @@ it.live(
       const before = yield* openSession(services, threadId, { providerInstanceId });
       expect(refusedByProfile(yield* before.call(...reads))).toBe(false);
       expect(refusedByProfile(yield* before.call(...delegates))).toBe(true);
+      // The name may be one a newer version gave to a tool this one has.
+      yield* limitProvider({ deny: ["renamed_tool"] });
+      expect(refusedByProfile(yield* before.call(...reads))).toBe(true);
 
       const unknown = yield* openSession(services, ThreadId.make("thread:unknown"));
       expect(refusedByProfile(yield* unknown.call(...reads))).toBe(true);
