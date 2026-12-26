@@ -152,6 +152,7 @@ internal val PIERRE_SYMBOLS: Map<String, String> = mapOf(
   "paintbrush" to "ic_pierre_paintbrush",
   "paperclip" to "ic_pierre_paperclip",
   "pause" to "ic_pierre_pause",
+  "pause.fill" to "ic_pierre_pause",
   "pencil" to "ic_pierre_pencil",
   "person" to "ic_pierre_person",
   "person.2" to "ic_pierre_people",

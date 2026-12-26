@@ -1,3 +1,4 @@
+import { needsYouLabel } from "@t3tools/client-runtime/state/needs-you-copy";
 import { msg } from "gt-i18n";
 import { createStackNavigator } from "nitro-ui-navigation";
 
@@ -17,6 +18,7 @@ import { IssueAssigneesScreen, IssueLabelsScreen } from "../features/issues/Issu
 import { IssueScreen } from "../features/issues/IssueScreen.tsx";
 import { NewChatBranchScreen } from "../features/newChat/NewChatBranchScreen.tsx";
 import { NewChatEnvironmentScreen } from "../features/newChat/NewChatEnvironmentScreen.tsx";
+import { NeedsYouScreen } from "../features/needsYou/NeedsYouScreen.tsx";
 import { NewChatProjectScreen } from "../features/newChat/NewChatProjectScreen.tsx";
 import { NewChatRepositoriesScreen } from "../features/newChat/NewChatRepositoriesScreen.tsx";
 import { NewChatScreen } from "../features/newChat/NewChatScreen.tsx";
@@ -60,6 +62,7 @@ import type { MessageResolver } from "../i18n/messages.ts";
 import type { DetailRoutes } from "../routes.ts";
 import { sideSafe } from "../ui/sideSafe.tsx";
 
+const SideSafeNeedsYou = sideSafe(NeedsYouScreen);
 const SideSafePullRequestDiff = sideSafe(PullRequestDiffScreen);
 const SideSafeThreadReview = sideSafe(ThreadReviewScreen);
 function StandaloneWorkflowsScreen() {
@@ -96,6 +99,12 @@ export function detailScreens(m: MessageResolver) {
         name="NewChatEnvironment"
         component={NewChatEnvironmentScreen}
         options={{ title: m(msg("Environment")) }}
+      />
+      <DetailStack.Screen
+        name="NeedsYou"
+        component={SideSafeNeedsYou}
+        getId={() => "needs-you"}
+        options={{ title: needsYouLabel(0, m) }}
       />
       <DetailStack.Screen
         name="Wrapped"

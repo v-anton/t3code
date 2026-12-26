@@ -63,6 +63,8 @@ export type AddProjectRoutes = {
 export type DetailRoutes = AddProjectRoutes & {
   /** A new-thread draft (`state/newChat.ts`); its first message creates the thread. */
   NewChat: undefined;
+  /** Everything that waits on the user; `entry` is the request a link names. */
+  NeedsYou: { readonly entry?: string } | undefined;
   /** Pushed over the chat that ran `/wrapped`, so Back returns to it. */
   Wrapped: undefined;
   /** The draft's pickers: branch, the worktree's repository checklist, project and environment. */

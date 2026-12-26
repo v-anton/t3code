@@ -174,6 +174,7 @@ const SYMBOLS: Record<string, string> = {
   paintbrush: "IconPaintbrush",
   paperclip: "IconPaperclip",
   pause: "IconPause",
+  "pause.fill": "IconPause",
   pencil: "IconPencil",
   person: "IconPerson",
   "person.2": "IconPeople",

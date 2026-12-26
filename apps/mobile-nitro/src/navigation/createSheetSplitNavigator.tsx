@@ -50,6 +50,7 @@ import {
   autoRevealInspectorVisibility,
   clearTabSplitLayout,
   closeInspectorVisibility,
+  DetailColumnWidthContext,
   EMPTY_INSPECTOR_VISIBILITY_STATE,
   EMPTY_MOUNTED_INSPECTOR_STATE,
   InspectorColumnSupportedContext,
@@ -408,6 +409,12 @@ function SheetSplitNavigator({
     (effectiveVisibility.sheetRouteKey === focusedKey || isRequestShown) &&
     hasInspector;
   const isInspectorVisible = isInspectorColumnVisible || inspectorSheetOpen;
+  const isSidebarBeside =
+    !splitLayout.isCollapsed && splitLayout.displayMode === "sidebarBesideDetail";
+  const detailColumnWidth =
+    parentSize.width -
+    (isSidebarBeside ? sidebarWidth : 0) -
+    (isInspectorColumnVisible ? inspectorWidth : 0);
 
   useLayoutEffect(() => {
     if (inspectorRequest === undefined) return;
@@ -583,7 +590,11 @@ function SheetSplitNavigator({
         tabBarSFSymbol={undefined}
         tabBarBadge={undefined}
       >
-        <SplitRoleContext.Provider value={role}>{descriptor.render()}</SplitRoleContext.Provider>
+        <SplitRoleContext.Provider value={role}>
+          <DetailColumnWidthContext.Provider value={detailColumnWidth}>
+            {descriptor.render()}
+          </DetailColumnWidthContext.Provider>
+        </SplitRoleContext.Provider>
       </StackScreen>
     );
   });

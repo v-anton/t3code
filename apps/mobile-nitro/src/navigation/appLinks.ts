@@ -11,6 +11,7 @@ export type AppLink =
   | { readonly kind: "chats" }
   | { readonly kind: "usage" }
   | { readonly kind: "workflows" }
+  | { readonly kind: "needs-you"; readonly entry?: string }
   | { readonly kind: "workflow-run"; readonly environmentId: string; readonly runId: string }
   | { readonly kind: "new-chat"; readonly promptSearch?: string }
   | {
@@ -253,6 +254,11 @@ export function parseAppLink(href: string): AppLink | null {
       }
       const promptSearch = promptLinkSearchFromQuery(query);
       return promptSearch ? { kind: "new-chat", promptSearch } : { kind: "new-chat" };
+    }
+    case "needs-you": {
+      if (segments.length !== 1) return null;
+      const entry = query.get("entry");
+      return entry ? { kind: "needs-you", entry } : { kind: "needs-you" };
     }
     case "workflows": {
       if (segments.length === 1) return { kind: "workflows" };

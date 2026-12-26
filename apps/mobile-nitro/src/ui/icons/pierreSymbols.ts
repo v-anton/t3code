@@ -333,6 +333,7 @@ export const pierreSymbolIcons: Record<string, ImageLoader> = {
   paintbrush: pierre_paintbrush,
   paperclip: pierre_paperclip,
   pause: pierre_pause,
+  "pause.fill": pierre_pause,
   pencil: pierre_pencil,
   person: pierre_person,
   "person.2": pierre_people,

@@ -47,6 +47,7 @@ type NavRoute = NavState["routes"][number];
 
 export interface ActiveNavigationRoute {
   readonly name: string | null;
+  readonly environmentId: EnvironmentId | null;
   readonly threadRef: ScopedThreadRef | null;
 }
 
@@ -57,6 +58,7 @@ export interface SelectedSplitDetail {
 
 export const activeNavigationRouteAtom = Atom.make<ActiveNavigationRoute>({
   name: null,
+  environmentId: null,
   threadRef: null,
 }).pipe(Atom.keepAlive, Atom.withLabel("nitro:active-navigation-route"));
 
@@ -426,6 +428,35 @@ export function openAppLink(link: AppLink): void {
         screen: hasTab("PullRequests") ? "PullRequests" : "SettingsTab",
       });
       return;
+    case "needs-you": {
+      // Over what the user is in, so Back returns there. A page already open is the one they get.
+      const active = activeTabEntry()?.name;
+      const tab =
+        active !== undefined && active !== "UsageTab"
+          ? active
+          : hasTab("Chats")
+            ? "Chats"
+            : "SettingsTab";
+      const params = link.entry === undefined ? undefined : { entry: link.entry };
+      const stack = stackOf(tab);
+      if (stack === undefined) {
+        container.navigate("Tabs", {
+          screen: tab,
+          params: { screen: "NeedsYou", params, initial: false },
+        });
+        return;
+      }
+      container.navigate("Tabs", { screen: tab });
+      container.dispatch({
+        // Pushed from an open sheet, the page would open inside it.
+        type: stack.routes.some((route) => isPresentedRoute(route.name))
+          ? "SHOW_DETAIL"
+          : "NAVIGATE",
+        payload: { name: "NeedsYou", params, pop: true },
+        target: stack.key,
+      });
+      return;
+    }
     case "workflow-run": {
       const params = {
         environmentId: EnvironmentId.make(link.environmentId),
@@ -653,22 +684,21 @@ export function openAppLink(link: AppLink): void {
 export function recordRootNavigationState(): void {
   const route = container?.getCurrentRoute();
   const params = route ? routeParams(route) : {};
+  const environmentId =
+    typeof params.environmentId === "string" ? EnvironmentId.make(params.environmentId) : null;
   const threadRef: ScopedThreadRef | null =
-    typeof params.environmentId === "string" && typeof params.threadId === "string"
-      ? {
-          environmentId: EnvironmentId.make(params.environmentId),
-          threadId: ThreadId.make(params.threadId),
-        }
+    environmentId !== null && typeof params.threadId === "string"
+      ? { environmentId, threadId: ThreadId.make(params.threadId) }
       : null;
 
   const current = appAtomRegistry.get(activeNavigationRouteAtom);
   const nextName = route?.name ?? null;
   if (
     current.name !== nextName ||
-    current.threadRef?.environmentId !== threadRef?.environmentId ||
+    current.environmentId !== environmentId ||
     current.threadRef?.threadId !== threadRef?.threadId
   ) {
-    appAtomRegistry.set(activeNavigationRouteAtom, { name: nextName, threadRef });
+    appAtomRegistry.set(activeNavigationRouteAtom, { name: nextName, environmentId, threadRef });
   }
 
   // Record each tab's root detail route (route index 1) for expanded split sidebar highlighting.
