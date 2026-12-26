@@ -1,7 +1,6 @@
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { NeedsYouEntry } from "@t3tools/client-runtime/state/needs-you";
 import { answerNotSentMessage } from "@t3tools/client-runtime/state/needs-you-copy";
-import { NEEDS_YOU_SETTLE_MS } from "@t3tools/client-runtime/state/needs-you-session";
 import {
   answerFailure,
   type RequestAnswerHost,
@@ -14,10 +13,9 @@ import type { RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { projectScriptCwd } from "@t3tools/shared/projectScripts";
 import { part, plural, useGT, useMessages } from "gt-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 
 import { useComposerDraftStore } from "../../composerDraftStore";
-import { useDeadlinePassed } from "../../hooks/useDeadline";
 import { useProject, useQuietThreadShellSelector, useThreadWorkspace } from "../../state/entities";
 import { useEnvironmentScope } from "../../state/session";
 import { textDirection } from "../../textDirection";
@@ -112,11 +110,14 @@ export function NeedsYouQuestion({
   entry,
   question,
   host,
+  onStep,
   onTyped,
 }: {
   readonly entry: ThreadEntry;
   readonly question: PendingThreadRequests["userInputs"][number];
   readonly host: RequestAnswerHost;
+  /** Called when another question of the request takes the place of the one that was read. */
+  readonly onStep: () => void;
   /** What the user typed so far, to give back should the question end before it is sent. */
   readonly onTyped: (text: string) => void;
 }) {
@@ -138,10 +139,7 @@ export function NeedsYouQuestion({
   const project = useProject(scopeProjectRef(environmentId, entry.projectId));
   const workspace = useThreadWorkspace(threadRef);
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
-  // The next question of the same request has to be read as well.
-  const [readFrom, setReadFrom] = useState(0);
-  const read = useDeadlinePassed(readFrom);
-  const held = host.held || !read || !canOperate;
+  const held = host.held || !canOperate;
 
   const drafts = Object.values(draft.activePendingDraftAnswers);
   const typed = drafts.flatMap(({ customAnswer }) => customAnswer?.trim() || []).join("\n\n");
@@ -155,7 +153,7 @@ export function NeedsYouQuestion({
   const active = progress.activeQuestion;
   const attachments = drafts.reduce((sum, { attachmentCount = 0 }) => sum + attachmentCount, 0);
   const step = (go: () => unknown) => {
-    setReadFrom(Date.now() + NEEDS_YOU_SETTLE_MS);
+    onStep();
     go();
   };
   const advance = async (): Promise<void> => {

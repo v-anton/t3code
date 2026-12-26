@@ -723,6 +723,9 @@ describe("the queue's focus and answers", () => {
       expect(needsYouTakesAnswer(shown, approvalBody("b"), 5_499)).toBe(false);
       expect(needsYouTakesAnswer(shown, approvalBody("b"), 5_500)).toBe(true);
     }
+    const nextQuestion = apply(start, { type: "rest", now: 5_000 });
+    expect(needsYouTakesAnswer(nextQuestion, approvalBody(), 5_499)).toBe(false);
+    expect(needsYouTakesAnswer(nextQuestion, approvalBody(), 5_500)).toBe(true);
     // A tap on the entry already shown puts nothing new on screen.
     expect(needsYouTakesAnswer(apply(start, focus("a", 5_000)), approvalBody(), 5_001)).toBe(true);
   });

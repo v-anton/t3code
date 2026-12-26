@@ -4,6 +4,7 @@ import { markdownFieldsDirection, markdownProseDirection, textDirection } from "
 import { useGT } from "gt-react";
 import {
   memo,
+  type SyntheticEvent,
   use,
   useEffect,
   useEffectEvent,
@@ -241,6 +242,13 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
     return null;
   }
 
+  // It sits in the toggle, so its own presses never reach that, whether or not they count.
+  const dismiss = (event: SyntheticEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!responseDisabled) onDismiss(prompt.requestId);
+  };
+
   const promptDirection = markdownFieldsDirection(
     prompt.questions.flatMap((question) => [
       question.header,
@@ -303,18 +311,11 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
               render={<span role="button" tabIndex={0} />}
               aria-label={gt`Dismiss question without answering`}
               title={gt`Dismiss question without answering`}
-              disabled={isResponding}
+              aria-disabled={responseDisabled}
               data-pending-user-input-dismiss
-              onClick={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                onDismiss(prompt.requestId);
-              }}
+              onClick={dismiss}
               onKeyDown={(event) => {
-                if (event.key !== "Enter" && event.key !== " ") return;
-                event.preventDefault();
-                event.stopPropagation();
-                onDismiss(prompt.requestId);
+                if (event.key === "Enter" || event.key === " ") dismiss(event);
               }}
             />
           ) : null}

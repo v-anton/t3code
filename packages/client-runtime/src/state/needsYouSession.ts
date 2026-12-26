@@ -50,6 +50,8 @@ export type NeedsYouEvent =
   /** The user picked an entry, or null to go back to the list. */
   | { readonly type: "focus"; readonly id: string | null; readonly now: number }
   | { readonly type: "move"; readonly step: 1 | -1; readonly now: number }
+  /** The entry in focus shows something new to read, such as its next question. */
+  | { readonly type: "rest"; readonly now: number }
   /** Leave an entry that is no longer waiting. */
   | { readonly type: "next"; readonly now: number }
   | { readonly type: "sending"; readonly id: string }
@@ -273,6 +275,8 @@ export function needsYouSession(session: NeedsYouSession, event: NeedsYouEvent):
       const next = stepFocusKey(rows, session.focused?.id ?? null, event.step, () => true);
       return { ...focusOn(session, next, event.now), wentBack: false };
     }
+    case "rest":
+      return rest(session, event.now);
     case "next":
       return session.focused === null ? session : moveOn(session, session.focused.id, event.now);
     case "sending": {

@@ -207,6 +207,7 @@ export function NeedsYouPage() {
       ),
     retry: answers.retry,
     typed: (entry, text) => send({ type: "typed", id: entry.id, text }),
+    rest: () => send({ type: "rest", now: Date.now() }),
     next: () => go({ type: "next", now: Date.now() }),
     open: (entry) =>
       leave(entry, () =>

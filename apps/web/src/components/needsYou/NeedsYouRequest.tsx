@@ -53,6 +53,8 @@ export interface NeedsYouActions {
   readonly settle: (entry: NeedsYouEntry, error: string | null) => Promise<void>;
   readonly retry: (entry: NeedsYouEntry) => void;
   readonly typed: (entry: NeedsYouEntry, text: string) => void;
+  /** The request shows something new to read, so answers rest again. */
+  readonly rest: () => void;
   readonly next: () => void;
   /** Opens the entry where it lives: its thread, or its run. */
   readonly open: (entry: NeedsYouEntry) => void;
@@ -208,6 +210,7 @@ function RequestCard({
           entry={entry}
           question={body.question}
           host={host}
+          onStep={actions.rest}
           onTyped={(text) => actions.typed(entry, text)}
         />
       ) : null;
