@@ -4,6 +4,7 @@ import {
   ungrouped,
   useSetThreadGroups,
 } from "../components/ThreadGroupDialog";
+import { capabilityProfilesForChoice } from "@t3tools/client-runtime/capability-profile-choices";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { requestCustomSnooze } from "../components/customSnoozeDialogStore";
@@ -47,6 +48,7 @@ import { readEnvironmentScope } from "../state/session";
 import {
   readEnvironmentServerConfigLoaded,
   readEnvironmentSupportsAutoSettleOptOut,
+  readEnvironmentSupportsCapabilityProfiles,
   readProjects,
   readThreadShell,
 } from "../state/entities";
@@ -109,6 +111,9 @@ export function useThreadActionMenu(input: {
   const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
     reportFailure: false,
   });
+  const setCapabilityProfiles = useOrchestrationCommand(threadEnvironment.setCapabilityProfiles, {
+    reportFailure: false,
+  });
   const handleNewThread = useNewThreadHandler();
   const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);
   const confirmThreadArchive = useClientSettings((s) => s.confirmThreadArchive);
@@ -162,6 +167,9 @@ export function useThreadActionMenu(input: {
         isPinned: thread.pinnedAt != null,
         isSettled: supports.settlement && thread.settledOverride === "settled",
         autoSettleEnabled: thread.autoSettleDisabledAt == null,
+        ...(readEnvironmentSupportsCapabilityProfiles(threadRef.environmentId)
+          ? { capabilityProfiles: thread.capabilityProfiles ?? [] }
+          : {}),
         isSnoozed: supports.snooze && effectiveSnoozed(thread, { now: now.toISOString() }),
         canSnoozeNow: canSnooze(thread, { now: now.toISOString() }),
         isRegeneratingTitle,
@@ -227,6 +235,17 @@ export function useThreadActionMenu(input: {
           failureToast(title, squashAtomCommandFailure(result), m);
         }
       };
+      if (action.startsWith("t3-tools:")) {
+        const capabilityProfiles = capabilityProfilesForChoice(action.slice("t3-tools:".length));
+        if (capabilityProfiles === undefined) return;
+        await reportFailure(m(msg("Failed to change T3 tools")), () =>
+          setCapabilityProfiles({
+            environmentId: threadRef.environmentId,
+            input: { threadId: threadRef.threadId, capabilityProfiles },
+          }),
+        );
+        return;
+      }
       switch (action) {
         case "group":
           openThreadGroupDialog({ kind: "add", threads: [thread] });
