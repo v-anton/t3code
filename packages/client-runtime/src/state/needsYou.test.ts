@@ -188,7 +188,7 @@ const setup = Effect.fnUntraced(function* () {
     Atom.make<AsyncResult.AsyncResult<WorkflowCounts>>(AsyncResult.initial()),
   );
   const listAtom = Atom.family((_id: EnvironmentId) =>
-    Atom.make<AsyncResult.AsyncResult<WorkflowRunsSnapshot>>(AsyncResult.initial()),
+    Atom.make<AsyncResult.AsyncResult<WorkflowRunsSnapshot, string>>(AsyncResult.initial()),
   );
   const listInputs: unknown[] = [];
   const atoms = createNeedsYouAtoms(runtime, {
@@ -222,6 +222,8 @@ const setup = Effect.fnUntraced(function* () {
       registry.set(phaseAtom(id), phase),
     setThreads: (id: EnvironmentId, threads: ReadonlyArray<OrchestrationV2ThreadShell>) =>
       registry.set(threadsAtom(id), threads),
+    failWorkflowList: (id: EnvironmentId, waiting = false) =>
+      registry.set(listAtom(id), AsyncResult.fail("not allowed", { waiting })),
     setWorkflows: (id: EnvironmentId, needsYou: number, list?: Partial<WorkflowRunsSnapshot>) => {
       registry.set(countsAtom(id), AsyncResult.success({ needsYou, active: 0, total: needsYou }));
       if (list !== undefined) {
@@ -416,6 +418,18 @@ describe("what waits on the user", () => {
       expect(queue.listInputs).toEqual([{ waiting: true }]);
       expect(queue.registry.get(queue.atoms.loadingAtom)).toBe(true);
 
+      // Counted and not listed: the queue says so rather than look empty.
+      queue.registry.mount(queue.atoms.failedWorkflowsAtom);
+      queue.failWorkflowList(home);
+      expect(queue.registry.get(queue.atoms.failedWorkflowsAtom)).toEqual([home]);
+      expect(queue.registry.get(queue.atoms.loadingAtom)).toBe(false);
+      queue.atoms.retryWorkflows(queue.registry);
+      expect(queue.registry.get(queue.atoms.loadingAtom)).toBe(true);
+      // Asked again, it still holds the failure until the list comes.
+      queue.failWorkflowList(home, true);
+      expect(queue.registry.get(queue.atoms.failedWorkflowsAtom)).toEqual([]);
+      expect(queue.registry.get(queue.atoms.loadingAtom)).toBe(true);
+
       // A server older than `waiting` sends its whole list, cut short.
       queue.setWorkflows(home, 5, {
         runs: [run("done", "completed", 1), run("asks", "waiting", 1)],
@@ -425,6 +439,8 @@ describe("what waits on the user", () => {
       expect(named(queue.entries())).toEqual(["workflows workflow-question asks"]);
       expect(queue.registry.get(queue.atoms.unlistedAtom)).toBe(4);
       expect(queue.registry.get(queue.atoms.loadingAtom)).toBe(false);
+      queue.setPhase(home, "offline");
+      expect(queue.registry.get(queue.atoms.unlistedAtom)).toBe(0);
     }).pipe(Effect.scoped),
   );
 
@@ -498,6 +514,9 @@ describe("what waits on the user", () => {
         "first",
         "second",
       ]);
+      const reads = Effect.andThen(TestClock.adjust("1 second"), Queue.size(queue.requests));
+      queue.setThreads(home, [{ ...guests(2), title: "Renamed" }]);
+      expect(yield* reads).toBe(0);
       // One message handled: the rest is read again, without a pause.
       yield* share(["second"]);
       queue.setThreads(home, [guests(1)]);
@@ -509,7 +528,7 @@ describe("what waits on the user", () => {
       // The last one handled: what it said stays readable.
       yield* share([]);
       queue.setThreads(home, []);
-      yield* Queue.take(queue.requests);
+      expect(yield* reads).toBe(0);
       expect(texts(Option.getOrThrow(yield* Stream.runHead(bodyOf(shared!))))).toEqual(["second"]);
     }).pipe(Effect.scoped),
   );

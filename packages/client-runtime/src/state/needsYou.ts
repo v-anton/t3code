@@ -23,6 +23,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
@@ -344,21 +345,34 @@ export function createNeedsYouAtoms<R, E>(
     return count;
   }).pipe(Atom.withLabel("needs-you:count"));
 
+  const waitingWorkflows = (environmentId: EnvironmentId) =>
+    input.workflowsLive({ environmentId, input: { waiting: true } });
+
   const workflowListsAtom = Atom.make((get) =>
     [...get(input.serverConfigsAtom).keys()].flatMap((environmentId) => {
       const waiting = get(waitingInWorkflowsAtom(environmentId));
       if (waiting === 0) return [];
       const connected = isConnected(get, environmentId);
-      if (waiting === null) return [{ entries: NO_ENTRIES, loading: connected, unlisted: 0 }];
-      const list = get(input.workflowsLive({ environmentId, input: { waiting: true } }));
+      if (waiting === null) {
+        return [
+          { environmentId, entries: NO_ENTRIES, failed: false, loading: connected, unlisted: 0 },
+        ];
+      }
+      const list = get(waitingWorkflows(environmentId));
       const snapshot = Option.getOrUndefined(AsyncResult.value(list));
       const entries =
         snapshot === undefined ? NO_ENTRIES : workflowEntries(environmentId, snapshot, connected);
+      const failed = connected && AsyncResult.isFailure(list) && !list.waiting;
       return [
         {
+          environmentId,
           entries,
-          loading: connected && list._tag === "Initial",
-          unlisted: snapshot?.unlisted === undefined ? 0 : Math.max(0, waiting - entries.length),
+          failed,
+          loading: connected && !failed && snapshot === undefined,
+          unlisted:
+            connected && snapshot?.unlisted !== undefined
+              ? Math.max(0, waiting - entries.length)
+              : 0,
         },
       ];
     }),
@@ -382,6 +396,15 @@ export function createNeedsYouAtoms<R, E>(
     Atom.withLabel("needs-you:loading"),
   );
 
+  /** Where something waits in workflows and the list of it could not be loaded. */
+  const failedWorkflowsAtom = Atom.make((get): ReadonlyArray<EnvironmentId> => {
+    const failed = get(workflowListsAtom).flatMap((list) =>
+      list.failed ? [list.environmentId] : [],
+    );
+    const previous = Option.getOrElse(get.self<ReadonlyArray<EnvironmentId>>(), () => failed);
+    return arrayElementsEqual(previous, failed) ? previous : failed;
+  }).pipe(Atom.withLabel("needs-you:failed-workflows"));
+
   /** What waits in workflows beyond what an older server lists. The Workflows page has it. */
   const unlistedAtom = Atom.make((get) =>
     get(workflowListsAtom).reduce((sum, list) => sum + list.unlisted, 0),
@@ -398,10 +421,16 @@ export function createNeedsYouAtoms<R, E>(
       readonly environmentId: EnvironmentId;
       readonly input: BodyInput;
     }) => {
-      // Requests do not change while they wait. Guest messages come and go.
+      // Requests do not change while they wait. Guest messages come and go, and once the last
+      // one is handled the entry keeps showing what it said.
       if (requestId !== undefined) return undefined;
       const id = entryId("guest", environmentId, threadId);
-      return Atom.make((get) => get(threadEntriesAtom).find((entry) => entry.id === id));
+      return Atom.make((get): string | null => {
+        const entry = get(threadEntriesAtom).find((candidate) => candidate.id === id);
+        return entry?.kind === "guest"
+          ? `${entry.count} since ${entry.since}`
+          : Option.getOrNull(get.self<string | null>());
+      });
     },
     execute: (input: BodyInput, _emit, previous: Option.Option<NeedsYouBody | null>) =>
       readBody(input, previous),
@@ -411,6 +440,13 @@ export function createNeedsYouAtoms<R, E>(
     countAtom,
     entriesAtom,
     loadingAtom,
+    failedWorkflowsAtom,
+    /** Asks for the lists that failed again. A subscription that failed does not by itself. */
+    retryWorkflows: (registry: AtomRegistry.AtomRegistry) => {
+      for (const environmentId of registry.get(failedWorkflowsAtom)) {
+        registry.refresh(waitingWorkflows(environmentId));
+      }
+    },
     unlistedAtom,
     /**
      * What the focused entry asks, read once the focus rests on it. Null for an entry whose list
