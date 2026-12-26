@@ -3,6 +3,7 @@ import { expect, it } from "@effect/vitest";
 import {
   CommandId,
   EventId,
+  MessageId,
   NodeId,
   ProjectId,
   RunId,
@@ -21,6 +22,7 @@ import { ServerSettingsError } from "@t3tools/contracts/settings";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -34,6 +36,7 @@ import * as ToolServices from "../../testkit/ToolServices.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import * as ProjectService from "../project/ProjectService.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
@@ -219,16 +222,17 @@ const seedThread = (
     }),
   );
 
-const seedRun = (threadId: ThreadId, over: Partial<OrchestrationV2Run> = {}) =>
+const seedRun = (
+  threadId: ThreadId,
+  over: Partial<OrchestrationV2Run> = {},
+  runId = RunId.make(`run:${threadId}`),
+) =>
   Effect.flatMap(ProjectionStore.ProjectionStoreV2, (projections) =>
     projections.apply(
       PersistenceFixtures.runEvent(
-        `run:${threadId}`,
+        runId,
         "run.created",
-        PersistenceFixtures.makeRun(threadId, RunId.make(`run:${threadId}`), SEEDED_AT, {
-          status: "running",
-          ...over,
-        }),
+        PersistenceFixtures.makeRun(threadId, runId, SEEDED_AT, { status: "running", ...over }),
       ),
     ),
   );
@@ -312,6 +316,7 @@ const openSession = Effect.fnUntraced(function* (
       }),
     );
   return {
+    requestNamespace: config.providerSessionId,
     listed: Effect.map(
       rpc("tools/list", {}),
       ({ result }) => new Map(result!.tools!.map((tool) => [tool.name, tool] as const)),
@@ -654,6 +659,44 @@ it.live("a dry run sees what a call's arguments would have refused", () =>
     expect(working.map(({ status }) => status)).not.toContain("cancelled");
 
     yield* limitCodex();
+    const { id: projectId } = yield* Context.get(services, ProjectService.ProjectService).create({
+      commandId: CommandId.make("project:dry-run"),
+      projectId: ProjectId.make("project:dry-run"),
+      title: "Dry run",
+      workspaceRoot: yield* Context.get(services, FileSystem.FileSystem).makeTempDirectoryScoped(),
+      defaultModelSelection: { instanceId, model: "gpt-5" },
+    });
+    const again = { projectId, clientRequestId: "again" };
+    const schedule = {
+      ...again,
+      prompt: "Look",
+      schedule: { type: "webhook" },
+      freshSession: true,
+    };
+    const repeating = yield* openSession(services, startedId);
+    for (const [tool, args] of [
+      ["schedule_task", schedule],
+      ["t3_thread_launch", { ...launch, ...again }],
+    ] as const) {
+      const foretold = Effect.map(
+        repeating.call("t3_tool_check", { tool, arguments: args }),
+        ({ result }) => result?.structuredContent,
+      );
+      expect(yield* foretold, tool).toMatchObject({ verdict: "allowed" });
+      expect(textOf(yield* repeating.call(tool, args)), tool).toContain(projectId);
+      // The user may have widened what the first call made, and the repeat acts on that.
+      expect(yield* foretold, tool).toMatchObject({ verdict: "unknown" });
+    }
+    const created = { threads: [{}], clientRequestId: "again" };
+    yield* seedThread(ThreadId.make(`thread:mcp:${repeating.requestNamespace}:again:0`), []).pipe(
+      Effect.provide(services),
+    );
+    const createdAgain = yield* repeating.call("t3_tool_check", {
+      tool: "create_threads",
+      arguments: created,
+    });
+    expect(createdAgain.result?.structuredContent).toMatchObject({ verdict: "unknown" });
+
     const plansId = ThreadId.make("thread:dry-run-plans");
     yield* seedThread(plansId, [], { runtimeMode: "auto", interactionMode: "plan" }).pipe(
       Effect.provide(services),
@@ -776,6 +819,56 @@ it.live("a dry run sees what a call's arguments would have refused", () =>
     });
 
     yield* limitCodex({ preset: "reviewer" });
+    const elsewhere = ProviderInstanceId.make("codex_open");
+    const waitsElsewhere = (id: ThreadId) =>
+      seedRun(
+        id,
+        {
+          status: "queued",
+          ordinal: 2,
+          providerInstanceId: elsewhere,
+          userMessageId: MessageId.make(`message:waiting:${id}`),
+        },
+        RunId.make(`run:waiting:${id}`),
+      ).pipe(Effect.provide(services));
+    yield* setProfiles(threadId, []);
+    yield* waitsElsewhere(threadId);
+    const waiting = { queuedRunId: `run:waiting:${threadId}` };
+    const refusedForQueue = Effect.fnUntraced(function* (tool: string, args: Arguments) {
+      expect(yield* dryRun(tool, args), encodeJson(args)).toMatchObject({
+        verdict: "denied",
+        decidedBy: "tool_profile",
+      });
+      expect(textOf(yield* call(tool, args)), encodeJson(args)).toContain("waiting in thread");
+    });
+    yield* refusedForQueue("t3_queue", { ...waiting, action: "edit", text: "Edited" });
+    yield* refusedForQueue("t3_queue", { ...waiting, action: "cancel" });
+    yield* refusedForQueue("t3_queue", { ...waiting, action: "reorder", beforeRunId: null });
+    yield* refusedForQueue("t3_thread_interrupt", { threadId, runId: waiting.queuedRunId });
+    expect(yield* dryRun("t3_queue", { action: "list" })).toMatchObject({ verdict: "allowed" });
+    const image = {
+      type: "image",
+      id: "pending-image",
+      name: "a.png",
+      mimeType: "image/png",
+      sizeBytes: 1,
+    };
+    for (const [tool, args] of [
+      ["t3_thread_send", { threadId, message: "Look" }],
+      ["t3_thread_send_attachments", { attachments: [image] }],
+    ] as const) {
+      expect(yield* dryRun(tool, args), tool).toMatchObject({ verdict: "unknown" });
+    }
+    yield* limitCodex({ preset: "implementer" });
+    const taskThreadId = ThreadId.make("thread:dry-run-task");
+    yield* seedThread(taskThreadId, []).pipe(Effect.provide(services));
+    yield* seedTask(threadId, taskThreadId).pipe(Effect.provide(services));
+    const cancel = { taskId: `node:${taskThreadId}` };
+    expect(yield* dryRun("task_cancel", cancel)).toMatchObject({ verdict: "allowed" });
+    yield* waitsElsewhere(taskThreadId);
+    yield* refusedForQueue("task_cancel", cancel);
+    yield* limitCodex({ preset: "reviewer" });
+
     const itsOwnIdThere = { environmentId: "environment:box", threadId, message: "Look" };
     expect(yield* dryRun("t3_thread_send", itsOwnIdThere)).toMatchObject({
       verdict: "denied",

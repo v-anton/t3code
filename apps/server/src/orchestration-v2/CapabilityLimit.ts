@@ -96,6 +96,24 @@ export const targetCapabilityRefusal = (
     ? undefined
     : `Thread ${threadId} can use T3 tools that this call's T3 tool profile does not allow, so the call cannot act on it. Work in this thread, start a thread of your own, or tell the user what you needed.`;
 
+/**
+ * Why a caller may not change a thread's waiting messages. One that names no model runs on the
+ * provider the ones before it leave the thread on, so a single broader one rules the queue out.
+ */
+export const queueCapabilityRefusal = (
+  caller: ProfiledCaller,
+  thread: Parameters<typeof capabilityCeilingOf>[0] & { readonly id: ThreadId },
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  ceilingOf: (target: Parameters<typeof capabilityCeilingOf>[0]) => CapabilityCeiling,
+): string | undefined =>
+  runs.some(
+    ({ status, providerInstanceId }) =>
+      status === "queued" &&
+      !capabilityCeilingWithin(ceilingOf({ ...thread, providerInstanceId }), caller.ceiling),
+  )
+    ? `A message waiting in thread ${thread.id} is for a provider with T3 tools that this call's T3 tool profile does not allow, so the call cannot add to or change the messages waiting there. Wait until it has run, or tell the user what you needed.`
+    : undefined;
+
 export interface ThreadLookup<E, R> {
   readonly thread: (threadId: ThreadId) => Effect.Effect<OrchestrationV2AppThread | null, E, R>;
   readonly runs: (threadId: ThreadId) => Effect.Effect<ReadonlyArray<OrchestrationV2Run>, E, R>;
