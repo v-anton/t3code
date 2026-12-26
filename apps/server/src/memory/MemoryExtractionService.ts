@@ -29,7 +29,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import { isThreadEligibleForMemory } from "./MemoryDeliveryService.ts";
 import { applyExtractedOps } from "./memoryExtraction.ts";
-import { exportMemoryMarkdown, resolveMemoryProject } from "./memoryScope.ts";
+import { exportChangedMemory, resolveMemoryProject } from "./memoryScope.ts";
 import * as MemoryService from "./MemoryService.ts";
 
 /**
@@ -79,7 +79,7 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const context = yield* Effect.context<
     | Effect.Services<ReturnType<typeof resolveMemoryProject>>
-    | Effect.Services<ReturnType<typeof exportMemoryMarkdown>>
+    | Effect.Services<ReturnType<typeof exportChangedMemory>>
   >();
   const oneAtATime = yield* Semaphore.make(1);
 
@@ -213,7 +213,13 @@ const make = Effect.gen(function* () {
         return applied;
       }),
     );
-    if (changed.length > 0) yield* exportMemoryMarkdown(scopeKey);
+    if (changed.length > 0) {
+      yield* exportChangedMemory(
+        changed.some((memory) => memory.scope.type === "global")
+          ? { type: "global" }
+          : { type: "project", scopeKey },
+      );
+    }
   }, Effect.provide(context));
 
   const extractThreadNow: MemoryExtractionService["Service"]["extractThreadNow"] = Effect.fn(
@@ -242,9 +248,19 @@ const make = Effect.gen(function* () {
         if (event.type !== "run.created" && event.type !== "run.updated") return Effect.void;
         const { status } = event.payload;
         if (BUSY_STATUSES.has(status)) return FiberMap.remove(timers, event.threadId);
-        return status === "queued"
-          ? Effect.void
-          : FiberMap.run(timers, event.threadId, extractWhenIdle(event.threadId));
+        if (status === "queued") return Effect.void;
+        return serverSettings.getSettings.pipe(
+          Effect.flatMap((settings) => {
+            const enabledAnywhere =
+              settings.memory.enabled ||
+              Object.values(settings.projectSettingsOverrides).some(
+                (override) => override.memoryEnabled === true,
+              );
+            return enabledAnywhere
+              ? FiberMap.run(timers, event.threadId, extractWhenIdle(event.threadId))
+              : Effect.void;
+          }),
+        );
       }),
     );
   });

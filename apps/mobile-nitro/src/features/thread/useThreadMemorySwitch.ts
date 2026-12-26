@@ -9,7 +9,10 @@ import { memoryEnvironment, useThreadMemoryPaused } from "../../state/memory.ts"
 import { appAtomRegistry } from "../../state/registry.ts";
 
 export function useThreadMemorySwitch(
-  thread: Pick<EnvironmentThreadShell, "environmentId" | "id" | "projectId"> | null,
+  thread: Pick<
+    EnvironmentThreadShell,
+    "environmentId" | "id" | "projectId" | "lineage" | "delegatedFrom"
+  > | null,
 ) {
   const m = useMessages();
   const paused = useThreadMemoryPaused(thread);

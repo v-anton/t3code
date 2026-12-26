@@ -94,7 +94,7 @@ export class MemoryService extends Context.Service<
     /** Full records in the order of `ids`, leaving out unknown ones. */
     readonly get: (
       ids: ReadonlyArray<MemoryId>,
-      options?: { readonly touchRecalled?: boolean },
+      options?: { readonly touchRecalled?: boolean; readonly scopeKey?: string },
     ) => Effect.Effect<ReadonlyArray<MemoryRecord>, MemoryStorageError>;
     /** A `scopeKey` lists that project's memories and the global ones. */
     readonly list: (input?: {
@@ -146,7 +146,12 @@ export class MemoryService extends Context.Service<
       readonly cwdPath?: string;
       readonly maxBytes?: number;
     }) => Effect.Effect<
-      { readonly text: string; readonly includedIds: ReadonlyArray<MemoryId> } | undefined,
+      | {
+          readonly text: string;
+          readonly includedIds: ReadonlyArray<MemoryId>;
+          readonly pinnedIds: ReadonlyArray<MemoryId>;
+        }
+      | undefined,
       MemoryStorageError
     >;
     /** Without a `scopeKey`, picks from global memories only. */
@@ -201,6 +206,10 @@ const MAX_QUERY_CHARS = 400;
 const LIST_LIMIT = 200;
 const MANIFEST_CANDIDATES = 100;
 const RETENTION_BATCH = 500;
+const MAX_IMPORT_DEPTH = 4;
+const MAX_IMPORT_ENTRIES = 2_000;
+const MAX_IMPORT_FILES = 200;
+const MAX_IMPORT_FILE_BYTES = 256 * 1024;
 
 const encodeStrings = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 const encodeDetail = Schema.encodeSync(
@@ -568,17 +577,17 @@ const make = Effect.gen(function* () {
     ids,
     options,
   ) {
+    const scopeFilter = options?.scopeKey === undefined ? sql`TRUE` : inScope(options.scopeKey);
     if (options?.touchRecalled === true) {
       yield* sql`
           UPDATE memories SET last_recalled_at = ${yield* nowIso}
-          WHERE status = 'active' AND id IN (${idList(ids)})
+          WHERE status = 'active' AND id IN (${idList(ids)}) AND ${scopeFilter}
         `;
     }
     const memories = new Map(
-      (yield* selectRecords(sql`memories WHERE id IN (${idList(ids)})`)).map((memory) => [
-        memory.id,
-        memory,
-      ]),
+      (yield* selectRecords(sql`memories WHERE id IN (${idList(ids)}) AND ${scopeFilter}`)).map(
+        (memory) => [memory.id, memory],
+      ),
     );
     return [...new Set(ids)].flatMap((id) => memories.get(id) ?? []);
   }, storageErrors("read"));
@@ -843,17 +852,61 @@ const make = Effect.gen(function* () {
   const importNative: MemoryService["Service"]["importNative"] = Effect.fn(
     "MemoryService.importNative",
   )(function* ({ source, sourceDir, scope }) {
-    const entries = yield* fileSystem
-      .readDirectory(sourceDir, { recursive: true })
+    const rootNames = yield* fileSystem
+      .readDirectory(sourceDir)
       .pipe(
         Effect.mapError(
           (cause) => new MemoryIoError({ operation: "import", path: sourceDir, cause }),
         ),
       );
     const counts = { imported: 0, deduplicated: 0, rejectedSecrets: 0, skipped: 0 };
-    for (const entry of entries.filter((name) => /\.md$/iu.test(name)).toSorted()) {
+    const files: Array<{ readonly entry: string; readonly fullPath: string }> = [];
+    const queue: Array<{
+      readonly dir: string;
+      readonly rel: string;
+      readonly depth: number;
+      readonly names?: ReadonlyArray<string>;
+    }> = [{ dir: sourceDir, rel: "", depth: 0, names: rootNames }];
+    let inspectedEntries = 0;
+
+    while (queue.length > 0 && inspectedEntries < MAX_IMPORT_ENTRIES) {
+      const current = queue.shift()!;
+      const names =
+        current.names ??
+        (yield* fileSystem
+          .readDirectory(current.dir)
+          .pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning("Skipped an unreadable memory folder.", cause).pipe(Effect.as([])),
+            ),
+          ));
+      for (const name of names.toSorted()) {
+        if (inspectedEntries >= MAX_IMPORT_ENTRIES) break;
+        inspectedEntries += 1;
+        const fullPath = path.join(current.dir, name);
+        const rel = current.rel === "" ? name : path.join(current.rel, name);
+        const info = yield* fileSystem.lstat(fullPath).pipe(Effect.orElseSucceed(() => undefined));
+        if (info === undefined || info.type === "SymbolicLink") continue;
+        if (info.type === "Directory") {
+          if (current.depth < MAX_IMPORT_DEPTH) {
+            queue.push({ dir: fullPath, rel, depth: current.depth + 1 });
+          }
+          continue;
+        }
+        if (info.type !== "File" || !/\.md$/iu.test(name)) continue;
+        if (Number(info.size) > MAX_IMPORT_FILE_BYTES || files.length >= MAX_IMPORT_FILES) {
+          counts.skipped += 1;
+          continue;
+        }
+        files.push({ entry: rel, fullPath });
+      }
+    }
+
+    for (const { entry, fullPath } of files.toSorted((left, right) =>
+      left.entry.localeCompare(right.entry),
+    )) {
       const text = yield* fileSystem
-        .readFileString(path.join(sourceDir, entry))
+        .readFileString(fullPath)
         .pipe(
           Effect.catch((cause) =>
             Effect.logWarning("Skipped an unreadable memory file.", cause).pipe(Effect.as("")),

@@ -25,7 +25,13 @@ export function renderMemoryManifest(input: {
   readonly pinned: ReadonlyArray<MemoryCard>;
   readonly topicCandidates: ReadonlyArray<MemoryCard>;
   readonly maxBytes?: number;
-}): { readonly text: string; readonly includedIds: ReadonlyArray<MemoryId> } | undefined {
+}):
+  | {
+      readonly text: string;
+      readonly includedIds: ReadonlyArray<MemoryId>;
+      readonly pinnedIds: ReadonlyArray<MemoryId>;
+    }
+  | undefined {
   if (input.totalActive === 0) return undefined;
   const maxBytes = input.maxBytes ?? MEMORY_MANIFEST_MAX_BYTES;
   const scope = inline(input.scopeLabel).replaceAll('"', "'");
@@ -41,12 +47,14 @@ export function renderMemoryManifest(input: {
   if (!fits([], [])) return undefined;
 
   const includedIds: Array<MemoryId> = [];
+  const pinnedIds: Array<MemoryId> = [];
   const pinned: Array<string> = [];
   for (const card of input.pinned) {
     const line = `- ${inline(card.summary)}`;
     if (!fits([...pinned, line], [])) continue;
     pinned.push(line);
     includedIds.push(card.id);
+    pinnedIds.push(card.id);
   }
   const topics: Array<string> = [];
   for (const card of input.topicCandidates) {
@@ -55,7 +63,7 @@ export function renderMemoryManifest(input: {
     topics.push(slug);
     includedIds.push(card.id);
   }
-  return { text: render(pinned, topics), includedIds };
+  return { text: render(pinned, topics), includedIds, pinnedIds };
 }
 
 const renderHints = (hints: ReadonlyArray<MemoryHint>) =>

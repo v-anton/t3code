@@ -3731,8 +3731,15 @@ export const layer: Layer.Layer<
             deliveredItemIds: freshContext.deliveredItemIds,
             retryHandoff: yield* prepareRetryHandoff(freshContext),
           };
+          const {
+            memoryEnabled: _staleMemoryEnabled,
+            nativeMemoryMode: _staleNativeMemoryMode,
+            memoryManifest: _staleMemoryManifest,
+            memoryHints: _staleMemoryHints,
+            ...baseTurnInput
+          } = turnInput;
           yield* startWithHandoffs({
-            ...turnInput,
+            ...baseTurnInput,
             ...(yield* prepareTurnMemory(true)),
             providerThread: recoveredThread,
           });

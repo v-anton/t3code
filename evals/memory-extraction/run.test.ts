@@ -1,3 +1,4 @@
+import { toJsonSchemaObject } from "@t3tools/provider-core/server/textGenerationUtils";
 import { expect, it } from "@effect/vitest";
 import type { MemoryExtractionOp } from "@t3tools/provider-core/server/textGeneration";
 import {
@@ -145,11 +146,18 @@ it.effect.each(cases)("grades $id", (entry) =>
   }),
 );
 
-it("asks for at most three operations", () => {
+it("keeps the wire schema free of maxItems while prompting for at most three operations", () => {
   const isOutput = Schema.is(MemoryExtractionOutputSchema);
   const ops = Array.from({ length: 4 }, () => add("Title", "Summary."));
   expect(isOutput({ ops: ops.slice(1) })).toBe(true);
-  expect(isOutput({ ops })).toBe(false);
+  expect(JSON.stringify(toJsonSchemaObject(MemoryExtractionOutputSchema))).not.toContain(
+    '"maxItems"',
+  );
+  const { prompt } = buildMemoryExtractionPrompt({
+    existingMemories: [],
+    messages: [{ role: "user", text: "Use pnpm." }],
+  });
+  expect(prompt).toContain("0 to 3 operations");
 });
 
 it("keeps conversation text inside its fence and under its own speaker", () => {

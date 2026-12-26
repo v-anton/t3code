@@ -2,7 +2,7 @@ import type { MemoryScope } from "@t3tools/contracts/memory";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 
-import { exportMemoryMarkdown, resolveMemoryProject } from "../../../memory/memoryScope.ts";
+import { exportChangedMemory, resolveMemoryProject } from "../../../memory/memoryScope.ts";
 import * as MemoryService from "../../../memory/MemoryService.ts";
 import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -56,8 +56,12 @@ export const layer = McpToolAccess.toLayer(MemoryToolkit, {
         const memories = yield* MemoryService.MemoryService;
         if (input.action === "get") {
           const ids = yield* required(input.ids, "ids");
+          const caller = yield* callerThread(scope);
           const found = yield* memories
-            .get(ids, { touchRecalled: true })
+            .get(ids, {
+              touchRecalled: true,
+              ...(caller === undefined ? {} : { scopeKey: caller.project.scopeKey }),
+            })
             .pipe(Effect.mapError(unavailable));
           return {
             memories: found.filter(
@@ -87,6 +91,15 @@ export const layer = McpToolAccess.toLayer(MemoryToolkit, {
           const memories = yield* MemoryService.MemoryService;
           if (input.action === "forget") {
             const id = yield* required(input.id, "id");
+            const caller = yield* callerThread(scope);
+            if (caller !== undefined) {
+              const [visible] = yield* memories
+                .get([id], { scopeKey: caller.project.scopeKey })
+                .pipe(Effect.mapError(unavailable));
+              if (visible === undefined) {
+                return yield* invalid(`Memory ${id} was not found.`);
+              }
+            }
             const { scope: forgotten } = yield* memories
               .retract({
                 id,
@@ -100,14 +113,7 @@ export const layer = McpToolAccess.toLayer(MemoryToolkit, {
                     : unavailable(error),
                 ),
               );
-            const exported =
-              forgotten.type === "global"
-                ? yield* callerThread(scope).pipe(
-                    Effect.map((caller) => caller?.project.scopeKey),
-                    Effect.orElseSucceed(() => undefined),
-                  )
-                : forgotten.scopeKey;
-            if (exported !== undefined) yield* exportMemoryMarkdown(exported);
+            yield* exportChangedMemory(forgotten);
             return { retracted: true as const, id };
           }
 
@@ -134,6 +140,14 @@ export const layer = McpToolAccess.toLayer(MemoryToolkit, {
                     scopeKey,
                     pathPrefix: yield* required(input.pathPrefix, "pathPrefix"),
                   };
+          }
+          if (input.supersedesId !== undefined && caller !== undefined) {
+            const [target] = yield* memories
+              .get([input.supersedesId], { scopeKey: caller.project.scopeKey })
+              .pipe(Effect.mapError(unavailable));
+            if (target === undefined) {
+              return yield* invalid(`Memory ${input.supersedesId} was not found.`);
+            }
           }
           const projections = yield* ProjectionStore.ProjectionStoreV2;
           const run =
@@ -174,7 +188,7 @@ export const layer = McpToolAccess.toLayer(MemoryToolkit, {
           if (result.outcome === "skipped_rolled_back") {
             return yield* invalid("Not saved: the user rolled this run back.");
           }
-          if (caller !== undefined) yield* exportMemoryMarkdown(caller.project.scopeKey);
+          yield* exportChangedMemory(result.memory.scope);
           return { outcome: result.outcome, memory: result.memory };
         }),
       { linkedCallers: { refused: "change this environment's memories" } },

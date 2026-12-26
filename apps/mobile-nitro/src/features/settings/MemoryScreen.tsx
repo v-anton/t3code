@@ -29,7 +29,8 @@ import { useState } from "react";
 
 import { useMessages } from "../../i18n/messages.ts";
 import { environmentQueryError, reportFailure } from "../../lib/failures.ts";
-import type { DetailRoutes, SettingsRoutes } from "../../routes.ts";
+import { openAppLink } from "../../navigation/rootNavigation.ts";
+import type { SettingsRoutes } from "../../routes.ts";
 import { memoryEnvironment } from "../../state/memory.ts";
 import { useOptionalAtomValue } from "../../state/optionalAtom.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
@@ -48,7 +49,7 @@ import {
   useSettingsScopeFilter,
 } from "./EnvironmentPicker.tsx";
 
-type Navigation = StackNavigationProp<SettingsRoutes & DetailRoutes>;
+type Navigation = StackNavigationProp<SettingsRoutes>;
 type MemoryListFilter = Pick<MemoryFilter, "scopeType" | "kind" | "pinnedOnly" | "unreviewedOnly">;
 
 const SEARCH_DEBOUNCE_MS = 150;
@@ -454,6 +455,9 @@ function ReviewSection({
 function TransferSection({ environmentId, projectId, canOperate }: MemoryScopeProps) {
   const m = useMessages();
   const [busy, setBusy] = useState<"export" | MemoryNativeSource | null>(null);
+  const canImport = useAtomValue(
+    memoryEnvironment.importNativeMemories.permissionAtom(environmentId),
+  );
   const target = projectId === null ? {} : { projectId };
   const runExport = async () => {
     setBusy("export");
@@ -510,6 +514,7 @@ function TransferSection({ environmentId, projectId, canOperate }: MemoryScopePr
     );
   };
   const disabled = !canOperate || busy !== null;
+  const importDisabled = !canImport || busy !== null;
   return (
     <GroupedSection>
       <ActionRow
@@ -527,14 +532,14 @@ function TransferSection({ environmentId, projectId, canOperate }: MemoryScopePr
             : m(msg("Import from Claude"))
         }
         busy={busy === "claude"}
-        disabled={disabled || projectId === null}
+        disabled={importDisabled || projectId === null}
         onPress={() => void runImport("claude")}
       />
       <ActionRow
         icon="tray.and.arrow.down"
         title={m(msg("Import from Codex"))}
         busy={busy === "codex"}
-        disabled={disabled}
+        disabled={importDisabled}
         onPress={() => void runImport("codex")}
       />
     </GroupedSection>
@@ -621,10 +626,12 @@ function MemoryRow({
     formatCompactRelativeTime(memory.updatedAt, m),
   ].join(" · ");
   const details = [
-    memory.body === memory.summary ? null : memory.body,
-    memory.symbols.length === 0 ? null : memory.symbols.join("  "),
-    memory.cues.length === 0 ? null : m(msg`Search words: ${{ words: memory.cues.join(", ") }}`),
-  ].filter((line) => line !== null);
+    memory.body === memory.summary ? null : { key: "body", text: memory.body },
+    memory.symbols.length === 0 ? null : { key: "symbols", text: memory.symbols.join("  ") },
+    memory.cues.length === 0
+      ? null
+      : { key: "cues", text: m(msg`Search words: ${{ words: memory.cues.join(", ") }}`) },
+  ].filter((detail) => detail !== null);
   const disabled = !canOperate || busy;
   return (
     <View
@@ -656,9 +663,9 @@ function MemoryRow({
           </Text>
         </View>
         {open
-          ? details.map((line) => (
-              <Text key={line} fontSize={14} color={theme.foreground} numberOfLines={0}>
-                {line}
+          ? details.map((detail) => (
+              <Text key={detail.key} fontSize={14} color={theme.foreground} numberOfLines={0}>
+                {detail.text}
               </Text>
             ))
           : null}
@@ -689,7 +696,7 @@ function MemoryRow({
           } else if (action === "pin" || action === "review") void act(action);
           else if (action === "forget") void confirmForget();
           else if (action === "thread" && threadId !== null) {
-            navigation.push("Thread", { environmentId, threadId, title: "", subtitle: "" });
+            openAppLink({ kind: "thread", environmentId, threadId });
           }
         }}
       />

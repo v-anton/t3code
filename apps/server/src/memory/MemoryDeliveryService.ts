@@ -104,7 +104,12 @@ const make = Effect.gen(function* () {
       const project = yield* resolveMemoryProject(projectId).pipe(Effect.provide(scopeContext));
       if (project === undefined) return undefined;
       const manifest = yield* memories.buildSessionManifest(project);
-      delivery = { projectId, project, manifest: manifest?.text, deliveredIds: new Set() };
+      delivery = {
+        projectId,
+        project,
+        manifest: manifest?.text,
+        deliveredIds: new Set(manifest?.pinnedIds ?? []),
+      };
     }
     deliveries.delete(providerThreadId);
     deliveries.set(providerThreadId, delivery);

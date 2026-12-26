@@ -39,6 +39,7 @@ import * as McpHttpServer from "../../McpHttpServer.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpSessionRegistry from "../../McpSessionRegistry.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import { ToolSearchToolkit } from "../toolSearch/tools.ts";
 import * as MemoryHandlers from "./handlers.ts";
 import { MemoryToolkit } from "./tools.ts";
 
@@ -417,5 +418,38 @@ it.effect("follows the calling thread's own switch and its project's Labs settin
       Effect.provide(support),
     );
     expect(refused.at(-1)?.result).toMatchObject({ code: "capability_denied" });
+
+    const toolSearchDesc = ToolSearchToolkit.tools.tool_search.description ?? "";
+    expect(toolSearchDesc).not.toContain("t3_memory");
+  }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("isolates project memories on get, forget, and supersedesId across projects", () =>
+  Effect.gen(function* () {
+    const { settings, call } = yield* serve;
+    yield* settings.updateSettings({ memory: { enabled: true } });
+
+    const appMemory = (yield* call("app", portFact)).memory!;
+    const globalMemory = (yield* call("app", {
+      ...portFact,
+      title: "Shared style",
+      scope: "global",
+    })).memory!;
+
+    expect(yield* call("notes", { action: "get", ids: [appMemory.id] })).toEqual({ memories: [] });
+    expect((yield* call("notes", { action: "get", ids: [globalMemory.id] })).memories).toHaveLength(
+      1,
+    );
+    expect(yield* call("notes", { action: "forget", id: appMemory.id })).toMatchObject({
+      code: "invalid_request",
+    });
+    expect(
+      yield* call("notes", {
+        ...portFact,
+        title: "Hijack",
+        supersedesId: appMemory.id,
+      }),
+    ).toMatchObject({ code: "invalid_request" });
+    expect((yield* call("app", { action: "get", ids: [appMemory.id] })).memories).toHaveLength(1);
   }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
 );

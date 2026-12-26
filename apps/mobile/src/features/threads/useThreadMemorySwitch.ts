@@ -7,7 +7,10 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { reportMemoryFailure } from "../settings/reportMemoryFailure";
 
 export function useThreadMemorySwitch(
-  thread: Pick<EnvironmentThreadShell, "environmentId" | "id" | "projectId"> | null,
+  thread: Pick<
+    EnvironmentThreadShell,
+    "environmentId" | "id" | "projectId" | "lineage" | "delegatedFrom"
+  > | null,
 ) {
   const gt = useGT();
   const paused = useThreadMemoryPaused(thread);

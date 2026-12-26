@@ -568,7 +568,7 @@ export function buildThreadTitlePrompt(input: ThreadTitlePromptInput) {
   };
 }
 
-const MAX_MEMORY_OPS = 3;
+export const MAX_MEMORY_OPS = 3;
 const MAX_BURST = 12_000;
 const MAX_BURST_MESSAGE = 2_500;
 const BURST_ASSISTANT_RESERVE = 4_000;
@@ -605,7 +605,7 @@ export const MemoryExtractionOutputSchema = Schema.Struct({
         reason: Schema.String,
       }),
     ]),
-  ).check(Schema.isMaxLength(MAX_MEMORY_OPS)),
+  ),
 });
 
 const escapeFences = (text: string) =>

@@ -517,5 +517,25 @@ it.effect("imports Claude and Codex memory files without changing them", () =>
       }),
     );
     assert.equal(missing._tag, "MemoryIoError");
+
+    const bounded = yield* fs.makeTempDirectoryScoped({ prefix: "t3-memory-bounds-" });
+    const deepDir = path.join(bounded, "d1", "d2", "d3", "d4", "d5");
+    yield* fs.makeDirectory(deepDir, { recursive: true });
+    yield* fs.writeFileString(path.join(bounded, "ok.md"), "# Bounded\n\nWithin import bounds.\n");
+    yield* fs.writeFileString(path.join(bounded, "huge.md"), `# Huge\n\n${"a".repeat(300_000)}\n`);
+    yield* fs.writeFileString(path.join(deepDir, "too-deep.md"), "# Deep\n\nPast max depth.\n");
+    yield* fs.symlink(path.join(claude, "release-notes.md"), path.join(bounded, "link.md"));
+    const boundedResult = yield* memories.importNative({
+      source: "codex",
+      sourceDir: bounded,
+      scope: { type: "project", scopeKey: "bounded-repo" },
+    });
+    assert.deepEqual(boundedResult, {
+      imported: 1,
+      deduplicated: 0,
+      rejectedSecrets: 0,
+      skipped: 1,
+    });
+    assert.deepEqual(yield* titlesFor("bounded", { scopeKey: "bounded-repo" }), ["Bounded"]);
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );

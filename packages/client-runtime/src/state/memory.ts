@@ -1,5 +1,6 @@
 import type { EnvironmentId, MemoryId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { MemoryListRpcInput, MemoryRecord, MemorySearchHit } from "@t3tools/contracts/memory";
+import { isListedThreadLineage } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type { ServerProvider } from "@t3tools/contracts/server";
@@ -11,6 +12,7 @@ import * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
+import type { EnvironmentThreadShell } from "./models.ts";
 import { resolveProviderInstanceDisplayName } from "./providerInstanceDisplay.ts";
 import {
   createAtomCommandScheduler,
@@ -117,6 +119,16 @@ export const isMemoryEnabledForProject = (
 
 export const isMemoryEnabledForEnvironment = (config: MemoryConfig): boolean =>
   isMemoryEnabledForProject(config, null);
+
+/** Whether a thread can use universal memory, matching the server's delivery gate. */
+export const isThreadShellEligibleForMemory = (
+  thread: Pick<EnvironmentThreadShell, "lineage" | "delegatedFrom"> | null,
+  guestShare: unknown = null,
+): boolean =>
+  thread !== null &&
+  isListedThreadLineage(thread.lineage) &&
+  thread.delegatedFrom === null &&
+  guestShare == null;
 
 /** Whether an environment uses memory at all, even if only one of its projects turned it on. */
 export const isMemoryUsedOnEnvironment = (config: MemoryConfig): boolean =>

@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 
 import {
+  mayContainT3PromptInstructions,
   prependMemoryHints,
   stripT3PromptInstructions,
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
@@ -288,5 +289,8 @@ describe("T3 device instructions", () => {
 
     const prose = "Why does <t3_code_instructions> show up in chat?";
     assert.equal(stripT3PromptInstructions(prose), prose);
+
+    assert.isTrue(mayContainT3PromptInstructions("<t3_memory_hint>\n- [mem_1] truncated"));
+    assert.isFalse(mayContainT3PromptInstructions("Plain follow-up prompt."));
   });
 });

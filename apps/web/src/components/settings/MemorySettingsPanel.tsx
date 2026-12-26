@@ -418,6 +418,9 @@ function MemoryTransferMenu({
 }) {
   const gt = useGT();
   const [busy, setBusy] = useState(false);
+  const canImport = useAtomValue(
+    memoryEnvironment.importNativeMemories.permissionAtom(environmentId),
+  );
   const exportMarkdown = useAtomCommand(memoryEnvironment.exportMemoryMarkdown, {
     reportFailure: false,
   });
@@ -474,7 +477,7 @@ function MemoryTransferMenu({
           <Button
             size="icon-xs"
             variant="ghost-muted"
-            disabled={!canOperate || busy}
+            disabled={(!canOperate && !canImport) || busy}
             aria-busy={busy}
             aria-label={gt`Import or export memories`}
           />
@@ -483,12 +486,15 @@ function MemoryTransferMenu({
         <MoreHorizontalIcon aria-hidden />
       </MenuTrigger>
       <MenuPopup align="end">
-        <MenuItem onClick={() => void runExport()}>
+        <MenuItem disabled={!canOperate || busy} onClick={() => void runExport()}>
           <DownloadIcon />
           <T>Export as Markdown</T>
         </MenuItem>
         <MenuSeparator />
-        <MenuItem disabled={projectId === null} onClick={() => void runImport("claude")}>
+        <MenuItem
+          disabled={!canImport || busy || projectId === null}
+          onClick={() => void runImport("claude")}
+        >
           <ImportIcon />
           {projectId === null ? (
             <T>Import from Claude (choose a project first)</T>
@@ -496,7 +502,7 @@ function MemoryTransferMenu({
             <T>Import from Claude</T>
           )}
         </MenuItem>
-        <MenuItem onClick={() => void runImport("codex")}>
+        <MenuItem disabled={!canImport || busy} onClick={() => void runImport("codex")}>
           <ImportIcon />
           <T>Import from Codex</T>
         </MenuItem>

@@ -20,6 +20,7 @@ import {
   isMemoryEnabledForEnvironment,
   isMemoryEnabledForProject,
   isMemoryUsedOnEnvironment,
+  isThreadShellEligibleForMemory,
   type MemoryFilter,
   memoryManagerTargets,
   sortMemoriesForManager,
@@ -197,6 +198,49 @@ describe("memory lists", () => {
     ]);
 
     expect(ids(sorted)).toEqual(["pinned", "a", "b", "old"]);
+  });
+
+  it("excludes subagents, side chats, workflow steps, delegated threads, and guest-shared threads", () => {
+    const rootLineage = {
+      parentThreadId: null,
+      rootThreadId: ThreadId.make("root"),
+      relationshipToParent: null,
+    };
+    const listed = { lineage: rootLineage, delegatedFrom: null };
+    expect(isThreadShellEligibleForMemory(listed)).toBe(true);
+    expect(isThreadShellEligibleForMemory(null)).toBe(false);
+    expect(isThreadShellEligibleForMemory(listed, { id: "share" })).toBe(false);
+    expect(
+      isThreadShellEligibleForMemory({
+        lineage: {
+          parentThreadId: ThreadId.make("parent"),
+          rootThreadId: ThreadId.make("parent"),
+          relationshipToParent: "subagent",
+        },
+        delegatedFrom: null,
+      }),
+    ).toBe(false);
+    expect(
+      isThreadShellEligibleForMemory({
+        lineage: {
+          parentThreadId: ThreadId.make("parent"),
+          rootThreadId: ThreadId.make("parent"),
+          relationshipToParent: null,
+          sideChat: true,
+        },
+        delegatedFrom: null,
+      }),
+    ).toBe(false);
+    expect(
+      isThreadShellEligibleForMemory({
+        lineage: rootLineage,
+        delegatedFrom: {
+          environmentId: EnvironmentId.make("remote"),
+          threadId: ThreadId.make("parent"),
+          title: "Delegated task",
+        },
+      }),
+    ).toBe(false);
   });
 });
 

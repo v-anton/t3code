@@ -465,6 +465,9 @@ function MemoryTransferMenu({
 }) {
   const gt = useGT();
   const [busy, setBusy] = useState(false);
+  const canImport = useAtomValue(
+    memoryEnvironment.importNativeMemories.permissionAtom(environmentId),
+  );
   const exportMarkdown = useAtomCommand(memoryEnvironment.exportMemoryMarkdown, {
     reportFailure: false,
   });
@@ -513,6 +516,7 @@ function MemoryTransferMenu({
     );
   };
   const disabled = !canOperate || busy;
+  const importDisabled = !canImport || busy;
   return (
     <Menu
       actions={[
@@ -523,9 +527,9 @@ function MemoryTransferMenu({
             projectId === null
               ? gt`Import from Claude (choose a project first)`
               : gt`Import from Claude`,
-          attributes: { disabled: disabled || projectId === null },
+          attributes: { disabled: importDisabled || projectId === null },
         },
-        { id: "codex", title: gt`Import from Codex`, attributes: { disabled } },
+        { id: "codex", title: gt`Import from Codex`, attributes: { disabled: importDisabled } },
       ]}
       onPressAction={({ nativeEvent }) => {
         if (nativeEvent.event === "export") void runExport();

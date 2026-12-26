@@ -1,7 +1,11 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import {
+  AuthFilesystemReadScope,
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+} from "@t3tools/contracts/auth";
 import { EventId, MemoryId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -94,6 +98,7 @@ const connect = (
   scopes: Parameters<typeof RpcAuthorization.layer>[0] = [
     AuthOrchestrationReadScope,
     AuthOrchestrationOperateScope,
+    AuthFilesystemReadScope,
   ],
 ) =>
   RpcTest.makeClient(MemoryWsRpcGroup).pipe(
@@ -295,5 +300,14 @@ it.effect("lets a read-only session look at memories and thread switches, not ch
     }
     assert.deepEqual(yield* memories.list(), [saved.memory]);
     assert.isTrue(yield* memories.isThreadOptedOut(threadId));
+
+    const operateOnly = yield* connect([AuthOrchestrationReadScope, AuthOrchestrationOperateScope]);
+    const refusedImport = yield* Effect.flip(
+      operateOnly[WS_METHODS.memoryImportNative]({ source: "codex" }),
+    );
+    assert.deepInclude(refusedImport, {
+      _tag: "EnvironmentAuthorizationError",
+      requiredPermission: AuthFilesystemReadScope,
+    });
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );

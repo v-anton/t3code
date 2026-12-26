@@ -236,9 +236,13 @@ export function startsWithT3PromptInstructions(text: string): boolean {
   return T3_PROMPT_START.test(stripMemoryHints(text));
 }
 
-/** The display cut can split the envelope or a trailing runtime block. */
+/** The display cut can split the envelope, a leading memory hint, or a trailing runtime block. */
 export function mayContainT3PromptInstructions(text: string): boolean {
-  return startsWithT3PromptInstructions(text) || text.includes(T3_RUNTIME_START);
+  return (
+    startsWithT3PromptInstructions(text) ||
+    text.trimStart().startsWith("<t3_memory_hint>") ||
+    text.includes(T3_RUNTIME_START)
+  );
 }
 
 /** Where the user's text ends before a trailing runtime block, or -1 when the text ends otherwise. */

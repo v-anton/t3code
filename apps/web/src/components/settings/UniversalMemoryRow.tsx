@@ -33,6 +33,7 @@ const NESTED_ROW_CLASSNAME = "px-0 py-2 sm:px-0";
 export function UniversalMemoryRow() {
   const searchableSetting = useSearchableSetting();
   const { memory } = useScopedSettings();
+  const enabledMixed = useScopedSettingsMixed(["memory"], "enabled");
   const updateSettings = useUpdateScopedSettings();
   const gt = useGT();
   return (
@@ -52,7 +53,7 @@ export function UniversalMemoryRow() {
         />
       }
     >
-      {memory.enabled ? (
+      {memory.enabled || enabledMixed ? (
         <div className="mt-2 mb-2 border-l-2 border-border/60 ps-3">
           <SettingsRow
             className={NESTED_ROW_CLASSNAME}

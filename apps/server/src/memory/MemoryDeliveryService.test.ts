@@ -108,12 +108,12 @@ const seed = Effect.gen(function* () {
   return thread;
 });
 
-const remember = Effect.fn("remember")(function* (title: string, summary: string) {
+const remember = Effect.fn("remember")(function* (title: string, summary: string, pinned = true) {
   const memories = yield* MemoryService.MemoryService;
-  yield* memories.save({ scope, kind: "decision", title, summary, body: summary, pinned: true });
+  yield* memories.save({ scope, kind: "decision", title, summary, body: summary, pinned });
 });
 
-it.effect("keeps one index per native context and offers each hint to it once", () =>
+it.effect("keeps one index per native context and offers each unpinned hint to it once", () =>
   Effect.gen(function* () {
     const thread = yield* seed;
     const delivery = yield* MemoryDeliveryService.MemoryDeliveryService;
@@ -121,7 +121,12 @@ it.effect("keeps one index per native context and offers each hint to it once", 
     const ask = (prompt: string, resume = false) =>
       delivery.prepareTurn({ ...target, prompt, resume });
     const prompt = "Which package manager installs dependencies here?";
-    yield* remember("Package manager", "Install dependencies with pnpm, never npm.");
+    yield* remember("Package manager", "Install dependencies with pnpm, never npm.", true);
+    yield* remember(
+      "Registry mirror",
+      "Dependencies resolve through the internal pnpm package registry.",
+      false,
+    );
 
     const session = yield* delivery.prepareSession(target);
     assert.include(session.memoryManifest, "Install dependencies with pnpm");
@@ -137,11 +142,16 @@ it.effect("keeps one index per native context and offers each hint to it once", 
     }
 
     const first = yield* ask(prompt);
-    assert.include(first.memoryHints, "Install dependencies with pnpm");
-    yield* remember("Lockfile", "Dependencies install from the frozen package lockfile in CI.");
+    assert.include(first.memoryHints, "internal pnpm package registry");
+    assert.notInclude(first.memoryHints, "Install dependencies with pnpm");
+    yield* remember(
+      "Lockfile",
+      "Dependencies install from the frozen package lockfile in CI.",
+      false,
+    );
     const second = yield* ask(prompt);
     assert.include(second.memoryHints, "frozen package lockfile");
-    assert.notInclude(second.memoryHints, "pnpm");
+    assert.notInclude(second.memoryHints, "internal pnpm package registry");
     const third = yield* ask(prompt);
     assert.isUndefined(third.memoryHints);
     for (const { memoryManifest } of [first, second, third, yield* delivery.prepareSession(target)])
@@ -149,8 +159,8 @@ it.effect("keeps one index per native context and offers each hint to it once", 
 
     yield* delivery.invalidateProviderThread(providerThreadId);
     const renewed = yield* ask(prompt);
-    assert.include(renewed.memoryManifest, "frozen package lockfile");
-    assert.include(renewed.memoryHints, "Install dependencies with pnpm");
+    assert.include(renewed.memoryManifest, "lockfile");
+    assert.include(renewed.memoryHints, "internal pnpm package registry");
   }).pipe(Effect.provide(layerTest())),
 );
 

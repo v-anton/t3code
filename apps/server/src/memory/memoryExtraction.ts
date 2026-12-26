@@ -3,6 +3,7 @@ import type {
   MemoryExtractionExistingItem,
   MemoryExtractionOp,
 } from "@t3tools/provider-core/server/textGeneration";
+import { MAX_MEMORY_OPS } from "@t3tools/provider-core/server/textGenerationPrompts";
 import * as Effect from "effect/Effect";
 
 import * as MemoryService from "./MemoryService.ts";
@@ -30,7 +31,7 @@ export const applyExtractedOps = Effect.fn("applyExtractedOps")(function* (
     input.existing.map((memory) => [memory.id, memory]),
   );
   const changed: Array<MemoryRecord> = [];
-  for (const op of ops) {
+  for (const op of ops.slice(0, MAX_MEMORY_OPS)) {
     const target = op.op === "add" ? undefined : targets.get(op.targetId);
     if (op.op !== "add") {
       if (target === undefined) continue;
