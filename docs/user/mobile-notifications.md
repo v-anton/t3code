@@ -22,7 +22,7 @@ Your phone stays quiet while you are active in T3 Code on web or desktop. If you
 - **When your phone takes over**: About two minutes after your last input, or about ten seconds after you switch to another app or close T3 Code. In the desktop app on macOS and Windows, locking the computer also counts as leaving.
 - **Which sessions count**: The desktop app on its own machine, a browser signed in with the link that `t3` prints when it starts, and web or desktop apps connected through T3 Connect. A browser paired with any other link or QR code does not count, so your phone still alerts you while you use it.
 
-To get every alert right away, turn off **Settings → Sharing & access → Hold phone alerts while I'm active** on web, desktop, or mobile. The setting appears when **Publish agent activity** is on.
+To get every alert right away, turn off **Settings → Sharing & access → Hold phone alerts while I'm active** on web, desktop, or mobile. The setting appears when **Publish agent activity** (**Agent activity** on mobile) is on.
 
 ## Notes
 
