@@ -793,12 +793,13 @@ function isTerminalTaskStatus(
 
 /** How a task's result names what its child waits on the user for. */
 function userOnlyFields(requests: ReadonlyArray<OrchestratorMcpUserOnlyRequest>) {
-  const approval = requests.find((request) => request.type === "approval");
+  const [pendingApproval = null] = requests.flatMap((request) =>
+    request.type === "approval" && request.runId !== null
+      ? [{ requestId: request.requestId, kind: request.kind, runId: request.runId }]
+      : [],
+  );
   return {
-    pendingApproval:
-      approval === undefined || approval.runId === null
-        ? null
-        : { requestId: approval.requestId, kind: approval.kind, runId: approval.runId },
+    pendingApproval,
     pendingUserOnly: requests,
   } satisfies Partial<OrchestratorMcpDelegateTaskResult>;
 }
@@ -806,8 +807,7 @@ function userOnlyFields(requests: ReadonlyArray<OrchestratorMcpUserOnlyRequest>)
 function endsTaskWait(result: OrchestratorMcpDelegateTaskResult): boolean {
   return (
     result.hasPendingQuestion ||
-    result.pendingApproval !== null ||
-    result.pendingUserOnly?.some(({ kind }) => kind === "secret") === true ||
+    result.pendingUserOnly?.some(blocksAgent) === true ||
     isTerminalTaskStatus(result.status)
   );
 }

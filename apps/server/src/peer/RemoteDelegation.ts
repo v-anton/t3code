@@ -1245,15 +1245,21 @@ const make = Effect.gen(function* () {
 
   const following = new Map<NodeId, { again: boolean; readonly heard: HeardRequests }>();
 
+  /** What the follower heard and has held or told. */
+  const settledRequests = (heard: HeardRequests | undefined) =>
+    heard === undefined
+      ? []
+      : [...heard.questions, ...heard.userOnly].flatMap(([key, request]) => {
+          const state = heard.untold.get(key)?.state;
+          return request === undefined || state === "new" ? [] : [{ key, request, state }];
+        });
+
   const pendingRequests: RemoteDelegation["Service"]["pendingRequests"] = (taskId) =>
     Effect.sync(() => {
       const heard = following.get(taskId)?.heard;
-      if (heard === undefined) return [];
-      return [...heard.questions, ...heard.userOnly].flatMap(([key, request]) => {
-        const state = heard.untold.get(key)?.state;
-        if (request === undefined || state === "new") return [];
-        if (state === "held") heard.untold.set(key, { request, state: "read" });
-        return [request];
+      return settledRequests(heard).map(({ key, request, state }) => {
+        if (state === "held") heard?.untold.set(key, { request, state: "read" });
+        return request;
       });
     });
 
@@ -1262,7 +1268,8 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         // Subscribed before the look, so no change falls between the two.
         const changes = yield* PubSub.subscribe(changedRequests);
-        const pending = yield* pendingRequests(taskId);
+        // Only looked at: a request counts as read once a caller gets it.
+        const pending = settledRequests(following.get(taskId)?.heard);
         return Stream.concat(
           Stream.fromIterable(pending.length === 0 ? [] : [taskId]),
           Stream.fromSubscription(changes).pipe(Stream.filter((changed) => changed === taskId)),
