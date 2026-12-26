@@ -3202,12 +3202,8 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           assert.deepEqual(
             request.workspaceStrategy,
             isolation === "shared"
-              ? undefined
-              : {
-                  type: "worktree",
-                  baseRef: "target-sha",
-                  startFromOrigin: false,
-                },
+              ? { type: "root" }
+              : { type: "worktree", baseRef: "upstream/trunk", startFromOrigin: true },
           );
         }).pipe(
           Effect.provide(
@@ -3254,11 +3250,6 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
               wrapThreadLaunch: (real) => ({
                 ...real,
                 isNonGitProject: () => Effect.succeed(false),
-                childWorktreeRepositories: (input) => {
-                  assert.equal(input.projectId, destinationId);
-                  assert.isNull(input.parentWorktreePath);
-                  return Effect.undefined;
-                },
               }),
               wrapProjects: (real) => ({
                 ...real,
@@ -3274,11 +3265,6 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                   return Effect.succeed("upstream");
                 },
                 resolveDefaultBranchName: () => Effect.succeed("trunk"),
-                resolveCommit: ({ cwd, revision }) => {
-                  assert.equal(cwd, "/destination");
-                  assert.equal(revision, "refs/remotes/upstream/trunk");
-                  return Effect.succeed({ commitSha: "target-sha" });
-                },
               }),
               wrapThreads: (real) => ({
                 ...real,

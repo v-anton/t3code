@@ -11,6 +11,7 @@ import {
   IsoDateTime,
   MessageId,
   NodeId,
+  NonBlankString,
   NonNegativeInt,
   PositiveInt,
   ProjectId,
@@ -28,6 +29,7 @@ import {
   ScheduledTaskSchedule,
   ScheduledTaskUpsertSchedule,
 } from "./scheduledTask.ts";
+import { PROJECT_TRACKED_FOLDERS_MAX } from "./project.ts";
 import { ProviderInteractionMode, ProviderRequestKind, RuntimeMode } from "./providerPolicy.ts";
 import { PullRequestState } from "./pullRequest.ts";
 import {
@@ -147,7 +149,7 @@ export const OrchestratorMcpTarget = Schema.Struct({
   projectId: Schema.optional(
     ProjectId.annotate({
       description:
-        "Project locally or on `environmentId`. Defaults: parent project locally; matching repository remotely. Another local project: worktree uses its cached primary-remote default branch (no fetch); shared uses its root.",
+        "Its project to run in, here or on `environmentId`. Default: yours, or there the one with this project's repository.",
     }),
   ),
 });
@@ -193,6 +195,38 @@ export const OrchestratorMcpTerminalDelegatedTaskStatus = Schema.Literals([
 export type OrchestratorMcpTerminalDelegatedTaskStatus =
   typeof OrchestratorMcpTerminalDelegatedTaskStatus.Type;
 
+const rootWorkspace = Schema.Struct({
+  type: Schema.Literal("root"),
+  branch: Schema.optional(GitRefName),
+});
+const existingWorktree = Schema.Struct({
+  type: Schema.Literal("existing_worktree"),
+  worktreePath: TrimmedNonEmptyString,
+  branch: Schema.optional(GitRefName),
+});
+const newWorktree = Schema.Struct({
+  type: Schema.Literal("worktree"),
+  baseRef: Schema.optional(GitRefName),
+  branch: Schema.optional(GitRefName),
+  startFromOrigin: Schema.optional(Schema.Boolean),
+});
+/** Which checkout a thread an agent launches gets. */
+export const OrchestratorMcpWorkspaceStrategy = Schema.Union([
+  rootWorkspace,
+  existingWorktree,
+  Schema.Struct({
+    ...newWorktree.fields,
+    repositories: Schema.optional(
+      Schema.Array(Schema.Struct({ path: NonBlankString }))
+        .check(Schema.isMaxLength(PROJECT_TRACKED_FOLDERS_MAX))
+        .annotate({
+          description: "Tracked Git folders to give a worktree. Default: all, or none above 8.",
+        }),
+    ),
+  }),
+]);
+export type OrchestratorMcpWorkspaceStrategy = typeof OrchestratorMcpWorkspaceStrategy.Type;
+
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   task: OrchestratorMcpPrompt,
   // Some providers send the whole target object as JSON text.
@@ -204,7 +238,13 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   isolation: Schema.optional(
     Schema.Literals(["shared", "worktree"]).annotate({
       description:
-        "'shared' (default): parent checkout. 'worktree': new prepared checkout from the parent commit, for a separate checkout or PR per child. Uncommitted edits stay out.",
+        "'shared' (default): parent checkout, or the root of `target.projectId`. 'worktree': new checkout from the parent commit, or that project's default branch. Uncommitted edits stay out.",
+    }),
+  ),
+  workspaceStrategy: Schema.optional(
+    // Without `repositories`: a child gets the project's default ones, or its parent's.
+    Schema.Union([rootWorkspace, existingWorktree, newWorktree]).annotate({
+      description: "As in `t3_thread_launch`. Not with `isolation`.",
     }),
   ),
   mode: Schema.optional(
@@ -218,7 +258,7 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   }),
   outputSchema: Schema.optional(
     Schema.Record(Schema.String, Schema.Json).annotate({
-      description: "JSON Schema for a result returned to you as data, in `output`.",
+      description: "JSON Schema of the result you get back as `output`.",
     }),
   ),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
@@ -367,7 +407,10 @@ export type OrchestratorMcpTaskCancelResult = typeof OrchestratorMcpTaskCancelRe
 export const OrchestratorMcpCreateThreadRequest = Schema.Struct({
   prompt: Schema.optional(OrchestratorMcpPrompt),
   title: Schema.optional(OrchestratorMcpTitle),
-  target: Schema.optional(OrchestratorMcpTarget),
+  // These threads always start in the caller's own project.
+  target: Schema.optional(
+    OrchestratorMcpTarget.mapFields(Struct.omit(["environmentId", "projectId"])),
+  ),
   runtimeMode: Schema.optional(OrchestratorMcpRuntimeMode),
   interactionMode: Schema.optional(OrchestratorMcpInteractionMode),
 });

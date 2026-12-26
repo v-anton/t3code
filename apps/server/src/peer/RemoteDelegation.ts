@@ -425,9 +425,10 @@ const make = Effect.gen(function* () {
           // A remote worktree branches from the peer project's default branch, fetching only its configured remote.
           // Shared is explicit so the peer's own new-thread default (possibly worktree) does not apply.
           workspaceStrategy:
-            input.isolation === "worktree"
+            input.workspaceStrategy ??
+            (input.isolation === "worktree"
               ? { type: "worktree" as const, startFromOrigin: true }
-              : { type: "root" as const },
+              : { type: "root" as const }),
           message: task,
           ...(outputSchema === undefined ? {} : { outputSchema }),
           clientRequestId: `delegate:${scope.thread.threadId}:${key}`,
@@ -442,6 +443,7 @@ const make = Effect.gen(function* () {
           Effect.catchIf(
             (error) =>
               input.isolation === "worktree" &&
+              input.workspaceStrategy === undefined &&
               error.code === "invalid_request" &&
               error.message.includes("baseRef"),
             () =>

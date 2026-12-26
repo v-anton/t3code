@@ -1,4 +1,3 @@
-import { linkOriginIsFenced } from "@t3tools/contracts/orchestrationV2";
 import { graphemeSegmenter } from "@t3tools/shared/graphemes";
 
 import {
@@ -76,6 +75,7 @@ import {
   orchestrationV2RunWorkStartedAt,
   RUN_STOPPED_BY_USER_REASON,
   WORKSPACE_MISSING_ERROR_CODE,
+  linkOriginIsFenced,
 } from "@t3tools/contracts/orchestrationV2";
 import { orchestratorMcpQuestionBlocksSend } from "@t3tools/contracts/orchestratorMcp";
 import { ProviderInstanceId, type ProviderDriverKind } from "@t3tools/contracts/providerInstance";
@@ -12006,6 +12006,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.title === undefined ? {} : { title: command.title }),
         ordinal: (yield* subagentCount(command.parentThreadId)) + 1,
       });
+      const projectId = command.projectId ?? parentProjection.thread.projectId;
       const childThread: OrchestrationV2AppThread = {
         ...makeSubagentChildThread({
           parentThread: parentProjection.thread,
@@ -12019,14 +12020,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           createdBy: command.createdBy,
           creationSource: command.creationSource,
         }),
-        projectId: command.projectId ?? parentProjection.thread.projectId,
-        ...(command.projectId !== undefined &&
-        command.projectId !== parentProjection.thread.projectId
+        projectId,
+        ...(command.workspaceStrategy !== undefined ||
+        projectId !== parentProjection.thread.projectId
           ? { branch: null, worktreePath: null, branchPullRequest: null }
           : {}),
         runtimeMode: command.runtimeMode,
         interactionMode: command.interactionMode,
-        ...(command.workspaceStrategy === undefined ? {} : { branch: null, worktreePath: null }),
       };
       const task: OrchestrationV2Subagent = {
         id: taskNodeId,

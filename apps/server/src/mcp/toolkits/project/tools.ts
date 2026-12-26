@@ -1,7 +1,5 @@
 import { McpAttachmentInput } from "../attachment/input.ts";
 import {
-  GitRefName,
-  NonBlankString,
   NonNegativeInt,
   TrimmedNonEmptyString,
   ThreadId,
@@ -22,13 +20,9 @@ import {
   OrchestratorMcpModelSelection,
   OrchestratorMcpThreadImportInput,
   OrchestratorMcpThreadImportResult,
+  OrchestratorMcpWorkspaceStrategy,
 } from "@t3tools/contracts/orchestratorMcp";
-import {
-  PROJECT_TRACKED_FOLDERS_MAX,
-  Project,
-  ProjectCreatePayload,
-  ProjectUpdatePayload,
-} from "@t3tools/contracts/project";
+import { Project, ProjectCreatePayload, ProjectUpdatePayload } from "@t3tools/contracts/project";
 import { RepositoryIdentity } from "@t3tools/contracts/environment";
 import { RuntimeMode, ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
 import {
@@ -169,30 +163,6 @@ const ProjectCloneTool = Tool.make("t3_project_clone", {
 })
   .annotate(Tool.Destructive, true)
   .annotate(Tool.OpenWorld, true);
-const ThreadLaunchWorkspaceStrategy = Schema.Union([
-  Schema.Struct({
-    type: Schema.Literal("root"),
-    branch: Schema.optional(GitRefName),
-  }),
-  Schema.Struct({
-    type: Schema.Literal("existing_worktree"),
-    worktreePath: TrimmedNonEmptyString,
-    branch: Schema.optional(GitRefName),
-  }),
-  Schema.Struct({
-    type: Schema.Literal("worktree"),
-    baseRef: Schema.optional(GitRefName),
-    branch: Schema.optional(GitRefName),
-    startFromOrigin: Schema.optional(Schema.Boolean),
-    repositories: Schema.optional(
-      Schema.Array(Schema.Struct({ path: NonBlankString }))
-        .check(Schema.isMaxLength(PROJECT_TRACKED_FOLDERS_MAX))
-        .annotate({
-          description: "Tracked Git folders to give a worktree. Default: all, or none above 8.",
-        }),
-    ),
-  }),
-]);
 const ThreadLaunchTool = Tool.make("t3_thread_launch", {
   ...shared,
   description:
@@ -217,7 +187,7 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     runtimeMode: Schema.optional(RuntimeMode),
     interactionMode: Schema.optional(ProviderInteractionMode),
     workspaceStrategy: Schema.optional(
-      ThreadLaunchWorkspaceStrategy.annotate({
+      OrchestratorMcpWorkspaceStrategy.annotate({
         description:
           "worktree: from baseRef. Honor a requested base; else independent work: remote/branch (e.g. origin/main), startFromOrigin true; no remote: local default. Stacked/unpublished: local base, startFromOrigin false. existing_worktree: bind worktreePath. root (default): project checkout, not yours. Uncommitted edits not copied.",
       }),
