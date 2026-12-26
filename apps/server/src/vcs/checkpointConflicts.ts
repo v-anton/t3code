@@ -36,6 +36,9 @@ const OBJECTS_MISSING =
 const REPOSITORY = /^((?:\^?[0-9a-f]{40,64}\n)+)([^]+)\n(sha1|sha256)\n([^]+)\n$/;
 const MERGED_TREE = /^[0-9a-f]{40,64}\0/;
 
+/** `GIT_NO_LAZY_FETCH` is missing from the first releases of Git 2.43. */
+const READ_ENV = { LC_ALL: "C", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "none" };
+
 type Unavailable = Extract<VcsDriver.VcsConflictCheck, { readonly _tag: "Unavailable" }>;
 
 const unavailable = (reason: Exclude<Unavailable["reason"], "other">): Unavailable => ({
@@ -106,7 +109,6 @@ export const make = (
         a.forkPointRef === undefined || b.forkPointRef === undefined
           ? []
           : [a.forkPointRef, b.forkPointRef];
-      const readEnv = { LC_ALL: "C", GIT_NO_LAZY_FETCH: "1" };
       const revisions = [a.checkpointRef, b.checkpointRef, ...forkPointRefs];
       const repository = yield* git(
         input.cwd,
@@ -118,7 +120,7 @@ export const make = (
           "--show-object-format",
           "--git-common-dir",
         ],
-        readEnv,
+        READ_ENV,
         REPOSITORY,
       );
       const [, commits = "", topLevel = "", objectFormat = "", commonDir = ""] =
@@ -139,7 +141,7 @@ export const make = (
         path.join(sharedObjects, "info", "alternates"),
       );
       const objectDirectories = borrowsObjects
-        ? (yield* git(input.cwd, ["count-objects", "-v"], readEnv)).stdout
+        ? (yield* git(input.cwd, ["count-objects", "-v"], READ_ENV)).stdout
         : "";
 
       const scratch = yield* Effect.acquireRelease(
@@ -179,7 +181,7 @@ export const make = (
         ...isolatedConfig,
         ...identity,
         ...privateObjectDirectoryEnv(platform, privateObjects, sharedObjects, objectDirectories),
-        LC_ALL: "C",
+        ...READ_ENV,
         GIT_AUTHOR_DATE: REBUILT_COMMIT_DATE,
         GIT_COMMITTER_DATE: REBUILT_COMMIT_DATE,
         GIT_DIR: scratch,
