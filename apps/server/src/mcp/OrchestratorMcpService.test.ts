@@ -16,6 +16,7 @@ import {
   RunId,
   RuntimeRequestId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import { GitCommandError } from "@t3tools/contracts/git";
@@ -64,6 +65,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
+import { makeTurnItem, turnItemUpdatedEvent } from "../../testkit/PersistenceFixtures.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -1686,6 +1688,8 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
     "child run completion",
     "child question",
     "child approval",
+    "child background agent's approval",
+    "child secret card",
     "Node fetch's 300 s idle timeout",
   ] as const)("a task wait still returns on %s", (wake) =>
     Effect.gen(function* () {
@@ -1698,9 +1702,11 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       const eventType =
         wake === "child run completion"
           ? "run.updated"
-          : wake === "child question" || wake === "child approval"
-            ? "runtime-request.updated"
-            : "subagent.updated";
+          : wake === "child secret card"
+            ? "turn-item.updated"
+            : wake === "child question" || wake.endsWith("approval")
+              ? "runtime-request.updated"
+              : "subagent.updated";
       const terminal = wake.endsWith("completion");
       let ready = false;
       const task = () =>
@@ -1737,9 +1743,24 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           },
           createdAt: DateTime.makeUnsafe(0),
         });
+      const secretCard = () =>
+        makeTurnItem(
+          childThreadId,
+          TurnItemId.make("turn-item:mcp-wait-card"),
+          DateTime.makeUnsafe(0),
+          {
+            type: "secret_request",
+            status: "waiting",
+            runId: childRunId,
+            nodeId: childRootId,
+            label: "Deploy token",
+            reason: "To deploy",
+            secretStatus: "pending",
+          },
+        );
       const child = () =>
         makeThreadProjection(childThreadId, {
-          thread: { title: "Child" },
+          thread: { title: "Child", forkedFrom: { type: "node", nodeId: taskId } },
           runs: [childRun()],
           subagents:
             wake === "nested child completion"
@@ -1755,10 +1776,13 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             makeExecutionNode({
               id: childRootId,
               threadId: childThreadId,
-              runId: childRunId,
+              // A background agent asks outside its parent's run.
+              runId: wake === "child background agent's approval" ? null : childRunId,
             }),
           ],
-          runtimeRequests: ready && !terminal ? [pendingRequest()] : [],
+          runtimeRequests:
+            ready && eventType === "runtime-request.updated" ? [pendingRequest()] : [],
+          turnItems: ready && eventType === "turn-item.updated" ? [secretCard()] : [],
         });
       yield* Effect.gen(function* () {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
@@ -1791,18 +1815,23 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
         const wakeEvent: OrchestrationV2StoredEvent =
           eventType === "run.updated"
             ? runUpdatedEvent(3, childRun())
-            : eventType === "runtime-request.updated"
-              ? runtimeRequestUpdatedEvent(3, eventThreadId, pendingRequest())
-              : subagentUpdatedEvent(
-                  3,
-                  wake === "parent completion"
-                    ? task()
-                    : makeSubagent({
-                        id: nestedId,
-                        threadId: eventThreadId,
-                        status: "completed",
-                      }),
-                );
+            : eventType === "turn-item.updated"
+              ? {
+                  ...runUpdatedEvent(3, childRun()),
+                  event: turnItemUpdatedEvent("event:mcp-wait-card", secretCard()),
+                }
+              : eventType === "runtime-request.updated"
+                ? runtimeRequestUpdatedEvent(3, eventThreadId, pendingRequest())
+                : subagentUpdatedEvent(
+                    3,
+                    wake === "parent completion"
+                      ? task()
+                      : makeSubagent({
+                          id: nestedId,
+                          threadId: eventThreadId,
+                          status: "completed",
+                        }),
+                  );
         yield* Queue.offer(events, wakeEvent);
         const result = yield* Fiber.join(waiting);
         assert.isFalse(result.waitTimedOut);
@@ -1812,7 +1841,14 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
         } else {
           assert.equal(result.status, "running");
           if (wake === "child question") assert.isTrue(result.hasPendingQuestion);
-          else {
+          else if (wake === "child secret card") {
+            assert.deepEqual(result.pendingCard, {
+              requestId: RuntimeRequestId.make("turn-item:mcp-wait-card"),
+              kind: "secret",
+              label: "Deploy token",
+              runId: childRunId,
+            });
+          } else {
             assert.deepEqual(result.pendingApproval, {
               requestId: "request:mcp-wait-answer",
               kind: "command",

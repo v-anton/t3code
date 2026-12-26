@@ -294,6 +294,9 @@ const OrchestratorMcpExecutedModel = Schema.NullOr(Schema.String).annotate({
     "Model the provider reported running, or null when unavailable. Can differ from the requested `model`.",
 });
 
+/** A card in the child's thread that asks its user for a secret, or to link an environment. */
+export const OrchestratorMcpUserCardKind = Schema.Literals(["secret", "link"]);
+
 export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   taskId: NodeId,
   /** Null for a task that runs in a linked environment; see `remoteChild`. */
@@ -330,6 +333,20 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   ).annotate({
     description: "Oldest pending approval, or null. Ends a wait. Grants no approval rights.",
   }),
+  /** Omitted by a linked environment too old to report cards. */
+  pendingCard: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        requestId: RuntimeRequestId,
+        kind: OrchestratorMcpUserCardKind,
+        label: Schema.NullOr(Schema.String),
+        runId: Schema.NullOr(RunId),
+      }),
+    ).annotate({
+      description:
+        "Pending secret or link card, or null. Only the user can answer it. A secret card ends a wait.",
+    }),
+  ),
   waitTimedOut: Schema.Boolean.annotate({
     description: "True only on the timed-out wait call. The child keeps running.",
   }),

@@ -8,7 +8,6 @@ import {
 import {
   idleCompactionOf,
   type OrchestrationV2DomainEvent,
-  type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
@@ -211,6 +210,13 @@ export const loadPendingUserRequests = Effect.fn("loadPendingUserRequests")(func
   return pendingUserRequests({ ...asked, nodes, runs: [...asking.runs, ...latest.runs] });
 });
 
+/**
+ * The agent is stopped on the answer. A blocking `delegate_task` wait ends on such a request and
+ * returns it; any other request reaches the parent as a notice while the child works on.
+ */
+export const blocksAgent = (request: PendingUserRequest) =>
+  request.type === "question" ? request.live : !outlivesTask(request);
+
 /** A link card's agent asked without waiting, so the card outlives its run and its task. */
 const outlivesTask = (request: PendingUserRequest) =>
   request.type === "card" && request.kind === "link";
@@ -220,14 +226,14 @@ const outlivesTask = (request: PendingUserRequest) =>
  * behind still ask, unlike a card from what the user started in its thread since.
  */
 export const taskAwaits = (
-  task: Pick<OrchestrationV2Subagent, "status" | "completedAt">,
+  task: { readonly status: string; readonly completedAt: DateTime.Utc | null },
   request: PendingUserRequest,
 ) =>
   !isSettledTask(task) ||
   (outlivesTask(request) &&
     (task.completedAt === null || !DateTime.isGreaterThan(request.createdAt, task.completedAt)));
 
-export const isSettledTask = (task: Pick<OrchestrationV2Subagent, "status">) =>
+export const isSettledTask = (task: { readonly status: string }) =>
   ["completed", "failed", "cancelled", "interrupted"].includes(task.status);
 
 // Queued notices outlive an upgrade, so the prefix keeps the name it had when it told of questions only.

@@ -15,6 +15,7 @@ import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { forkParked } from "../serverActivation.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import {
+  blocksAgent,
   changedUserRequestId,
   describeUserOnlyRequest,
   isSettledTask,
@@ -114,9 +115,6 @@ const make = Effect.gen(function* () {
   const askedOf = (childThreadId: ThreadId) =>
     loadPendingUserRequests(projections.getThreadRecords, childThreadId);
 
-  /** A blocking delegate_task wait ends on these and returns them to its caller. */
-  const waitDelivers = (request: PendingUserRequest) => request.type !== "question" || request.live;
-
   // Runs for every domain event; most events return before any work is needed.
   const handle: DelegatedTaskRequestReactor["Service"]["handle"] = Effect.fnUntraced(
     function* (event) {
@@ -138,7 +136,7 @@ const make = Effect.gen(function* () {
           }
           // A request can arrive after the parent read, so check each child separately.
           for (const request of yield* askedOf(task.childThreadId)) {
-            if (request.taskId !== task.id || !waitDelivers(request)) continue;
+            if (request.taskId !== task.id || !blocksAgent(request)) continue;
             yield* wakeParent(task, request).pipe(
               Effect.catchCause((cause) =>
                 Effect.logWarning("catching up a delegated task request failed", {
@@ -206,7 +204,7 @@ const make = Effect.gen(function* () {
       // A blocking delegate_task wait delivers the request itself.
       if (
         task.completionWake === "settled_only" &&
-        waitDelivers(request) &&
+        blocksAgent(request) &&
         parent.runs.some((run) => run.id === task.runId)
       ) {
         return;

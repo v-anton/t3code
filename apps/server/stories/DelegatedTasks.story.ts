@@ -368,6 +368,12 @@ describe("Spec: Delegated Tasks Waiting On The User", () => {
       );
     });
 
+  const approve = (child: ThreadId, id: string) => [
+    Story.when(Thread.respond(child, id, { decision: "accept" })),
+    Story.call(Provider.respondToRuntimeRequest, { decision: "accept" }),
+    Story.succeed(Provider.respondToRuntimeRequest),
+  ];
+
   it.effect.each<{
     readonly request: string;
     readonly ask: (child: ThreadId, id: string) => Steps;
@@ -376,11 +382,7 @@ describe("Spec: Delegated Tasks Waiting On The User", () => {
     {
       request: "an approval",
       ask: (child, id) => Story.emit(Provider.approvalRequest(child, { id })),
-      answer: (child, id) => [
-        Story.when(Thread.respond(child, id, { decision: "accept" })),
-        Story.call(Provider.respondToRuntimeRequest, { decision: "accept" }),
-        Story.succeed(Provider.respondToRuntimeRequest),
-      ],
+      answer: approve,
     },
     {
       request: "a secret card",
@@ -409,6 +411,49 @@ describe("Spec: Delegated Tasks Waiting On The User", () => {
         noticeStatuses(parent, "busy-request", ["queued"]),
         answer(child, "busy-request"),
         noticeStatuses(parent, "busy-request", ["cancelled"]),
+      );
+    },
+  );
+
+  it.effect("tells the child, not the root, that a nested task waits for the user", () => {
+    const root = Thread.ref("user-wait-root");
+    const child = Thread.ref("user-wait-middle");
+    const grandchild = Thread.ref("user-wait-nested");
+    return story(
+      Story.runningTurn(root, "coordinate the release"),
+      Story.when(Thread.delegate(root, "release", { as: child, completionWake: "always" })),
+      Story.turnStarts(child, /release/),
+      Story.when(Thread.delegate(child, "deploy", { as: grandchild, completionWake: "always" })),
+      Story.turnStarts(grandchild, /deploy/),
+
+      Story.emit(Provider.approvalRequest(grandchild, { id: "nested-request" })),
+      noticeStatuses(child, "nested-request", ["queued"]),
+      noticeStatuses(root, "nested-request", []),
+
+      ...approve(grandchild, "nested-request"),
+      noticeStatuses(child, "nested-request", ["cancelled"]),
+    );
+  });
+
+  it.effect(
+    "keeps a link card's notice after its task ends, until the user answers the card",
+    () => {
+      const parent = Thread.ref("user-wait-parent");
+      const child = Thread.ref("user-wait-child");
+      return story(
+        Story.runningTurn(parent, "delegate a deploy"),
+        // The child does not stop on this card, so a blocking delegate_task wait never returns it.
+        Story.when(
+          Thread.delegate(parent, "deploy", { as: child, completionWake: "settled_only" }),
+        ),
+        Story.turnStarts(child, /deploy/),
+        Story.when(Thread.card(child, "link-the-vps", { type: "link", status: "pending" })),
+        noticeStatuses(parent, "link-the-vps", ["queued"]),
+        Story.emit(Provider.turnCompleted(child)),
+        Story.runs(child, ["completed"]),
+        noticeStatuses(parent, "link-the-vps", ["queued"]),
+        Story.when(Thread.card(child, "link-the-vps", { type: "link", status: "linked" })),
+        noticeStatuses(parent, "link-the-vps", ["cancelled"]),
       );
     },
   );
