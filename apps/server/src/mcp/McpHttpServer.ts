@@ -1801,7 +1801,7 @@ const layerWorkflowToolkit = servedToolkitRegistration(WorkflowToolkit, Workflow
 
 export const layerMessageToolkit = servedToolkitRegistration(MessageToolkit, MessageHandlers.layer);
 
-export const layerToolCheckToolkit = servedToolkitRegistration(
+const layerToolCheckToolkit = servedToolkitRegistration(
   ToolCheckToolkit,
   ToolCheckHandlers.layer,
 ).pipe(

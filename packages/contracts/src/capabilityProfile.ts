@@ -25,7 +25,7 @@ export const CapabilityToolkit = Schema.Literals([
 ]);
 export type CapabilityToolkit = typeof CapabilityToolkit.Type;
 
-export const CAPABILITY_PROFILE_MAX_NAMES = 32;
+const CAPABILITY_PROFILE_MAX_NAMES = 32;
 const CapabilityNames = Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(64))).check(
   Schema.isMaxLength(CAPABILITY_PROFILE_MAX_NAMES),
 );
