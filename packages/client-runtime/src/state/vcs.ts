@@ -480,6 +480,7 @@ export function createVcsEnvironmentAtoms<R, E>(
             },
           ),
         ),
+      idleTtlMs: VCS_STATUS_IDLE_TTL_MS,
     }),
     cancelWorktreeSetup: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vcs:cancel-worktree-setup",
