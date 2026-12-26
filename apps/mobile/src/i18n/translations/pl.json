@@ -2990,7 +2990,7 @@
   "c07b8cd4bbeace4b": "Narzędzia T3",
   "45dee3defb6651f4": "Ogranicza tylko własne narzędzia T3 Code. Nie ogranicza powłoki agenta ani jego innych narzędzi, a uprawnienia pozostają bez zmian.",
   "94d9089e5ca05c42": "Recenzent",
-  "804a632e1433e58c": "Czyta i raportuje. Nie może rozpoczynać innych wątków ani nimi sterować, używać przeglądarki ani zmieniać pull requestów.",
+  "b554769777bdbf24": "Czyta i raportuje. Nie rozpoczyna wątków, nie używa przeglądarki, nie zmienia PR.",
   "902117ad5f4c75d2": "Wykonawca",
   "da8a4271a71d6429": "Dodatkowo rozpoczyna wątki i nimi steruje oraz używa przeglądarki i urządzeń.",
   "930751bfa2f79ca1": "Wdrożeniowiec",

@@ -30,9 +30,7 @@ const PRESETS: Readonly<
 > = {
   reviewer: {
     label: msg({ context: "limit on an agent's T3 tools" })`Reviewer`,
-    description: msg(
-      "Reads and reports. Cannot start or steer other threads, use the browser, or change pull requests.",
-    ),
+    description: msg("Reads and reports. Cannot start threads, use the browser or change PRs."),
   },
   implementer: {
     label: msg({ context: "limit on an agent's T3 tools" })`Implementer`,

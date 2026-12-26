@@ -7317,7 +7317,7 @@
   "c07b8cd4bbeace4b": "T3 tools",
   "45dee3defb6651f4": "Limits T3 Code's own tools only. It does not limit the agent's shell or its other tools, and permissions stay as they are.",
   "94d9089e5ca05c42": "Reviewer",
-  "804a632e1433e58c": "Reads and reports. Cannot start or steer other threads, use the browser, or change pull requests.",
+  "b554769777bdbf24": "Reads and reports. Cannot start threads, use the browser or change PRs.",
   "902117ad5f4c75d2": "Implementer",
   "da8a4271a71d6429": "Also starts and steers threads, and uses the browser and devices.",
   "930751bfa2f79ca1": "Deployer",

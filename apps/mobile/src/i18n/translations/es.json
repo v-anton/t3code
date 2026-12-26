@@ -2987,7 +2987,7 @@
   "c07b8cd4bbeace4b": "Herramientas de T3",
   "45dee3defb6651f4": "Limita solo las herramientas propias de T3 Code. No limita el shell del agente ni sus otras herramientas, y los permisos siguen como están.",
   "94d9089e5ca05c42": "Revisor",
-  "804a632e1433e58c": "Lee e informa. No puede iniciar ni redirigir otros hilos, usar el navegador ni modificar pull requests.",
+  "b554769777bdbf24": "Lee e informa. No inicia hilos, no usa el navegador ni modifica PR.",
   "902117ad5f4c75d2": "Implementador",
   "da8a4271a71d6429": "Además, inicia y redirige hilos, y usa el navegador y los dispositivos.",
   "930751bfa2f79ca1": "Desplegador",

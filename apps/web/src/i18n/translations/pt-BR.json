@@ -7809,7 +7809,7 @@
   "c07b8cd4bbeace4b": "Ferramentas do T3",
   "45dee3defb6651f4": "Limita apenas as ferramentas do próprio T3 Code. Não limita o shell do agente nem suas outras ferramentas, e as permissões continuam como estão.",
   "94d9089e5ca05c42": "Revisor",
-  "804a632e1433e58c": "Lê e relata. Não pode iniciar nem direcionar outras threads, usar o navegador ou alterar pull requests.",
+  "b554769777bdbf24": "Lê e relata. Não inicia threads, não usa o navegador nem altera PRs.",
   "902117ad5f4c75d2": "Implementador",
   "da8a4271a71d6429": "Também inicia e direciona threads e usa o navegador e os dispositivos.",
   "930751bfa2f79ca1": "Implantador",

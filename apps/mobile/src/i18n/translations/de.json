@@ -3015,7 +3015,7 @@
   "c07b8cd4bbeace4b": "T3-Tools",
   "45dee3defb6651f4": "Beschränkt nur die eigenen Tools von T3 Code. Die Shell des Agenten und seine anderen Tools werden nicht beschränkt, und die Berechtigungen bleiben unverändert.",
   "94d9089e5ca05c42": "Reviewer",
-  "804a632e1433e58c": "Liest und berichtet. Kann keine anderen Threads starten oder umlenken, den Browser nicht verwenden und keine Pull Requests ändern.",
+  "b554769777bdbf24": "Liest und berichtet. Startet keine Threads, nutzt keinen Browser, ändert keine PRs.",
   "902117ad5f4c75d2": "Implementierer",
   "da8a4271a71d6429": "Startet außerdem Threads, lenkt sie um und verwendet den Browser und Geräte.",
   "930751bfa2f79ca1": "Deployer",

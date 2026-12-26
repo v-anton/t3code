@@ -7900,7 +7900,7 @@
   "c07b8cd4bbeace4b": "Outils T3",
   "45dee3defb6651f4": "Limite uniquement les outils propres à T3 Code. Le shell de l’agent et ses autres outils ne sont pas limités, et les autorisations restent inchangées.",
   "94d9089e5ca05c42": "Relecteur",
-  "804a632e1433e58c": "Lit et rend compte. Ne peut ni démarrer ni réorienter d’autres fils, ni utiliser le navigateur, ni modifier des pull requests.",
+  "b554769777bdbf24": "Lit et rend compte. Ne démarre pas de fils, n’utilise pas le navigateur, ne modifie pas les PR.",
   "902117ad5f4c75d2": "Implémenteur",
   "da8a4271a71d6429": "Démarre et réoriente aussi des fils, et utilise le navigateur et les appareils.",
   "930751bfa2f79ca1": "Déployeur",
