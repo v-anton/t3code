@@ -500,6 +500,9 @@ const pushHooksQuestion = (
   return `Push ${branch} and run this repository's ${named} (contents ${key})?`;
 };
 
+const PUSH_HOOKS_ASKED =
+  "The call pushes the branch first, and this repository has push hooks. Below Full access T3 Code asks a person before they run.";
+
 const make = Effect.gen(function* () {
   const engine = yield* Orchestrator.OrchestratorV2;
   const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
@@ -514,9 +517,9 @@ const make = Effect.gen(function* () {
 
   const projects = yield* ProjectService.ProjectService;
   const random = yield* SecureRandom.SecureRandom;
+  const serverSettings = yield* ServerSettings.ServerSettingsService;
   // The administrator's limit, fixed for the server's life as it is where turns start.
-  const maxRuntimeMode = (yield* ServerSettings.ServerSettingsService).managedPolicy?.limits
-    ?.maxRuntimeMode;
+  const maxRuntimeMode = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
 
   const commandId = (tag: string, threadId: ThreadId) =>
     random.uuidV4().pipe(
@@ -595,6 +598,24 @@ const make = Effect.gen(function* () {
         .map((folder) => folder.name)
         .join(", ")}), so pull_request_create cannot tell which one to open a PR from.`,
     });
+  });
+
+  const pullRequestSource = Effect.gen(function* () {
+    const thread = yield* requireThread(PullRequestForgeError, undefined, false).pipe(
+      Effect.mapError(projectUnreadable),
+    );
+    const project = yield* projectOf(thread, PullRequestForgeError).pipe(
+      Effect.mapError(projectUnreadable),
+    );
+    if (project === undefined) {
+      return yield* new PullRequestProjectNotFoundError({ repository: "" });
+    }
+    // The repository's push hooks are its owner's code. Below Full access the agent's own
+    // commands wait for a person, so these do too: by the rule a worktree's commands follow.
+    const fullAccess =
+      TaskFolders.projectCommandsForAgent(thread.linkOrigin, thread, maxRuntimeMode) ===
+      "permitted";
+    return { thread, project, cwd: yield* pullRequestCwd(thread, project), fullAccess };
   });
 
   const dispatchFailure =
@@ -1133,7 +1154,7 @@ const make = Effect.gen(function* () {
       .pipe(Effect.catchCause(dispatchFailure(PullRequestLinkFailedError)));
   });
 
-  return {
+  const handlers = {
     link_pull_request: writesThread((input) =>
       Effect.gen(function* () {
         const thread = yield* requireThread(PullRequestLinkFailedError, input.threadId);
@@ -1511,16 +1532,7 @@ const make = Effect.gen(function* () {
     ),
     pull_request_create: McpToolAccess.writesWithCapability((input) =>
       Effect.gen(function* () {
-        const thread = yield* requireThread(PullRequestForgeError, undefined, false).pipe(
-          Effect.mapError(projectUnreadable),
-        );
-        const project = yield* projectOf(thread, PullRequestForgeError).pipe(
-          Effect.mapError(projectUnreadable),
-        );
-        if (project === undefined) {
-          return yield* new PullRequestProjectNotFoundError({ repository: "" });
-        }
-        const cwd = yield* pullRequestCwd(thread, project);
+        const { thread, project, cwd, fullAccess } = yield* pullRequestSource;
         const create = (
           pushHooks?: Parameters<
             GitManager.GitManager["Service"]["createPullRequest"]
@@ -1548,11 +1560,6 @@ const make = Effect.gen(function* () {
                     : createFailure(error),
               ),
             );
-        // The repository's push hooks are its owner's code. Below Full access the agent's own
-        // commands wait for a person, so these do too: by the rule a worktree's commands follow.
-        const fullAccess =
-          TaskFolders.projectCommandsForAgent(thread.linkOrigin, thread, maxRuntimeMode) ===
-          "permitted";
         let hooksSkipped = false;
         const createOnceApproved = Effect.gen(function* () {
           // A client asked by the last call's answer is back with the reply. It is read before
@@ -1863,6 +1870,32 @@ const make = Effect.gen(function* () {
       }),
     ),
   } satisfies McpToolAccess.Handlers<typeof PullRequestsToolkit.tools>;
+
+  return {
+    ...handlers,
+    write_pull_request_guides: McpToolAccess.withFacts(handlers.write_pull_request_guides, () =>
+      serverSettings.getSettings.pipe(
+        Effect.filterOrFail(
+          ({ reviewGuidesEnabled }) => reviewGuidesEnabled,
+          () => PullRequestReviewGuideService.reviewGuidesOff,
+        ),
+        Effect.as({}),
+      ),
+    ),
+    pull_request_create: McpToolAccess.withFacts(
+      handlers.pull_request_create,
+      Effect.fn("PullRequestsToolkit.pullRequestCreateFacts")(function* (input) {
+        const { cwd, fullAccess } = yield* pullRequestSource;
+        if (fullAccess || !(yield* McpClientInput.canAsk)) return {};
+        const hooks = yield* git.pullRequestPushHooks({
+          cwd,
+          headBranch: input.head,
+          private: input.private,
+        });
+        return hooks === null ? {} : { approval: PUSH_HOOKS_ASKED };
+      }),
+    ),
+  };
 });
 
-export const layer = McpToolAccess.toLayer(PullRequestsToolkit, make);
+export const layer = McpToolAccess.toLayer("pull-requests", PullRequestsToolkit, make);

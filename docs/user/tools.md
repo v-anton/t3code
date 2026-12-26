@@ -20,6 +20,9 @@ files. A server that signs in with OAuth needs signing in again in T3 Code.
 If the file isn't valid JSON or holds a value T3 Code can't read, T3 Code runs on default settings
 until the file is fixed. The server log says what it couldn't read.
 
+To limit which of T3 Code's own tools an agent may use, see
+[Limit an agent's T3 tools](./permission-modes.md#limit-an-agents-t3-tools).
+
 ## MCP servers
 
 Servers go under `mcpServers`, keyed by name. A name starts with a lowercase letter and uses only

@@ -105,7 +105,7 @@ const probeThrough = Effect.fn(function* (
     environmentId: box.environmentId,
     tool: "probe",
     arguments: {},
-    limits: { runtimeMode: "approval-required", interactionMode: "plan" },
+    limits: { runtimeMode: "approval-required", interactionMode: "plan", ceiling: [] },
     success: Result,
   });
 });
@@ -125,7 +125,7 @@ it.effect("reuses an initialized session before its first call finishes", () =>
           return { modes: `${ceiling.runtimeMode}/${ceiling.interactionMode}` };
         }),
       );
-      const handlers = McpToolAccess.toLayer(toolkit, {
+      const handlers = McpToolAccess.toLayer("orchestration", toolkit, {
         probe: McpToolAccess.reads(() => modes),
         hold: McpToolAccess.reads(() =>
           Deferred.succeed(entered, undefined).pipe(
@@ -147,7 +147,7 @@ it.effect("reuses an initialized session before its first call finishes", () =>
           environmentId: box.environmentId,
           tool: "hold",
           arguments: {},
-          limits: { runtimeMode: "full-access", interactionMode: "default" },
+          limits: { runtimeMode: "full-access", interactionMode: "default", ceiling: [] },
           success: Result,
         })
         .pipe(Effect.forkScoped);
@@ -158,7 +158,7 @@ it.effect("reuses an initialized session before its first call finishes", () =>
           environmentId: box.environmentId,
           tool: "probe",
           arguments: {},
-          limits: { runtimeMode: "approval-required", interactionMode: "plan" },
+          limits: { runtimeMode: "approval-required", interactionMode: "plan", ceiling: [] },
           success: Result,
         }),
       ).toEqual({ modes: "approval-required/plan" });
@@ -173,7 +173,7 @@ it.effect("reuses an initialized session before its first call finishes", () =>
 it.effect("keeps the expiry the peer answers with, so a used link outlives its first 30 days", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const handlers = McpToolAccess.toLayer(toolkit, {
+      const handlers = McpToolAccess.toLayer("orchestration", toolkit, {
         probe: McpToolAccess.reads(() => Effect.succeed({ modes: "" })),
         hold: McpToolAccess.reads(() => Effect.succeed({ modes: "" })),
       });
@@ -190,7 +190,7 @@ it.effect("keeps the expiry the peer answers with, so a used link outlives its f
         environmentId: box.environmentId,
         tool: "probe",
         arguments: {},
-        limits: { runtimeMode: "full-access", interactionMode: "default" },
+        limits: { runtimeMode: "full-access", interactionMode: "default", ceiling: [] },
         success: Result,
       });
       const storedExpiry = links

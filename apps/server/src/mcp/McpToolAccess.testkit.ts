@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { ProjectId, RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2ThreadProjection,
@@ -10,7 +11,9 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as Sqlite from "../persistence/Sqlite.ts";
 
 const EPOCH = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
 
@@ -56,6 +59,20 @@ export const liveThreadShell = (
     deletedAt: null,
   };
 };
+
+export const liveProjectionsLayer = Layer.effect(
+  ProjectionStore.ProjectionStoreV2,
+  Effect.map(ProjectionStore.ProjectionStoreV2, (real) =>
+    ProjectionStore.ProjectionStoreV2.of({
+      ...real,
+      getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
+    }),
+  ),
+).pipe(
+  Layer.provide(
+    ProjectionStore.layer.pipe(Layer.provide(Sqlite.layerMemory), Layer.provide(NodeCrypto.layer)),
+  ),
+);
 
 export const liveThreadsLayer = Layer.effect(
   ThreadManagement.ThreadManagementService,

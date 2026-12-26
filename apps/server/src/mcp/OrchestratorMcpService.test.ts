@@ -1331,7 +1331,20 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
     }),
   );
 
-  it.effect("refuses to cancel a task whose child now runs above the parent's modes", () =>
+  const underImplementer = {
+    ceiling: [{ source: "thread", profile: { preset: "implementer" } }],
+    ceilingOf: ({ capabilityProfiles = [] }) =>
+      capabilityProfiles.map((profile) => ({ source: "thread", profile })),
+  } satisfies McpInvocationScope["profiled"];
+  it.effect.each([
+    ["runs above the parent's modes", {}, undefined, "runtime_mode_escalation_denied"],
+    [
+      "is outside the parent's T3 tool profile",
+      { runtimeMode: "approval-required", interactionMode: "plan" },
+      underImplementer,
+      "capability_denied",
+    ],
+  ] as const)("refuses to cancel a task whose child now %s", ([, childModes, profiled, code]) =>
     Effect.gen(function* () {
       const parentThreadId = ThreadId.make("thread:mcp-cancel-dispose-failed-parent");
       const childThreadId = ThreadId.make("thread:mcp-cancel-dispose-failed-child");
@@ -1365,6 +1378,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
         client: undefined,
         capabilities: new Set(["orchestration"]),
         issuedAt: 1,
+        ...(profiled === undefined ? {} : { profiled }),
       };
 
       yield* Effect.gen(function* () {
@@ -1372,7 +1386,14 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
         const error = yield* service
           .cancelTask(scope, { taskId, clientRequestId: "cancel-above-modes" })
           .pipe(Effect.flip);
-        assert.equal(error.code, "runtime_mode_escalation_denied");
+        assert.equal(error.code, code);
+        const foretold = yield* service.assertCancellable(scope, taskId).pipe(Effect.flip);
+        assert.equal(foretold.code, code);
+        // The parent itself would stop: its child is what refuses, before anything is stopped.
+        const stop = yield* service
+          .interruptThread(scope, { threadId: parentThreadId, stop: true })
+          .pipe(Effect.flip);
+        assert.equal(stop.code, code);
         assert.deepEqual(yield* Ref.get(dispatched), []);
       }).pipe(
         Effect.provide(
@@ -1382,8 +1403,17 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
                 ...real,
                 getThreadRecords: (threadId) =>
                   Effect.succeed(threadId === parentThreadId ? parentProjection : childProjection),
-                getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
-                listAppOwnedChildThreadIds: () => Effect.succeed([]),
+                getThreadShell: (threadId) =>
+                  Effect.succeed(
+                    liveThreadShell(threadId, {
+                      ...childModes,
+                      ...(threadId === parentThreadId
+                        ? { capabilityProfiles: [{ preset: "implementer" }] }
+                        : {}),
+                    }),
+                  ),
+                listAppOwnedChildThreadIds: (threadId) =>
+                  Effect.succeed(threadId === parentThreadId ? [childThreadId] : []),
                 dispatch: (command) =>
                   Ref.update(dispatched, (commands) => [...commands, command]).pipe(
                     Effect.andThen(
@@ -3219,7 +3249,10 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             threads: [{ target: { driverKind: driver, model } }],
             clientRequestId: "create-retry",
           };
+          const repeats = service.repeatsRequest(scope, "create_threads", request.clientRequestId);
+          assert.isFalse(yield* repeats);
           const first = yield* service.createThreads(scope, request);
+          assert.isTrue(yield* repeats);
           const child = first.threads[0]!;
           const selection = parentEnabled
             ? { instanceId: codexInstanceId, model: "gpt-5.4" }
@@ -3260,6 +3293,27 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             .pipe(Effect.flip);
           assert.equal(rejected.code, "runtime_mode_escalation_denied");
           assert.equal((yield* orchestrator.getThreadProjection(raisedId)).runs.length, 0);
+
+          const profiled = {
+            ...withPrompt.threads[0]!,
+            capabilityProfile: { preset: "reviewer" as const },
+          };
+          const lifted = yield* service.createThreads(scope, {
+            threads: [{ ...profiled, prompt: undefined }],
+            clientRequestId: "lifted",
+          });
+          const liftedId = lifted.threads[0]!.threadId;
+          yield* orchestrator.dispatch({
+            type: "thread.capability-profiles.set",
+            commandId: CommandId.make("lift-created-thread"),
+            threadId: liftedId,
+            capabilityProfiles: [],
+          });
+          const outside = yield* service
+            .createThreads(scope, { threads: [profiled], clientRequestId: "lifted" })
+            .pipe(Effect.flip);
+          assert.include(outside.message, "T3 tool profile does not allow");
+          assert.equal((yield* orchestrator.getThreadProjection(liftedId)).runs.length, 0);
 
           if (parentEnabled) {
             const emojiAtLimit = yield* service.createThreads(scope, {
@@ -3894,6 +3948,10 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           })
           .pipe(Effect.flip);
         assert.equal(error.code, "runtime_mode_escalation_denied");
+        const foretold = yield* mcp
+          .assertScheduledTaskEditable(supervisedClient, bound.id)
+          .pipe(Effect.flip);
+        assert.equal(foretold.code, error.code);
         assert.equal(yield* Ref.get(upserted), 0);
       }),
     );
@@ -3924,7 +3982,10 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
               freshSession: true,
               clientRequestId: "nightly",
             });
+          const repeats = mcp.repeatsRequest(supervisedClient, "schedule_task", "nightly");
+          assert.isFalse(yield* repeats);
           yield* create("Check the build");
+          assert.isTrue(yield* repeats);
           const error = yield* create("Something else").pipe(Effect.flip);
           assert.equal(error.code, "runtime_mode_escalation_denied");
           assert.equal(yield* Ref.get(upserted), 1);
@@ -4489,14 +4550,17 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           });
         return Effect.gen(function* () {
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const target = yield* decodeTarget({ options: mode });
+          const foretold = yield* service.assertStartable(scope, { target }).pipe(Effect.exit);
           const outcome = yield* service
             .delegateTask(scope, {
               task: "Review the change.",
-              target: yield* decodeTarget({ options: mode }),
+              target,
               mode: "async",
               clientRequestId: `mode-${runtimeMode}-${held === undefined ? "new" : "held"}`,
             })
             .pipe(Effect.exit);
+          assert.equal(Exit.isSuccess(foretold), Exit.isSuccess(outcome));
           return { outcome, commands };
         }).pipe(
           Effect.provide(

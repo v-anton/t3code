@@ -14,9 +14,21 @@ import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
 } from "@t3tools/contracts/orchestratorMcp";
+import type { CapabilityProfile } from "@t3tools/contracts/capabilityProfile";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import {
+  type CapabilityCeiling,
+  type CapabilityLimit,
+  capabilityCeilingWithin,
+  type ClassifiedTool,
+  decideCapability,
+  pathLimit,
+  mergeCapabilityProfiles,
+  type ToolEffect,
+} from "@t3tools/shared/capabilityProfile";
 import * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -305,8 +317,10 @@ const ran = Effect.succeed({ ran: "ran" });
 const probeHandlers: McpToolAccess.Handlers<typeof ProbeToolkit.tools> = {
   reads: McpToolAccess.reads(() => ran),
   reads_as_caller: McpToolAccess.readsAsCaller(() => ran),
-  acts_as_caller: McpToolAccess.actsAsCaller(() => ran),
-  writes: McpToolAccess.writes(() => ran, { linkedCallers: { refused: "drive the probe" } }),
+  acts_as_caller: McpToolAccess.actsAsCaller("own-thread", () => ran),
+  writes: McpToolAccess.writes("environment", () => ran, {
+    linkedCallers: { refused: "drive the probe" },
+  }),
   writes_with_capability: McpToolAccess.writesWithCapability(() => ran),
   writes_threads: McpToolAccess.writesThreads(
     (input) => [input.threadId],
@@ -320,18 +334,18 @@ const probeHandlers: McpToolAccess.Handlers<typeof ProbeToolkit.tools> = {
   writes_environment: McpToolAccess.writesEnvironment(() => ran),
   writes_owner_work: McpToolAccess.writesOwnerWork("drive owner work", () => ran),
 };
-const layerProbeHandlers = McpToolAccess.toLayer(ProbeToolkit, probeHandlers);
+const layerProbeHandlers = McpToolAccess.toLayer("orchestration", ProbeToolkit, probeHandlers);
 
 const unchecked = () => ran;
 
 // `@ts-expect-error` fails the build if one ever compiles. Never called.
 export const refusedAtCompileTime = () => {
-  McpToolAccess.toLayer(ProbeToolkit, {
+  McpToolAccess.toLayer("orchestration", ProbeToolkit, {
     ...probeHandlers,
     // @ts-expect-error a handler that skips its declaration
     reads: unchecked,
   });
-  McpToolAccess.toLayer(ProbeToolkit, {
+  McpToolAccess.toLayer("orchestration", ProbeToolkit, {
     ...probeHandlers,
     // @ts-expect-error a declaration's fields copied onto an unchecked handler
     reads: Object.assign(
@@ -390,6 +404,21 @@ const call = (
     Effect.provideService(McpSchema.McpServerClient, mcpClient),
   );
 
+const dryRun = (
+  tool: string,
+  scope: McpInvocationContext.McpInvocationScope,
+  args: Record<string, unknown>,
+) =>
+  McpServer.McpServer.pipe(
+    Effect.flatMap(({ tools }) => {
+      const { annotations } = tools.find((served) => served.tool.name === tool)!;
+      return Context.get(annotations, McpToolAccess.ToolDeclaration)!.inspect(args);
+    }),
+    Effect.as("allowed"),
+    Effect.catch((error) => Effect.succeed("code" in error ? error.code : error.message)),
+    Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+  );
+
 const supervised = threadCaller(supervisedThreadId);
 const plan = threadCaller(planThreadId);
 const fullAccess = threadCaller(fullAccessThreadId);
@@ -424,6 +453,15 @@ const atCeilingClient: McpInvocationContext.McpInvocationScope = {
   },
 };
 const previewOnly = { ...fullAccess, capabilities: new Set(["preview"] as const) };
+const organizationWide = (profile: CapabilityProfile): McpInvocationContext.McpInvocationScope => {
+  const ceiling: CapabilityCeiling = [{ source: "organization", profile }];
+  return { ...fullAccess, profiled: { ceiling, ceilingOf: () => ceiling } };
+};
+const keptTo = (worktreePath: string | null): McpInvocationContext.McpInvocationScope => {
+  const ceiling: CapabilityCeiling = [{ source: "thread", profile: { paths: "workspace" } }];
+  const workspace = { threadId: fullAccessThreadId, projectId, worktreePath };
+  return { ...fullAccess, profiled: { ceiling, ceilingOf: () => ceiling, workspace } };
+};
 
 it.layer(probeServer())("local tool access", (it) => {
   it.effect.each([
@@ -480,6 +518,13 @@ it.layer(probeServer())("local tool access", (it) => {
       "runtime_mode_escalation_denied",
     ],
     ["writes_threads", supervised, { threadId: "thread:missing" }, "ran"],
+    ["writes_threads", keptTo(null), { threadId: supervisedThreadId }, "ran"],
+    [
+      "writes_threads",
+      keptTo("/another/worktree"),
+      { threadId: supervisedThreadId },
+      "capability_denied",
+    ],
 
     ["starts_threads", supervised, {}, "approval-required/default"],
     [
@@ -494,6 +539,8 @@ it.layer(probeServer())("local tool access", (it) => {
     ["starts_threads", ended, {}, "parent_not_active"],
 
     ["writes_environment", fullAccess, {}, "ran"],
+    ["writes_environment", organizationWide({ deny: ["devices"] }), {}, "ran"],
+    ["writes_environment", organizationWide({ paths: "workspace" }), {}, "capability_denied"],
     ["writes_environment", supervised, {}, "capability_denied"],
     ["writes_environment", fullAccessClient, {}, "ran"],
 
@@ -505,7 +552,11 @@ it.layer(probeServer())("local tool access", (it) => {
     ["writes_owner_work", atCeilingClient, {}, "ran"],
     ["writes_environment", atCeilingClient, {}, "capability_denied"],
   ] as const)("%s from %o with %o: %s", ([tool, scope, args, expected]) =>
-    call(tool, scope, args).pipe(Effect.map((outcome) => expect(outcome).toBe(expected))),
+    Effect.gen(function* () {
+      expect(yield* call(tool, scope, args)).toBe(expected);
+      const refused = /_denied$|_not_active$|^invalid_request$/u.test(expected);
+      expect(yield* dryRun(tool, scope, args)).toBe(refused ? expected : "allowed");
+    }),
   );
 
   // A full-access caller elsewhere, sending through a link approved for auto.
@@ -561,7 +612,7 @@ it.layer(probeServer())("local tool access", (it) => {
       const built = yield* HistoryToolkit.pipe(
         Effect.provide(
           McpToolAccess.HandlersLayer.layer(
-            McpToolAccess.toLayer(HistoryToolkit, {
+            McpToolAccess.toLayer("orchestration", HistoryToolkit, {
               reads: McpToolAccess.readsHistory(() =>
                 Effect.gen(function* () {
                   mostRunning = Math.max(mostRunning, ++running);
@@ -642,9 +693,9 @@ const makeLinkedProbeServer = () => {
   );
   return McpHttpServer.toolkitRegistration(
     LinkedProbeToolkit,
-    McpToolAccess.toLayer(LinkedProbeToolkit, {
+    McpToolAccess.toLayer("orchestration", LinkedProbeToolkit, {
       reads: McpToolAccess.reads(ranHere),
-      writes: McpToolAccess.writes(ranHere),
+      writes: McpToolAccess.writes("environment", ranHere),
       writes_with_capability: McpToolAccess.writesWithCapability(ranHere),
       writes_threads: McpToolAccess.writesThreads((input) => [input.threadId], ranHere),
       starts_threads: McpToolAccess.startsThreads((input) => input, ranHere, "stamped"),
@@ -696,7 +747,11 @@ it.layer(makeLinkedProbeServer())("linked tool access", (it) => {
       "runtime_mode_escalation_denied",
     ],
   ] as const)("a linked %s from %o with %o: %s", ([tool, scope, args, expected]) =>
-    call(tool, scope, args).pipe(Effect.map((outcome) => expect(outcome).toBe(expected))),
+    Effect.gen(function* () {
+      expect(yield* call(tool, scope, args)).toBe(expected);
+      const refused = /_denied$|_not_active$|^invalid_request$/u.test(expected);
+      expect(yield* dryRun(tool, scope, args)).toBe(refused ? expected : "allowed");
+    }),
   );
 });
 
@@ -729,12 +784,79 @@ it.effect("waits for the run of a turn that the agent started on its own", () =>
   ),
 );
 
+it("a thread counts as inside a profile only when it can do nothing the profile refuses", () => {
+  const effects: ReadonlyArray<ToolEffect> = [
+    "read",
+    "own-thread",
+    "screen",
+    "start-work",
+    "other-threads",
+    "external",
+    "environment",
+  ];
+  const calls = effects.flatMap((effect): ReadonlyArray<ClassifiedTool> => [
+    { name: "preview_open", toolkit: "browser", effects: [effect] },
+    { name: "preview_act", toolkit: "browser", effects: [effect] },
+    { name: "t3_thread_send", toolkit: "orchestration", effects: [effect] },
+  ]);
+  const lists = [undefined, [], ["browser"], ["preview_open"], ["no_such_tool"]];
+  const profiles = [undefined, "reviewer", "implementer", "deployer"].flatMap((preset) =>
+    lists.flatMap((allow) =>
+      lists.flatMap((deny) =>
+        [undefined, "workspace"].map(
+          (paths) =>
+            Object.fromEntries(
+              Object.entries({ preset, allow, deny, paths }).filter(
+                ([, value]) => value !== undefined,
+              ),
+            ) as CapabilityProfile,
+        ),
+      ),
+    ),
+  );
+  const reachOf = (ceiling: ReadonlyArray<CapabilityLimit>) =>
+    new Set([
+      ...calls.flatMap((call, index) => (decideCapability(ceiling, call).allowed ? [index] : [])),
+      ...(pathLimit(ceiling) === undefined ? ["any path"] : []),
+    ]);
+  const limits = profiles.flatMap((profile) =>
+    (["thread", "organization"] as const).map((source) => {
+      const ceiling = [{ source, profile }];
+      return { ceiling, reach: reachOf(ceiling) };
+    }),
+  );
+
+  const wrong: Array<unknown> = [];
+  let inside = 0;
+  for (const target of limits) {
+    for (const caller of limits) {
+      if (!capabilityCeilingWithin(target.ceiling, caller.ceiling)) continue;
+      inside++;
+      if (!target.reach.isSubsetOf(caller.reach)) wrong.push([target.ceiling, caller.ceiling]);
+    }
+  }
+  expect(wrong).toEqual([]);
+  expect(inside).toBeGreaterThan(limits.length);
+
+  const asThread = (held: ReadonlyArray<CapabilityProfile>) =>
+    reachOf(held.map((profile) => ({ source: "thread" as const, profile })));
+  for (const current of profiles) {
+    for (const added of profiles) {
+      const merged = asThread(mergeCapabilityProfiles([current], [added]));
+      if (merged.symmetricDifference(asThread([current, added])).size > 0) {
+        wrong.push([current, added]);
+      }
+    }
+  }
+  expect(wrong).toEqual([]);
+});
+
 it.effect("refuses to build a thread-bound tool that outside clients would be offered", () =>
   Effect.gen(function* () {
     const CallerToolkit = Toolkit.make(Tool.make("reads_as_caller", probe));
     const built = yield* Layer.build(
       McpToolAccess.HandlersLayer.layer(
-        McpToolAccess.toLayer(CallerToolkit, {
+        McpToolAccess.toLayer("orchestration", CallerToolkit, {
           reads_as_caller: McpToolAccess.readsAsCaller(() => ran),
         }),
       ),

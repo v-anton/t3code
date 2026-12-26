@@ -76,6 +76,10 @@ export class PeerLinkRequests extends Context.Service<
       scope: McpInvocationContext.McpInvocationScope,
       input: OrchestratorMcpEnvironmentLinkInput,
     ) => Effect.Effect<OrchestratorMcpEnvironmentLinkResult, OrchestratorMcpFailure>;
+    /** Whether asking to link `environmentId` shows a card: a machine already linked needs none. */
+    readonly asksUser: (
+      environmentId: EnvironmentId | undefined,
+    ) => Effect.Effect<boolean, PeerLinkError>;
     /**
      * Answers a pending card and tells the agent. Linking uses the pairing
      * code once; a link the other environment refuses closes the card as
@@ -414,7 +418,12 @@ const make = Effect.gen(function* () {
       ),
   );
 
-  return PeerLinkRequests.of({ request, answer });
+  const asksUser: PeerLinkRequests["Service"]["asksUser"] = (environmentId) =>
+    environmentId === undefined
+      ? Effect.succeed(true)
+      : Effect.map(usableLink(environmentId), Option.isNone);
+
+  return PeerLinkRequests.of({ request, asksUser, answer });
 });
 
 /**

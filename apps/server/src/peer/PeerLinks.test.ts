@@ -56,7 +56,7 @@ const ProbeToolkit = Toolkit.make(
   }),
 );
 
-const probeHandlers = McpToolAccess.toLayer(ProbeToolkit, {
+const probeHandlers = McpToolAccess.toLayer("orchestration", ProbeToolkit, {
   probe: McpToolAccess.reads(() =>
     McpInvocationContext.McpInvocationContext.pipe(
       Effect.map((scope) => {
@@ -97,7 +97,11 @@ const laptop = descriptorOf("environment-laptop", "Laptop");
 const box = descriptorOf("environment-box", "Box");
 const probe = (
   a: Effect.Success<ReturnType<typeof makeA>>,
-  limits: PeerMcpClient.PeerCallLimits = { runtimeMode: "full-access", interactionMode: "default" },
+  limits: PeerMcpClient.PeerCallLimits = {
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    ceiling: [],
+  },
   tool = "probe",
 ) =>
   a.peer.call({
@@ -153,7 +157,7 @@ it.effect("links with a pairing code, and the peer holds its agents to the limit
 
       // The caller's limits narrow the link's access; they never widen it.
       expect(
-        yield* probe(a, { runtimeMode: "approval-required", interactionMode: "plan" }),
+        yield* probe(a, { runtimeMode: "approval-required", interactionMode: "plan", ceiling: [] }),
       ).toEqual({ caller: "T3 Code · Laptop", modes: "approval-required/plan" });
       expect(yield* probe(a)).toEqual({ caller: "T3 Code · Laptop", modes: "auto/default" });
 

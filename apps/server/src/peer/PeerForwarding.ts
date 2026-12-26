@@ -89,6 +89,14 @@ export const linkedEnvironmentsOff = new OrchestratorMcpFailure({
     "Linked environments is turned off on this machine by its organization's policy, so no tool can act on another machine. Leave out environmentId to work here.",
 });
 
+/**
+ * A caller that may use this environment's links. Work a link started never may, since the peer
+ * would see this environment's session instead of that link, and its fence could not hold.
+ */
+export const linkingCaller = readCaller().pipe(
+  Effect.tap((caller) => assertNotLinked(caller, "use this environment's links")),
+);
+
 const isRuntimeMode = Schema.is(RuntimeMode);
 
 const linkStorageFailure = (error: PeerLinkError) =>
@@ -121,13 +129,10 @@ const make = Effect.gen(function* () {
 
   /**
    * The caller's own limits and thread, which travel with every forwarded call: the peer sees only the
-   * link's credential, so a caller that may not control threads here is refused here. Work a
-   * link started never uses this environment's links, since the peer would see this
-   * environment's session instead of that link, and its fence could not hold.
+   * link's credential, so a caller that may not control threads here is refused here.
    */
   const forwardingCaller = (scope: Scope) =>
-    readCaller().pipe(
-      Effect.tap((caller) => assertNotLinked(caller, "use this environment's links")),
+    linkingCaller.pipe(
       Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
       Effect.provideService(ThreadManagement.ThreadManagementService, threads),
     );

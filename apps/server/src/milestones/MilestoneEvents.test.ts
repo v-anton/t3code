@@ -30,6 +30,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
+import * as McpToolAccessTestkit from "../mcp/McpToolAccess.testkit.ts";
 import * as McpWebhookTransport from "../mcp/McpWebhookTransport.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -165,6 +166,7 @@ const serve = Effect.gen(function* () {
         ),
       ),
       Layer.provide(ServerSettings.layerTest({ workflowsEnabled: true })),
+      Layer.provide(McpToolAccessTestkit.liveProjectionsLayer),
       Layer.provide(
         Layer.succeed(
           McpHttpServer.McpClientAuthenticator,

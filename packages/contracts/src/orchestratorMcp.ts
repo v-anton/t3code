@@ -28,6 +28,7 @@ import {
   ScheduledTaskSchedule,
   ScheduledTaskUpsertSchedule,
 } from "./scheduledTask.ts";
+import { CapabilityProfile, RequestedCapabilityProfile } from "./capabilityProfile.ts";
 import { ProviderInteractionMode, ProviderRequestKind, RuntimeMode } from "./providerPolicy.ts";
 import { PullRequestState } from "./pullRequest.ts";
 import {
@@ -224,6 +225,7 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
     }),
   ),
   interactionMode: Schema.optional(OrchestratorMcpInteractionMode),
+  capabilityProfile: Schema.optional(RequestedCapabilityProfile),
 });
 export type OrchestratorMcpDelegateTaskInput = typeof OrchestratorMcpDelegateTaskInput.Type;
 
@@ -361,6 +363,9 @@ export const OrchestratorMcpCreateThreadRequest = Schema.Struct({
   target: Schema.optional(OrchestratorMcpTarget),
   runtimeMode: Schema.optional(OrchestratorMcpRuntimeMode),
   interactionMode: Schema.optional(OrchestratorMcpInteractionMode),
+  capabilityProfile: Schema.optional(
+    CapabilityProfile.annotate({ description: "As in `delegate_task`. Only if the user asks." }),
+  ),
 });
 export type OrchestratorMcpCreateThreadRequest = typeof OrchestratorMcpCreateThreadRequest.Type;
 
@@ -833,6 +838,39 @@ export const OrchestratorMcpCapabilitiesInput = Schema.Struct({
   ),
 });
 export type OrchestratorMcpCapabilitiesInput = typeof OrchestratorMcpCapabilitiesInput.Type;
+
+export const OrchestratorMcpToolCheckInput = Schema.Struct({
+  tool: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
+  arguments: Schema.optional(
+    Schema.Record(Schema.String, Schema.Unknown).annotate({
+      description: "As you would pass them.",
+    }),
+  ),
+});
+
+export const OrchestratorMcpToolCheckResult = Schema.Struct({
+  verdict: Schema.Literals(["allowed", "denied", "needs_approval", "unknown"]),
+  /** What settled it. Absent when every control lets the call through. */
+  decidedBy: Schema.optional(
+    Schema.Literals([
+      "tool_profile",
+      "workspace_paths",
+      "permission_mode",
+      /** A rule on who may call the tool, such as a linked environment or an ended turn. */
+      "access",
+      /** A setting or the calling client hides the tool. */
+      "availability",
+      "arguments",
+      "approval",
+      "linked_environment",
+      "provider",
+    ]),
+  ),
+  reason: Schema.String,
+  /** The real path of the file the call would open. */
+  path: Schema.optional(Schema.String),
+});
+export type OrchestratorMcpToolCheckResult = typeof OrchestratorMcpToolCheckResult.Type;
 
 export const OrchestratorMcpModelOption = Schema.Struct({
   id: Schema.String,

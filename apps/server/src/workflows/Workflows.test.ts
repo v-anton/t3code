@@ -3,6 +3,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { CapabilityProfile } from "@t3tools/contracts/capabilityProfile";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -491,6 +492,26 @@ const control = [
         const where = payload.thread === true ? ` in ${first.thread?.threadId ?? "no thread"}` : "";
         return `${second.value.head} after: ${first.reason}${where}`;
       }),
+  ),
+  workflow(
+    "profiled",
+    {
+      version: 1,
+      payload: Schema.Struct({
+        profile: Schema.Json,
+        continued: Schema.optional(Schema.Boolean),
+      }),
+    },
+    (payload) => {
+      const capabilityProfile = payload.profile as CapabilityProfile;
+      const job = { brief: "Review it.", project: "p1" };
+      return payload.continued === true
+        ? Effect.gen(function* () {
+            const { thread } = yield* agent("review", job);
+            yield* agent("again", { brief: "Look again.", thread, capabilityProfile });
+          })
+        : agent("review", { ...job, capabilityProfile }).pipe(Effect.asVoid);
+    },
   ),
 ];
 
@@ -3758,6 +3779,53 @@ it.effect("an item finds its runs past the newest 500 runs of every subject", ()
       }),
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "a step's T3 tool profile shapes its new thread, and one it cannot use stops the step",
+  () =>
+    Effect.gen(function* () {
+      const { boot, agents } = yield* harness();
+      yield* boot(
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const start = (key: string, payload: Schema.Json) =>
+            Effect.map(
+              workflows.start("profiled", payload, { idempotencyKey: key }),
+              ({ runId }) => runId,
+            );
+          const reviewer = { preset: "reviewer" } as const;
+
+          const held = yield* start("held", { profile: reviewer });
+          assert.deepStrictEqual(
+            (yield* agents.started(held, "review/0")).launch?.capabilityProfile,
+            reviewer,
+          );
+          yield* agents.end(held, "review/0", {});
+          yield* workflows.waitFor(held, status("completed"));
+
+          for (const [key, profile, reason] of [
+            ["preset", { preset: "reviwer" }, 'at ["preset"]'],
+            ["key", { presett: "reviewer" }, "presett"],
+            ["name", { deny: ["t3_thread_sned"] }, "t3_thread_sned"],
+          ] as const) {
+            const ended = yield* workflows.waitFor(
+              yield* start(key, { profile }),
+              status("completed", "paused"),
+            );
+            assert.notEqual(ended.status, "completed");
+            assert.include(ended.detail ?? "", "a `capabilityProfile` it cannot use");
+            assert.include(ended.detail ?? "", reason);
+          }
+
+          const continued = yield* start("continued", { profile: reviewer, continued: true });
+          yield* agents.started(continued, "review/0");
+          yield* agents.end(continued, "review/0", {});
+          const refused = yield* workflows.waitFor(continued, status("completed", "paused"));
+          assert.include(refused.detail ?? "", "Drop `capabilityProfile`");
+        }),
+      );
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
 it.effect("a workflow can take an agent's failure as an answer and go on", () =>

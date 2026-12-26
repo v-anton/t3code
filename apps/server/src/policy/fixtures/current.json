@@ -150,6 +150,7 @@
   },
   "limits": {
     "maxRuntimeMode": "auto-accept-edits",
+    "capabilityProfile": { "preset": "implementer", "deny": ["devices"], "paths": "workspace" },
     "clients": ["desktop", "local-browser"],
     "connect": false,
     "webhookTasks": false,

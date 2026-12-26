@@ -1,5 +1,14 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import {
+  type CapabilityProfileOption,
+  capabilityProfileOptions,
+  capabilityProfilesForChoice,
+  supportsCapabilityProfiles,
+  T3_TOOLS_HELP,
+  T3_TOOLS_LABEL,
+} from "@t3tools/client-runtime/capability-profile-choices";
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import {
   withRememberedModelOptions,
   withStoredModelOptions,
 } from "@t3tools/client-runtime/model-option-memory";
@@ -8,9 +17,15 @@ import {
   isReasoningSelect,
   selectableProviderOptionChoices,
 } from "@t3tools/client-runtime/model-traits";
-import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import {
+  isAtomCommandInterrupted,
+  runAtomCommand,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import { resolveUnstartedThreadModelSelection } from "@t3tools/client-runtime/state/unstarted-thread-model";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { CapabilityProfiles } from "@t3tools/contracts/capabilityProfile";
 import { managedRuntimeModeDenial } from "@t3tools/contracts/managedPolicy";
 import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
@@ -62,7 +77,7 @@ import {
   newChatDraftAtom,
   rememberModelPick,
 } from "../../state/newChat.ts";
-import { serverEnvironment } from "../../state/server.ts";
+import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
 import {
   type ComposerSettings,
   composerSettingsAtom,
@@ -70,6 +85,7 @@ import {
   environmentThreadShells,
   selectThreadModel,
   setComposerRuntimeMode,
+  threadEnvironment,
 } from "../../state/threads.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { MenuOverlay } from "../../ui/MenuButton.tsx";
@@ -78,6 +94,7 @@ import { useBottomInset } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
 import { Switch } from "../../ui/Switch.tsx";
 import { useTheme } from "../../ui/theme.ts";
+import { showAlert } from "../../ui/uikit.ts";
 import {
   buildModelOptions,
   findModelOption,
@@ -156,6 +173,7 @@ export function useThreadPicks(ref: ThreadRef | null) {
     selection,
     /** The model saved on the thread, whatever the composer has picked since. */
     stored: shell?.modelSelection ?? null,
+    capabilityProfiles: shell === null ? null : (shell.capabilityProfiles ?? NO_PROFILES),
     current,
     runtimeMode:
       settings.runtimeMode ??
@@ -166,6 +184,7 @@ export function useThreadPicks(ref: ThreadRef | null) {
 const lastModelSelectionOf = (preferences: Preferences) => preferences.lastModelSelection;
 const NO_SHELL = Atom.make(null);
 const NO_PROJECT = Atom.make(null);
+const NO_PROFILES: CapabilityProfiles = [];
 const NO_SETTINGS = Atom.make<ComposerSettings>({});
 
 /** What the composer chip shows: the model's short name and its reasoning effort. */
@@ -223,6 +242,7 @@ type PickerActions = {
   readonly toggleFavorite: (option: ModelOption) => void;
   readonly setOption: (id: string, value: string | boolean) => void;
   readonly setRuntimeMode: (mode: RuntimeMode) => void;
+  readonly setT3Tools: (id: string) => void;
 };
 
 type OptionsState = {
@@ -230,6 +250,10 @@ type OptionsState = {
   readonly selection: ModelSelection | null;
   readonly runtimeMode: RuntimeMode;
   readonly runtimeModes: ReadonlyArray<{ readonly mode: RuntimeMode; readonly label: string }>;
+  readonly t3Tools: {
+    readonly options: ReadonlyArray<CapabilityProfileOption>;
+    readonly disabled: boolean;
+  } | null;
   readonly currentModelLabel: string | null;
   readonly showModelSubtitle: boolean;
 };
@@ -451,7 +475,9 @@ function OptionMenuRow(props: {
   readonly items: ReadonlyArray<{
     readonly id: string;
     readonly title: string;
+    readonly subtitle?: string;
     readonly on: boolean;
+    readonly disabled?: boolean;
   }>;
   readonly onSelect: (id: string) => void;
 }) {
@@ -601,6 +627,30 @@ function OptionsCardView(props: { readonly state: OptionsState; readonly bottomI
       />
     ),
   });
+  const { t3Tools } = state;
+  if (t3Tools !== null) {
+    rows.push({
+      key: "t3-tools",
+      node: (
+        <OptionMenuRow
+          label={m(T3_TOOLS_LABEL)}
+          value={t3Tools.options.find((option) => option.selected)?.label ?? ""}
+          items={t3Tools.options.map((option) => ({
+            id: option.id,
+            title: option.label,
+            ...(option.description === undefined ? {} : { subtitle: option.description }),
+            on: option.selected,
+            disabled: t3Tools.disabled || option.disabled,
+          }))}
+          onSelect={(id) => {
+            if (t3Tools.options.some((option) => option.id === id && !option.selected)) {
+              actions?.current.setT3Tools(id);
+            }
+          }}
+        />
+      ),
+    });
+  }
 
   return (
     <View
@@ -645,6 +695,13 @@ function OptionsCardView(props: { readonly state: OptionsState; readonly bottomI
           </Fragment>
         ))}
       </View>
+      {t3Tools === null ? null : (
+        <View layout={{ paddingLeft: 6, paddingRight: 6 }}>
+          <Text fontSize={13} color={theme.secondary}>
+            {m(T3_TOOLS_HELP)}
+          </Text>
+        </View>
+      )}
     </View>
   );
 }
@@ -668,6 +725,22 @@ function EmptyView(props: { readonly message: string }) {
     <Text fontSize={15} color={theme.secondary} layout={{ padding: 16 }}>
       {props.message}
     </Text>
+  );
+}
+
+async function saveT3Tools(ref: ThreadRef, id: string): Promise<void> {
+  const capabilityProfiles = capabilityProfilesForChoice(id);
+  if (capabilityProfiles === undefined) return;
+  const result = await runAtomCommand(
+    appAtomRegistry,
+    threadEnvironment.setCapabilityProfiles,
+    { environmentId: ref.environmentId, input: { threadId: ref.threadId, capabilityProfiles } },
+    { reportFailure: false },
+  );
+  if (result._tag === "Success" || isAtomCommandInterrupted(result)) return;
+  void showAlert(
+    mNow(msg("Could not change T3 tools")),
+    errorDisplayMessage(squashAtomCommandFailure(result), mNow) ?? mNow(msg("Try again.")),
   );
 }
 
@@ -698,6 +771,17 @@ function ModelPickerContent() {
   const selection = draftTarget ? draftTarget.selection : threadPicks.selection;
   const current = draftTarget ? draftCurrent : threadPicks.current;
   const runtimeMode = draftTarget ? draftTarget.runtimeMode : threadPicks.runtimeMode;
+  const canOperate = useEnvironmentScope(
+    threadTarget?.environmentId ?? null,
+    AuthOrchestrationOperateScope,
+  );
+  const t3Tools =
+    threadPicks.capabilityProfiles !== null && supportsCapabilityProfiles(threadPicks.config)
+      ? {
+          options: capabilityProfileOptions(threadPicks.capabilityProfiles, "thread", m),
+          disabled: !canOperate,
+        }
+      : null;
 
   const favorites = resolveModelPreferences(config?.settings ?? DEFAULT_SERVER_SETTINGS).favorites;
   const providers = config?.providers ?? [];
@@ -762,6 +846,7 @@ function ModelPickerContent() {
     toggleFavorite: () => {},
     setOption: () => {},
     setRuntimeMode: () => {},
+    setT3Tools: () => {},
   });
   useLayoutEffect(() => {
     const applySelection = (next: ModelSelection) => {
@@ -829,6 +914,9 @@ function ModelPickerContent() {
         }
         setComposerRuntimeMode(target, mode);
       },
+      setT3Tools: (id) => {
+        if (threadTarget !== null) void saveT3Tools(threadTarget, id);
+      },
     };
   });
 
@@ -885,6 +973,8 @@ function ModelPickerContent() {
     currentInVisibleRail ? "1" : "0",
     runtimeMode,
     runtimeModes.map((choice) => choice.mode).join(","),
+    t3Tools?.options.find((option) => option.selected)?.id ?? "",
+    t3Tools?.disabled === true ? "1" : "0",
     descriptors
       .map((item) => `${item.id}=${String(getProviderOptionCurrentValue(item, selection) ?? "")}`)
       .join("|"),
@@ -897,6 +987,7 @@ function ModelPickerContent() {
     selection,
     runtimeMode,
     runtimeModes,
+    t3Tools,
     currentModelLabel: current?.shortName ?? selection?.model ?? null,
     showModelSubtitle: !currentInVisibleRail,
   };

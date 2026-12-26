@@ -299,7 +299,7 @@ const layerRecordingTools = (calls: Array<unknown>) => {
   );
   return McpHttpServer.toolkitRegistration(
     RecordingToolkit,
-    McpToolAccess.toLayer(RecordingToolkit, {
+    McpToolAccess.toLayer("orchestration", RecordingToolkit, {
       delegate_task: record,
       t3_thread_list: record,
       t3_thread_read: record,
@@ -765,7 +765,7 @@ it.effect(
         const layerServer = McpHttpServer.layerMcpTransport(
           McpHttpServer.toolkitRegistration(
             AskToolkit,
-            McpToolAccess.toLayer(AskToolkit, {
+            McpToolAccess.toLayer("orchestration", AskToolkit, {
               ask: McpToolAccess.reads(() =>
                 Effect.sync(() => runs++).pipe(
                   Effect.andThen(
@@ -782,6 +782,7 @@ it.effect(
           ),
         ).pipe(
           Layer.provide(ServerSettings.layerTest()),
+          Layer.provide(McpToolAccessTestkit.liveProjectionsLayer),
           Layer.provide(Layer.succeedContext(registryContext)),
         );
         yield* HttpRouter.serve(layerServer, {
@@ -880,12 +881,13 @@ it.effect("answers 2026-07-28 discovery and keeps 2025-06-18 as the initialize f
       const layerServer = McpHttpServer.layerMcpTransport(
         McpHttpServer.toolkitRegistration(
           ProbeToolkit,
-          McpToolAccess.toLayer(ProbeToolkit, {
+          McpToolAccess.toLayer("orchestration", ProbeToolkit, {
             probe: McpToolAccess.reads(() => Effect.succeed({ ok: true })),
           }),
         ),
       ).pipe(
         Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(McpToolAccessTestkit.liveProjectionsLayer),
         Layer.provide(Layer.succeedContext(registryContext)),
       );
       yield* HttpRouter.serve(layerServer, {
@@ -1028,7 +1030,7 @@ it.effect("admits provider and OAuth client credentials and points only clients 
       const serverLayer = McpHttpServer.layerMcpTransport(
         McpHttpServer.toolkitRegistration(
           ProbeToolkit,
-          McpToolAccess.toLayer(ProbeToolkit, {
+          McpToolAccess.toLayer("orchestration", ProbeToolkit, {
             probe: McpToolAccess.reads(() =>
               McpInvocationContext.McpInvocationContext.pipe(
                 Effect.tap((scope) => Effect.sync(() => seen.push(scope))),
@@ -1039,6 +1041,7 @@ it.effect("admits provider and OAuth client credentials and points only clients 
         ),
       ).pipe(
         Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(McpToolAccessTestkit.liveProjectionsLayer),
         Layer.provide(Layer.succeedContext(registryContext)),
         Layer.provide(
           Layer.succeed(McpHttpServer.McpClientAuthenticator, {
@@ -1195,6 +1198,7 @@ it.effect("accepts case-insensitive MCP bearer schemes and diagnoses rejected cr
         McpHttpServer.layerMcpTransport(Layer.empty).pipe(
           Layer.provide(McpOAuth.layerMcpClientAuthenticator),
           Layer.provide(ServerSettings.layerTest()),
+          Layer.provide(McpToolAccessTestkit.liveProjectionsLayer),
         ),
         { disableListenLog: true, disableLogger: true },
       ).pipe(Layer.build);
@@ -1276,6 +1280,7 @@ it.effect("gives outside clients an upload URL on the origin their request reach
         McpHttpServer.layerAttachmentToolkit,
       ).pipe(
         Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(McpToolAccessTestkit.liveProjectionsLayer),
         Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
         Layer.provide(layerSessionRegistry),
         // Signs in the way an OAuth client such as a hosted ChatGPT app does.
@@ -1386,12 +1391,14 @@ it.effect("offers agent feedback tools only while the setting is on, to every cl
         ),
       ).pipe(
         Layer.provide(Layer.succeedContext(settingsContext)),
+        Layer.provide(McpToolAccessTestkit.liveProjectionsLayer),
         Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
         Layer.provide(
           Layer.succeed(
             Feedback.FeedbackService,
             Feedback.FeedbackService.of({
-              submit: () => Effect.die("unused feedback"),
+              submit: () => Effect.succeed({ status: "awaiting_approval", note: "Asked" }),
+              asksUser: () => Effect.succeed(true),
             }),
           ),
         ),
@@ -1717,7 +1724,7 @@ it.effect(
         const serverLayer = McpHttpServer.layerMcpTransport(
           McpHttpServer.toolkitRegistration(
             StartsToolkit,
-            McpToolAccess.toLayer(StartsToolkit, {
+            McpToolAccess.toLayer("orchestration", StartsToolkit, {
               starts: McpToolAccess.startsThreads(
                 (input) => input,
                 (_, modes) =>
@@ -1728,6 +1735,7 @@ it.effect(
           ),
         ).pipe(
           Layer.provide(ServerSettings.layerTest()),
+          Layer.provide(McpToolAccessTestkit.liveProjectionsLayer),
           Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
           Layer.provide(layerSessionRegistry),
           Layer.provide(
@@ -1763,12 +1771,17 @@ it.effect(
           ),
         );
         /** Starts a thread as the client, with `limit` as T3-Mode-Limit; the HTTP status or the outcome. */
-        const start = (limit: string | undefined, args: Record<string, string> = {}) =>
+        const start = (
+          limit: string | undefined,
+          args: Record<string, string> = {},
+          extraHeaders: Record<string, string> = {},
+        ) =>
           Effect.gen(function* () {
             const headers = {
               accept: "application/json, text/event-stream",
               authorization: `Bearer ${clientToken}`,
               ...(limit === undefined ? {} : { "t3-mode-limit": limit }),
+              ...extraHeaders,
             };
             const initialize = yield* httpClient.post("/mcp", {
               headers,
@@ -1820,6 +1833,15 @@ it.effect(
         expect(yield* start("auto")).toBe(400);
         expect(yield* start("auto/default/extra")).toBe(400);
         expect(yield* start("root/default")).toBe(400);
+        for (const profile of [
+          "reviewer",
+          encodeURIComponent(`[{"preset":"root"}]`),
+          encodeURIComponent(`[{"presets":"reviewer"}]`),
+          encodeURIComponent(`[{"toString":"reviewer"}]`),
+          "%E0%A4%A",
+        ]) {
+          expect(yield* start(undefined, {}, { "t3-capability-profile": profile })).toBe(400);
+        }
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -1960,7 +1982,7 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         Layer.mergeAll(
           McpHttpServer.toolkitRegistration(
             OptionalToolkit,
-            McpToolAccess.toLayer(OptionalToolkit, {
+            McpToolAccess.toLayer("orchestration", OptionalToolkit, {
               delegate_task: reads,
               preview_open: reads,
               schedule_task: reads,
@@ -1975,6 +1997,7 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       ).pipe(
         Layer.provide(layerDevice),
         Layer.provide(layerLiveThreadShell),
+        Layer.provide(McpToolAccessTestkit.liveProjectionsLayer),
         Layer.provide(makeLayerMcpSupport("t3-mcp-proxy-test-")),
         Layer.provide(Layer.succeedContext(registryContext)),
       );

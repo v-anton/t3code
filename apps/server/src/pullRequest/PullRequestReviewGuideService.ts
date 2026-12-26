@@ -61,6 +61,11 @@ const commitBeforeLanding = (revList: string, baseTip: string) => {
   return commit;
 };
 
+export const reviewGuidesOff = new PullRequestOperationError({
+  operation: "generateReviewGuide",
+  detail: "Review guides are off. Turn them on in Settings → Source control & issues.",
+});
+
 export class PullRequestReviewGuideService extends Context.Service<
   PullRequestReviewGuideService,
   {
@@ -536,12 +541,7 @@ const make = Effect.gen(function* () {
           }),
       ),
     );
-    if (!settings.reviewGuidesEnabled) {
-      return yield* new PullRequestOperationError({
-        operation: "generateReviewGuide",
-        detail: "Review guides are off. Turn them on in Settings → Source control & issues.",
-      });
-    }
+    if (!settings.reviewGuidesEnabled) return yield* reviewGuidesOff;
     const { key, workspaceRoot, identity } = yield* keyFor(input);
     const locator = yield* requireOwnRepository(key, identity);
     const runKey = keyString(key);

@@ -1,5 +1,11 @@
 import type { ArgumentRow } from "@t3tools/client-runtime/argument-rows";
 import {
+  providerCapabilityProfileSetting,
+  T3_TOOLS_HELP,
+  T3_TOOLS_LABEL,
+  withProviderCapabilityProfile,
+} from "@t3tools/client-runtime/capability-profile-choices";
+import {
   type ProviderInstanceDraft,
   providerArgumentRows,
   type ProviderTextId,
@@ -21,6 +27,7 @@ import {
   readSelectValue,
 } from "@t3tools/client-runtime/provider-settings-form";
 import type { ProviderInstanceConfig } from "@t3tools/contracts/providerInstance";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import { isSecretReference } from "@t3tools/contracts/settingsSecretValue";
 import { msg } from "gt-i18n";
 import type { ReactNode } from "react";
@@ -195,6 +202,39 @@ export function providerConfigSections(
       onChange={props.onChangeArguments}
     />,
   ];
+}
+
+export function ProviderT3ToolsSection(props: {
+  readonly config: Pick<ServerConfig, "environment" | "managedPolicy"> | null;
+  readonly instance: ProviderInstanceConfig;
+  readonly disabled: boolean;
+  readonly onApply: (next: ProviderInstanceConfig) => void;
+}) {
+  const m = useMessages();
+  const setting = providerCapabilityProfileSetting(props.config, props.instance, m);
+  if (setting === null) return null;
+  return (
+    <GroupedSection
+      title={m(T3_TOOLS_LABEL)}
+      separated
+      {...footerOf(m(T3_TOOLS_HELP), setting.managedNote)}
+    >
+      {setting.options.map((option) => (
+        <ChoiceRow
+          key={option.id}
+          title={option.label}
+          {...(option.description === undefined ? {} : { description: option.description })}
+          selected={option.selected}
+          disabled={props.disabled || option.disabled}
+          onPress={() => {
+            if (!option.selected) {
+              props.onApply(withProviderCapabilityProfile(props.instance, option.id));
+            }
+          }}
+        />
+      ))}
+    </GroupedSection>
+  );
 }
 
 export function ProviderEnvironmentSection(props: {

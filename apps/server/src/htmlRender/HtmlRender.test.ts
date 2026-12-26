@@ -14,6 +14,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as NodeDgram from "node:dgram";
 import * as NodeHttp from "node:http";
+import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
 import { resolveAttachmentPathById } from "../attachmentStore.ts";
@@ -29,6 +30,7 @@ const layerHtmlRender = (
   installed: Effect.Effect<Option.Option<string>> = Effect.succeed(
     Option.fromUndefinedOr(executable),
   ),
+  platform: Layer.Layer<NodeServices.NodeServices> = NodeServices.layer,
 ) =>
   HtmlRender.layer.pipe(
     Layer.provideMerge(ThreadViewers.layer),
@@ -46,7 +48,7 @@ const layerHtmlRender = (
     ),
     Layer.provideMerge(McpProviderSessions.layer),
     Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-html-render-" })),
-    Layer.provideMerge(NodeServices.layer),
+    Layer.provideMerge(platform),
   );
 const layerTest = layerHtmlRender();
 
@@ -515,6 +517,165 @@ describe("HtmlRender", () => {
       expect(error).toBeInstanceOf(HtmlRender.HtmlRenderFileError);
     }).pipe(Effect.provide(layerTest)),
   );
+
+  it.effect.skipIf(!symlinksSupported)(
+    "opens only files really inside the folder a caller is kept to",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const config = yield* ServerConfig.ServerConfig;
+        const htmlRender = yield* HtmlRender.HtmlRender;
+        const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-html-within-" });
+        const at = (...names: ReadonlyArray<string>) => path.join(directory, ...names);
+        const png = (name: string) => new Uint8Array([...PNG_BYTES, ...Buffer.from(name)]);
+        for (const folder of ["work", "work-old", "outside"]) {
+          yield* fileSystem.makeDirectory(at(folder));
+          yield* fileSystem.writeFileString(
+            at(folder, "page.html"),
+            `<!doctype html><p>${folder}</p>`,
+          );
+          yield* fileSystem.writeFile(at(folder, "chart.png"), png(folder));
+        }
+        yield* fileSystem.symlink(at("work"), at("workspace"));
+        yield* fileSystem.symlink(at("outside"), at("work", "linked-folder"));
+        for (const [extension, name] of [
+          ["html", "page.html"],
+          ["png", "chart.png"],
+        ] as const) {
+          yield* fileSystem.symlink(at("work", name), at("work", `alias.${extension}`));
+          yield* fileSystem.symlink(at("outside", name), at("work", `linked.${extension}`));
+          yield* fileSystem.writeFile(
+            at("outside", `twin.${extension}`),
+            yield* fileSystem.readFile(at("outside", name)),
+          );
+          yield* fileSystem.link(
+            at("outside", `twin.${extension}`),
+            at("work", `hard-linked.${extension}`),
+          );
+        }
+        const files = { localImages: true, within: at("workspace") };
+        const publish = (file: string) =>
+          htmlRender.publish({
+            ...files,
+            threadId: ThreadId.make("thread-html-within"),
+            path: file,
+            title: "X",
+            height: 200,
+          });
+        const image = (file: string) =>
+          htmlRender.prepare(`<img src="${file}">`, true, files.within);
+
+        const own = yield* fileSystem.stat(at("work", "page.html"));
+        for (const file of [at("work", "page.html"), at("workspace", "alias.html")]) {
+          const inspected = yield* htmlRender.inspect({ ...files, path: file });
+          const opened = yield* fileSystem.stat(inspected.path!);
+          expect([opened.dev, opened.ino], file).toEqual([own.dev, own.ino]);
+          const { attachmentId } = yield* publish(file);
+          const stored = resolveAttachmentPathById({
+            attachmentsDir: config.attachmentsDir,
+            attachmentId,
+          });
+          expect(yield* fileSystem.readFileString(stored!), file).toContain("<p>work</p>");
+        }
+        for (const file of [at("work", "chart.png"), at("workspace", "alias.png")]) {
+          expect(yield* image(file), file).toContain(Base64.encode(png("work")));
+        }
+
+        for (const [html, img] of [
+          ["outside/page.html", "outside/chart.png"],
+          ["work-old/page.html", "work-old/chart.png"],
+          ["workspace/../outside/page.html", "workspace/../outside/chart.png"],
+          ["work/linked.html", "work/linked.png"],
+          ["work/linked-folder/page.html", "work/linked-folder/chart.png"],
+          ["work/linked-folder/missing.html", "work/linked-folder/missing.png"],
+          ["work/hard-linked.html", "work/hard-linked.png"],
+        ] as const) {
+          for (const refused of [
+            yield* publish(`${directory}/${html}`).pipe(Effect.flip),
+            yield* htmlRender.inspect({ ...files, path: `${directory}/${html}` }).pipe(Effect.flip),
+            yield* image(`${directory}/${img}`).pipe(Effect.flip),
+          ]) {
+            expect(refused._tag, html).toBe("HtmlRenderOutsideWorkspaceError");
+          }
+        }
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect.skipIf(!symlinksSupported)("opens nothing swapped in after the folder check", () => {
+    const swaps = new Map<string, Effect.Effect<void>>();
+    const layerSwapping = Layer.effect(
+      FileSystem.FileSystem,
+      Effect.map(FileSystem.FileSystem, (real) => ({
+        ...real,
+        stat: (file: string) =>
+          Effect.tap(real.stat(file), () => swaps.get(NodePath.basename(file)) ?? Effect.void),
+      })),
+    ).pipe(Layer.provideMerge(NodeServices.layer));
+    return Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const htmlRender = yield* HtmlRender.HtmlRender;
+      const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-html-swap-" });
+      const inside = path.join(directory, "work", "pages");
+      const outside = path.join(directory, "outside");
+      for (const folder of [inside, outside]) {
+        yield* fileSystem.makeDirectory(folder, { recursive: true });
+        for (const name of ["file.html", "folder.html"]) {
+          yield* fileSystem.writeFileString(
+            path.join(folder, name),
+            `<!doctype html><p>${folder}</p>`,
+          );
+        }
+        for (const name of ["file.png", "folder.png"]) {
+          yield* fileSystem.writeFile(path.join(folder, name), PNG_BYTES);
+        }
+      }
+      const swapped: Array<string> = [];
+      const swapFor = (name: string, moved: string, target: string) =>
+        swaps.set(
+          name,
+          Effect.gen(function* () {
+            swaps.delete(name);
+            yield* fileSystem.rename(moved, `${moved}.away`);
+            yield* fileSystem.symlink(target, moved);
+            swapped.push(name);
+          }).pipe(Effect.orDie),
+        );
+      const undo = (moved: string) =>
+        Effect.andThen(fileSystem.remove(moved), fileSystem.rename(`${moved}.away`, moved));
+      const within = path.join(directory, "work");
+      const read = (name: string) =>
+        name.endsWith(".html")
+          ? Effect.asVoid(
+              htmlRender.publish({
+                localImages: true,
+                within,
+                threadId: ThreadId.make("thread-html-swap"),
+                path: path.join(inside, name),
+                title: "X",
+                height: 200,
+              }),
+            )
+          : Effect.asVoid(
+              htmlRender.prepare(`<img src="${path.join(inside, name)}">`, true, within),
+            );
+
+      for (const extension of ["html", "png"]) {
+        const file = path.join(inside, `file.${extension}`);
+        swapFor(`file.${extension}`, file, path.join(outside, `file.${extension}`));
+        yield* read(`file.${extension}`).pipe(Effect.flip);
+        yield* undo(file);
+        yield* read(`file.${extension}`);
+
+        swapFor(`folder.${extension}`, inside, outside);
+        yield* read(`folder.${extension}`).pipe(Effect.flip);
+        yield* undo(inside);
+        yield* read(`folder.${extension}`);
+      }
+      expect(swapped).toEqual(["file.html", "folder.html", "file.png", "folder.png"]);
+    }).pipe(Effect.provide(layerHtmlRender(undefined, undefined, layerSwapping)));
+  });
 
   it.live("keeps every local file but the page itself out of the browser", (ctx) =>
     Effect.gen(function* () {

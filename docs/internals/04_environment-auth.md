@@ -68,6 +68,45 @@ model.
   picks its own modes, so only a caller at the broadest mode a thread may run in here (full access,
   or an administrator's ceiling below it) can start or change runs, change what workflows store, or
   read webhook paths. Narrower callers can still read runs.
+- **A T3 tool profile is a ceiling on T3's own tools.** It is a thread's, a provider instance's or
+  the managed policy's [`CapabilityProfile`](../../packages/contracts/src/capabilityProfile.ts), and
+  all of them must allow a call. It limits nothing else an agent has, so never describe it as a
+  sandbox or as read-only access.
+  - One function, [`decideCapability`](../../packages/shared/src/capabilityProfile.ts), answers for
+    `tools/list`, `tool_search`, calls and `t3_tool_check`. It judges the effects each handler
+    declares in `McpToolAccess.ts`, by argument where a tool both reads and writes. `Tool.Readonly`
+    only advises clients and does not decide.
+  - Refusing a tool is not enough, because a permitted tool can act through another thread. The
+    orchestrator therefore reads the caller's profile under the thread lock
+    ([`CapabilityLimit`](../../apps/server/src/orchestration-v2/CapabilityLimit.ts)). It refuses a
+    command to any thread that may do more, and stamps the profile on every thread the planned
+    events create. A new command that creates or drives a thread is covered without a check of its
+    own.
+  - Work that T3 starts later with modes of its own (schedules, project scripts, MCP servers,
+    environment settings) has no caller to inherit from. Only the managed policy's profile, which
+    holds that work too, can allow it. With `paths` it cannot, because that rule would keep such
+    work to its own folder and not to the caller's.
+  - The profile is read on every request and never stored in the credential, so a change holds from
+    the next call without a new session.
+  - A profile that cannot be read refuses every tool. That includes a `settings.json` that fails to
+    parse but mentions one, since the defaults that stand in for the file have none. A linked
+    environment that does not advertise `mcpCapabilityProfileHeader` is refused before the call.
+  - A queued message that names no model runs on the provider that the messages before it leave the
+    thread on. One waiting message for a provider outside the caller's profile therefore closes the
+    whole queue to that caller, and steering too, because a steer that misses its turn joins the
+    queue. The thread lock also refuses any other planned change to such a message, since archiving
+    and settling cancel them. Stopping a thread only holds its queue, so the profile allows it.
+  - `t3_submit_output` is never refused, because a run that owes a result could not end without it.
+  - `paths: "workspace"` compares real paths, and T3 opens the file without following links and
+    checks what it opened. It refuses a file with a second hard link, and a browser upload, because
+    another process opens that file after the check. A caller under it starts and drives work only in
+    its own workspace, in a new worktree of the project, or in threads that it or one of its threads
+    started, since an agent working elsewhere would open the files for it. A started thread whose
+    worktree was cancelled no longer counts, because it would work in the project's own folder.
+  - A thread may cancel a task that it started on a linked environment even with `paths`, as it may
+    here, because that only ends its own work. T3's own follower of such a task has no caller, so it
+    has no profile. A cancel under a profile therefore fails unless that environment confirms it, and
+    is never left to the follower. Stopping a thread also stops the tasks it delegated there.
 - **Local MCP commands belong to one provider session.** Only its current credential can use its
   gateway routes. Worktrees of the same project share discovery replies on disk. Keep credentials,
   command arguments and environment settings out of those files.

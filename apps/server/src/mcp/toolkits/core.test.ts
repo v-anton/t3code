@@ -371,6 +371,28 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
     expect(yield* withLocalImage("html_render", fullAccess, localImagePages[0]!)).toContain(
       "could not be read: /t3-missing-dir/private.png",
     );
+    const keptTo = (worktreePath: string | null) => ({
+      ...fullAccess,
+      profiled: {
+        ceiling: [{ source: "thread" as const, profile: { paths: "workspace" as const } }],
+        workspace: {
+          threadId: fullAccessThreadId,
+          projectId: ProjectId.make("project:t3-missing"),
+          worktreePath,
+        },
+        ceilingOf: () => [],
+      },
+    });
+    for (const name of ["html_preview", "html_render"]) {
+      for (const [worktreePath, refusal] of [
+        ["/t3-missing-worktree", "in this thread's workspace (/t3-missing-worktree)"],
+        [null, "could not find that folder"],
+      ] as const) {
+        const kept = keptTo(worktreePath);
+        expect(yield* byPath(name, kept), name).toContain(refusal);
+        expect(yield* withLocalImage(name, kept, localImagePages[0]!), name).toContain(refusal);
+      }
+    }
   }).pipe(
     Effect.provide(
       McpHttpServer.layerHtmlToolkit.pipe(

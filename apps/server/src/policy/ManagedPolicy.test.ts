@@ -244,18 +244,24 @@ it.layer(layerPolicy)("ManagedPolicy.load", (it) => {
     }),
   );
 
-  it.effect("tells clients the runtime mode ceiling", () =>
+  it.effect("hands on the runtime mode ceiling and the T3 tool profile", () =>
     Effect.gen(function* () {
       const policy = yield* loadFrom(
         JSON.stringify({
           schemaVersion: 1,
           organization: "Example Corp",
           settings: { defaultRuntimeMode: { value: "approval-required", locked: true } },
-          limits: { maxRuntimeMode: "auto-accept-edits" },
+          limits: {
+            maxRuntimeMode: "auto-accept-edits",
+            capabilityProfile: { preset: "implementer", deny: ["devices"] },
+          },
         }),
       );
       const { providers, ...limits } = policy.summary?.limits ?? {};
-      assert.deepEqual(limits, { maxRuntimeMode: "auto-accept-edits" });
+      assert.deepEqual(limits, {
+        maxRuntimeMode: "auto-accept-edits",
+        capabilityProfile: { preset: "implementer", deny: ["devices"] },
+      });
       // Under a ceiling, each driver's launch configuration is the administrator's.
       assert.deepEqual(providers?.lockedInstanceFields?.[ProviderDriverKind.make("claudeAgent")], [
         "config.binaryPath",

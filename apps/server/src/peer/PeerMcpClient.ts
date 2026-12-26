@@ -1,8 +1,10 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { CAPABILITY_PROFILES_MAX, CapabilityProfiles } from "@t3tools/contracts/capabilityProfile";
 import type { OrchestrationV2LinkedSender } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { PeerLinkError } from "@t3tools/contracts/peerLink";
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import { type CapabilityCeiling, mergeCapabilityProfiles } from "@t3tools/shared/capabilityProfile";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -25,16 +27,21 @@ const PROTOCOL_VERSION = "2025-06-18";
 /** A title can be any length; the header carrying it stays well under HTTP header limits. */
 const SENDER_TITLE_MAX_LENGTH = 200;
 
-/** The limits a call carries to the peer: the calling agent's modes here. */
+/** Node answers 431 above 16 KB of headers, and a URI-encoded profile list can pass that. */
+const PROFILE_HEADER_MAX_LENGTH = 8_000;
+
+/** The limits a call carries to the peer: the calling agent's modes and T3 tool profiles here. */
 export interface PeerCallLimits {
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
+  readonly ceiling: CapabilityCeiling;
 }
 
 /**
  * Calls a linked environment's T3 MCP tools as this environment's outside
- * agent. Each call carries the calling agent's limits in `T3-Mode-Limit`, so
- * the peer enforces the narrower of those and the link's own access.
+ * agent. Each call carries the calling agent's limits in `T3-Mode-Limit` and
+ * `T3-Capability-Profile`, so the peer enforces the narrower of those and the
+ * link's own access.
  */
 export class PeerMcpClient extends Context.Service<
   PeerMcpClient,
@@ -65,6 +72,7 @@ const ToolCallResponse = Schema.Struct({
   ),
   error: Schema.optional(Schema.Struct({ code: Schema.Number, message: Schema.String })),
 });
+const encodeProfiles = Schema.encodeSync(Schema.fromJsonString(CapabilityProfiles));
 const decodeToolCallResponse = Schema.decodeUnknownEffect(Schema.fromJsonString(ToolCallResponse));
 const decodeFailure = Schema.decodeUnknownOption(
   Schema.fromJsonString(
@@ -138,6 +146,18 @@ const linkedEnvironmentsOffThere = new OrchestratorMcpFailure({
   code: "orchestration_error",
   message:
     "The linked environment has linked environments turned off, by its organization's policy or, on an older version, in its Settings → Labs.",
+});
+
+const profilesUnsupportedThere = (label: string) =>
+  new OrchestratorMcpFailure({
+    code: "capability_denied",
+    message: `Nothing was sent: "${label}" runs a T3 Code version that cannot keep a T3 tool profile. Do the work here, or ask the user to update T3 Code there.`,
+  });
+
+const profilesTooLong = new OrchestratorMcpFailure({
+  code: "capability_denied",
+  message:
+    "Nothing was sent: this thread is under too many T3 tool profiles to pass on to a linked environment. Do the work here, or ask the user to shorten their allow and deny lists.",
 });
 
 /** The body of an MCP response: JSON, or a single server-sent event carrying JSON. */
@@ -249,8 +269,24 @@ const make = Effect.gen(function* () {
   const call: PeerMcpClient["Service"]["call"] = Effect.fn("PeerMcpClient.call")(
     function* (input) {
       const resolved = yield* links.resolve(input.environmentId);
+      const profiles = mergeCapabilityProfiles(
+        [],
+        input.limits.ceiling.map(({ profile }) => profile),
+      );
+      if (
+        (profiles.length > 0 || input.arguments.capabilityProfile !== undefined) &&
+        resolved.capabilities.mcpCapabilityProfileHeader !== true
+      ) {
+        return yield* profilesUnsupportedThere(resolved.link.label);
+      }
+      if (profiles.length > CAPABILITY_PROFILES_MAX) return yield* profilesTooLong;
+      const profileHeader = encodeURIComponent(encodeProfiles(profiles));
+      if (profileHeader.length > PROFILE_HEADER_MAX_LENGTH) return yield* profilesTooLong;
       const limitHeader = {
         [McpInvocationContext.MODE_LIMIT_HEADER]: `${input.limits.runtimeMode}/${input.limits.interactionMode}`,
+        ...(profiles.length === 0
+          ? {}
+          : { [McpInvocationContext.CAPABILITY_PROFILE_HEADER]: profileHeader }),
       };
       const senderHeader =
         input.sender === undefined

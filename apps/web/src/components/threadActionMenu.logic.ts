@@ -1,3 +1,9 @@
+import {
+  type CapabilityProfileChoice,
+  capabilityProfileOptions,
+  T3_TOOLS_LABEL,
+} from "@t3tools/client-runtime/capability-profile-choices";
+import type { CapabilityProfile } from "@t3tools/contracts/capabilityProfile";
 import type { ContextMenuItem } from "@t3tools/contracts/ipc";
 import type { KeybindingCommand } from "@t3tools/contracts/keybindings";
 import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
@@ -19,6 +25,8 @@ export type ThreadActionMenuId =
   | "auto-settle"
   | "auto-settle:enabled"
   | "auto-settle:disabled"
+  | "t3-tools"
+  | `t3-tools:${CapabilityProfileChoice}`
   | "snooze"
   | `snooze:${string}`
   | "unsnooze"
@@ -120,6 +128,7 @@ export interface ThreadActionMenuState {
   readonly isPinned: boolean;
   readonly isSettled: boolean;
   readonly autoSettleEnabled: boolean;
+  readonly capabilityProfiles?: ReadonlyArray<CapabilityProfile>;
   readonly isSnoozed: boolean;
   readonly canSnoozeNow: boolean;
   readonly isRegeneratingTitle: boolean;
@@ -152,7 +161,7 @@ export interface ThreadActionMenuState {
  */
 export type SidebarThreadMenuState = Omit<
   ThreadActionMenuState,
-  "canFind" | "autoSettleEnabled" | "groups" | "supports"
+  "canFind" | "autoSettleEnabled" | "capabilityProfiles" | "groups" | "supports"
 > & {
   readonly supports: Omit<ThreadActionMenuState["supports"], "autoSettleOptOut">;
   /** Delete asks first only while the confirm setting is on, so only then does it read Delete…. */
@@ -291,6 +300,26 @@ function snoozeChildren(
       separatorBefore: presets.length > 0,
     },
   ];
+}
+
+function t3ToolsItem(
+  profiles: ReadonlyArray<CapabilityProfile>,
+  resolve: MessageResolver,
+): ContextMenuItem<ThreadActionMenuId> {
+  const options = capabilityProfileOptions(profiles, "thread", resolve);
+  const current = options.find((option) => option.selected);
+  return {
+    id: "t3-tools",
+    label: resolve(T3_TOOLS_LABEL),
+    icon: "wrench",
+    ...(current ? { detail: current.label } : {}),
+    children: options.map(({ id, label, selected, disabled }) => ({
+      id: `t3-tools:${id}` as const,
+      label,
+      checked: selected,
+      ...(disabled ? { disabled } : {}),
+    })),
+  };
 }
 
 /** Thread identifiers first, then workspace details. */
@@ -682,6 +711,7 @@ export function buildThreadActionMenuItems(
           },
         ]
       : []),
+    ...(state.capabilityProfiles ? [t3ToolsItem(state.capabilityProfiles, resolve)] : []),
     {
       id: "copy-thread",
       label: resolve(msg("Copy link")),

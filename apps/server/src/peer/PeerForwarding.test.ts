@@ -3,6 +3,7 @@ import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import type { AuthMcpClientAccess } from "@t3tools/contracts/auth";
+import type { CapabilityProfile } from "@t3tools/contracts/capabilityProfile";
 import {
   EnvironmentId,
   EventId,
@@ -25,6 +26,7 @@ import type { SourceControlCloneRepositoryInput } from "@t3tools/contracts/sourc
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
+import type { CapabilityCeiling } from "@t3tools/shared/capabilityProfile";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -57,6 +59,7 @@ import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SourceControlRepositoryService from "../sourceControl/SourceControlRepositoryService.ts";
+import { CapabilityLimit } from "../orchestration-v2/CapabilityLimit.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
@@ -74,6 +77,7 @@ interface Seen {
   readonly waits: ReadonlyArray<ThreadManagement.ThreadManagementWaitInput>;
   readonly reads: ReadonlyArray<ProjectionTimelinePageOptions>;
   readonly launches: ReadonlyArray<ThreadLaunch.ThreadLaunchInput>;
+  readonly launchCeilings: ReadonlyArray<CapabilityCeiling>;
   readonly projects: ReadonlyArray<ProjectService.ProjectCreateInput>;
   readonly clones: ReadonlyArray<SourceControlCloneRepositoryInput>;
   /** Commands dispatched and delegated-task stops, as `<type> <threadId>`. */
@@ -84,6 +88,7 @@ const nothingSeen: Seen = {
   waits: [],
   reads: [],
   launches: [],
+  launchCeilings: [],
   projects: [],
   clones: [],
   stops: [],
@@ -297,10 +302,13 @@ const wrapBoxLaunches = (seen: Ref.Ref<Seen>) =>
       ThreadLaunch.ThreadLaunchService.of({
         ...real,
         launch: (input) =>
-          Ref.update(seen, (current) => ({
-            ...current,
-            launches: [...current.launches, input],
-          })).pipe(
+          Effect.flatMap(CapabilityLimit, (limit) =>
+            Ref.update(seen, (current) => ({
+              ...current,
+              launches: [...current.launches, input],
+              launchCeilings: [...current.launchCeilings, limit?.ceiling ?? []],
+            })),
+          ).pipe(
             Effect.as({
               threadId: input.threadId!,
               projection: idleThreadProjection({
@@ -569,7 +577,7 @@ const makeLaptop = Effect.gen(function* () {
   const server = Context.get(here, McpServer.McpServer);
   const scopeOf = (
     caller: string,
-    capabilities: ReadonlySet<McpInvocationContext.McpCapability> = new Set(["orchestration"]),
+    overrides: Partial<McpInvocationContext.McpInvocationScope> = {},
   ): McpInvocationContext.McpInvocationScope => ({
     environmentId: laptop.environmentId,
     requestNamespace: `provider-session:${caller}`,
@@ -579,21 +587,22 @@ const makeLaptop = Effect.gen(function* () {
       providerInstanceId: ProviderInstanceId.make("codex"),
     },
     client: undefined,
-    capabilities,
+    capabilities: new Set(["orchestration"]),
     issuedAt: 1,
+    ...overrides,
   });
   const call = (
     caller: string,
     name: string,
     args: Record<string, unknown>,
-    capabilities?: ReadonlySet<McpInvocationContext.McpCapability>,
+    overrides?: Partial<McpInvocationContext.McpInvocationScope>,
   ) =>
     server
       .callTool({ name, arguments: args })
       .pipe(
         Effect.provideService(
           McpInvocationContext.McpInvocationContext,
-          scopeOf(caller, capabilities),
+          scopeOf(caller, overrides),
         ),
         Effect.provideService(McpSchema.McpServerClient, mcpClient),
       );
@@ -678,7 +687,7 @@ it.effect("an agent here works on a linked environment's threads within its own 
           environmentId: box.environmentId,
           tool,
           arguments: tool === "t3_thread_list" ? { projectId: boxProject } : {},
-          limits: { runtimeMode: "auto", interactionMode: "default" },
+          limits: { runtimeMode: "auto", interactionMode: "default", ceiling: [] },
           success,
         });
       const full = yield* overLink(
@@ -904,6 +913,80 @@ it.effect("launches in a linked environment with the caller's modes, retry-safe"
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("holds a call in a linked environment to the caller's T3 tool profile", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a, b, seen } = yield* setupLinked("full-access");
+      const implementer = { preset: "implementer" } as const;
+      const underProfile = (profile: CapabilityProfile) => {
+        const ceiling = [{ source: "thread", profile }] as const;
+        return { profiled: { ceiling, ceilingOf: () => ceiling } };
+      };
+      const under = underProfile(implementer);
+      const launchThere = {
+        environmentId: box.environmentId,
+        projectId: boxProject,
+        title: "Run the suite there",
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+      };
+
+      const launched = yield* a.call("thread:laptop-full", "t3_thread_launch", launchThere, under);
+      expect(launched.isError).toBe(false);
+      expect((yield* Ref.get(seen)).launchCeilings).toEqual([
+        [{ source: "link", profile: implementer }],
+      ]);
+      const sent = yield* a.call(
+        "thread:laptop-full",
+        "t3_thread_send",
+        { environmentId: box.environmentId, threadId: boxThread, message: "Carry on there." },
+        under,
+      );
+      expect(failureOf(sent)).toMatchObject({
+        code: "capability_denied",
+        message: expect.stringContaining("T3 tool profile does not allow"),
+      });
+      expect((yield* Ref.get(seen)).sends).toEqual([]);
+
+      yield* Ref.set(b.bearers, []);
+      for (const [tool, args] of [
+        ["t3_thread_launch", launchThere],
+        [
+          "t3_thread_send",
+          { environmentId: box.environmentId, threadId: boxThread, message: "Carry on there." },
+        ],
+      ] as const) {
+        const keptToWorkspace = yield* a.call(
+          "thread:laptop-full",
+          tool,
+          args,
+          underProfile({ ...implementer, paths: "workspace" }),
+        );
+        expect(failureOf(keptToWorkspace)).toMatchObject({
+          code: "capability_denied",
+          message: expect.stringContaining("cannot start or change work in another environment"),
+        });
+      }
+      expect(yield* Ref.get(b.bearers)).toEqual([]);
+
+      yield* Ref.set(
+        b.descriptor,
+        descriptorOf("environment-box", "Box", { mcpCapabilityProfileHeader: false }),
+      );
+      for (const [args, overrides] of [
+        [launchThere, under],
+        [{ ...launchThere, capabilityProfile: implementer }, {}],
+      ] as const) {
+        const refused = yield* a.call("thread:laptop-full", "t3_thread_launch", args, overrides);
+        expect(failureOf(refused)).toMatchObject({
+          code: "capability_denied",
+          message: expect.stringContaining("cannot keep a T3 tool profile"),
+        });
+      }
+      expect((yield* Ref.get(seen)).launches).toHaveLength(1);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("brings a repository to a linked environment, only through full access", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -1054,7 +1137,9 @@ it.effect("refuses what a linked environment cannot take before anything leaves"
           },
         ],
       ] as const) {
-        const refused = yield* a.call("thread:laptop-full", name, args, previewOnly);
+        const refused = yield* a.call("thread:laptop-full", name, args, {
+          capabilities: previewOnly,
+        });
         expect(failureOf(refused), name).toMatchObject({ code: "capability_denied" });
       }
       expect(yield* Ref.get(b.bearers)).toEqual([]);

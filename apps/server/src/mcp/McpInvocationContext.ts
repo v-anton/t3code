@@ -17,7 +17,10 @@ import type * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import type { McpToolExposureMode } from "@t3tools/provider-core/server/mcpSession";
+import type { CapabilityCeiling } from "@t3tools/shared/capabilityProfile";
 import { formatThreadLink, hostedThreadLink } from "@t3tools/shared/threadLinks";
+
+import type { capabilityCeilingOf, ProfiledCaller } from "../orchestration-v2/CapabilityLimit.ts";
 
 const ALL_MCP_CAPABILITIES = [
   "preview",
@@ -67,6 +70,13 @@ export interface McpClientCaller {
  * `clientModeCeiling`), so a client gains nothing by sending a broad one.
  */
 export const MODE_LIMIT_HEADER = "t3-mode-limit";
+
+/**
+ * `T3-Capability-Profile: <URI-encoded JSON array of profiles>` holds a request to the T3 tool
+ * profiles of the thread it is made for: another environment passes on those of the agent it calls
+ * for. Like a mode limit, it can only narrow.
+ */
+export const CAPABILITY_PROFILE_HEADER = "t3-capability-profile";
 
 /**
  * `T3-Link-Expires-At: <ISO time>` answers a peer link's request with when its
@@ -157,6 +167,10 @@ export const withRuntimeModeCeiling = (
   };
 };
 
+export interface ScopedProfile extends ProfiledCaller {
+  readonly ceilingOf: (thread: Parameters<typeof capabilityCeilingOf>[0]) => CapabilityCeiling;
+}
+
 /** Thread callers default to their own thread; client callers need thread for tools that act as the caller. */
 export interface McpInvocationScope {
   readonly questionCursor?: string | undefined;
@@ -172,6 +186,7 @@ export interface McpInvocationScope {
   readonly agentFeedback?: AgentFeedbackMode;
   /** The broadest runtime mode an administrator lets a thread run in here. Unset is full access. */
   readonly runtimeModeCeiling?: RuntimeMode | undefined;
+  readonly profiled?: ScopedProfile | undefined;
   /** True while Labs → Workflows is on here; `/mcp` reads it per request. Unset is off. */
   readonly workflows?: boolean;
   /** True while Labs → Thread groups is on here; `/mcp` reads it per request. Unset is off. */
@@ -293,11 +308,14 @@ export const hiddenUnlessWorkflowEvents = (): boolean => {
   return scope !== undefined && scope.thread === undefined && scope.workflows === true;
 };
 
-/** `McpSchema.EnabledWhen` for tools that act on the thread's forge, hidden where it has none. */
+/**
+ * `McpSchema.EnabledWhen` for tools that act on the thread's forge, hidden where it has none and
+ * from an outside client, which has no thread. A linked environment is told so by the call.
+ */
 export const hiddenWithoutForge = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
-  return scope?.forge !== false;
+  return scope?.forge !== false && (scope?.client === undefined || scope.client.linked === true);
 };
 
 export type McpCapabilityError<C extends McpCapability> = C extends "preview"

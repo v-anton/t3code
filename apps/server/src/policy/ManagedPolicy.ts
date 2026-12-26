@@ -162,6 +162,7 @@ function summarizeLimits(
 ): LimitsSummary {
   const {
     maxRuntimeMode,
+    capabilityProfile,
     clients,
     webhookTasks,
     telemetry,
@@ -176,6 +177,7 @@ function summarizeLimits(
   const connect = ManagedLimits.allowsConnect({ document });
   return {
     ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
+    ...(capabilityProfile === undefined ? {} : { capabilityProfile }),
     ...(clients === undefined ? {} : { clients }),
     ...(connect ? {} : { connect: false }),
     ...(webhookTasks === undefined ? {} : { webhookTasks }),

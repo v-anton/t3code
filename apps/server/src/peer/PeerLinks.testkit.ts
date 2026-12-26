@@ -28,6 +28,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerHttp from "../http.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
+import * as McpToolAccessTestkit from "../mcp/McpToolAccess.testkit.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as PeerHttp from "./http.ts";
 import * as PeerClientPairing from "./PeerClientPairing.ts";
@@ -53,6 +54,7 @@ export const descriptorOf = (
   capabilities: {
     repositoryIdentity: true,
     mcpModeLimitHeader: true,
+    mcpCapabilityProfileHeader: true,
     linkFence: true,
     ...capabilities,
   },
@@ -127,7 +129,12 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
         Layer.provide(AuthHttp.layerAuthenticatedAuth),
       ),
       McpHttpServer.layerMcpTransport(tools).pipe(
-        Layer.provide(McpSessionRegistryTestkit.layer),
+        Layer.provide(
+          Layer.mergeAll(
+            McpSessionRegistryTestkit.layer,
+            McpToolAccessTestkit.liveProjectionsLayer,
+          ),
+        ),
         Layer.provide(McpOAuth.layerMcpClientAuthenticator),
       ),
       routes,

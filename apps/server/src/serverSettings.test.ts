@@ -479,6 +479,44 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect("a T3 tool profile it cannot read stays a limit", () =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("codex");
+      const profileFrom = (raw: string) =>
+        Effect.gen(function* () {
+          const config = yield* ServerConfig.ServerConfig;
+          const fs = yield* FileSystem.FileSystem;
+          const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+          yield* fs.writeFileString(config.settingsPath, raw);
+          const settings = yield* serverSettings.getSettings;
+          return {
+            hidden: yield* serverSettings.hidesCapabilityProfile!,
+            profile: settings.providerInstances[instanceId]?.capabilityProfile,
+          };
+        }).pipe(Effect.provide(layerServerSettings()));
+      const withProfile = (profile: string) =>
+        `{ "providerInstances": { "codex": { "driver": "codex", "capabilityProfile": ${profile} } } }`;
+
+      assert.deepStrictEqual(yield* profileFrom(withProfile(`{ "preset": "reviewer" }`)), {
+        hidden: false,
+        profile: { preset: "reviewer" },
+      });
+      for (const misspelt of [
+        `{ "preset": "reviwer" }`,
+        `{ "presets": "reviewer" }`,
+        `{ "toString": "reviewer" }`,
+      ]) {
+        assert.deepStrictEqual(yield* profileFrom(withProfile(misspelt)), {
+          hidden: false,
+          profile: { allow: [] },
+        });
+      }
+      const broken = withProfile(`{ "preset": "reviewer" }`).slice(0, -1);
+      assert.isTrue((yield* profileFrom(broken)).hidden);
+      assert.isFalse((yield* profileFrom("{")).hidden);
+    }),
+  );
+
   it.effect("falls back to enabled instance codex after disabling the selection", () =>
     Effect.scoped(
       Effect.gen(function* () {

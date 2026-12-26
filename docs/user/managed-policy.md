@@ -128,6 +128,12 @@ Key constraints:
 
 When `maxRuntimeMode` is set, users cannot modify provider launch settings (`binaryPath`, `launchArgs`, config home, or env vars)—pin required values (including absolute `binaryPath`s so user `PATH` entries can't shadow them) in `providers.instances`. Leave `acpRegistry` out of `allowedDrivers` if you don't want users adding arbitrary ACP Registry agents.
 
+### T3 tools
+
+`capabilityProfile` limits which of T3 Code's own tools every agent and connected MCP client on the environment may use, on top of the limits users set. It takes the same `preset`, `allow`, `deny` and `paths` as [a user's limit](./permission-modes.md#choose-single-tools), for example `{ "preset": "implementer", "deny": ["devices"] }`.
+
+It does not limit an agent's shell, its provider's tools or other MCP servers. No preset includes tools that schedule tasks or change projects, MCP servers and environment settings. To keep those, name them in `allow`. With `"paths": "workspace"` they are refused even then, because they can start work in another folder.
+
 ### Clients and T3 Connect
 
 `clients` allows any subset of `desktop`, `local-browser`, and `remote` (keep `desktop` on desktop machines).

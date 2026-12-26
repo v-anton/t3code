@@ -77,6 +77,7 @@ function threadDetailToShell(projection: ThreadStructure | null) {
     modelSelection: thread.modelSelection,
     runtimeMode: thread.runtimeMode,
     interactionMode: thread.interactionMode,
+    capabilityProfiles: thread.capabilityProfiles,
     branch: thread.branch,
     worktreePath: thread.worktreePath,
     linkedPullRequest: thread.linkedPullRequest ?? null,

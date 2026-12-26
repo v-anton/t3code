@@ -1,12 +1,26 @@
 import {
+  type CapabilityProfileOption,
+  capabilityProfileOptions,
+  capabilityProfilesForChoice,
+  supportsCapabilityProfiles,
+  T3_TOOLS_HELP,
+  T3_TOOLS_LABEL,
+} from "@t3tools/client-runtime/capability-profile-choices";
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import {
   getPromptControlledTraits,
   getTraitSelectChange,
 } from "@t3tools/client-runtime/model-traits";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import { Menu } from "../../components/ui/Menu";
 import { T, useGT, useLocale, useMessages, plural, part } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import { createV5StackNavigator as createNativeStackNavigator } from "../../native/createV5StackNavigator";
 import { useSheetStackOptions } from "../layout/nested-stacks";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderOptionDescriptor, ProviderOptionSelection } from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
@@ -93,6 +107,8 @@ import { useSelectedThreadWorktree } from "../../state/use-selected-thread-workt
 import { providerWorkspaceSnapshotRefresh } from "../../state/provider-workspace-snapshot-refresh";
 import { threadAllowsProviderSwitch } from "../../state/thread-provider-switching";
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
+import { useEnvironmentScope } from "../../state/session";
+import { threadEnvironment } from "../../state/threads";
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useNewTaskFlow } from "./new-task-flow-provider";
@@ -212,6 +228,7 @@ function ProviderHeader(props: {
 
 function OptionMenu(props: {
   readonly label: string;
+  readonly help?: string;
   readonly value: string | undefined;
   readonly choices: ReadonlyArray<{
     id: string;
@@ -228,6 +245,7 @@ function OptionMenu(props: {
       accessible
       accessibilityRole="button"
       accessibilityLabel={[props.label, props.value].filter(Boolean).join(", ")}
+      {...(props.help ? { title: props.help } : {})}
       actions={props.choices.map((item) => ({
         id: item.id,
         title: item.label,
@@ -286,6 +304,12 @@ function SwitchRow(props: {
   );
 }
 
+type ThreadT3ToolsSetting = {
+  readonly options: ReadonlyArray<CapabilityProfileOption>;
+  readonly disabled: boolean;
+  readonly onSelect: (id: string) => void;
+};
+
 type ThreadSettingsSessionProps = {
   readonly environmentId: EnvironmentId | null;
   readonly projectId: ProjectId | null;
@@ -302,6 +326,7 @@ type ThreadSettingsSessionProps = {
   readonly onUpdateOptionSelections: (selections: ReadonlyArray<ProviderOptionSelection>) => void;
   readonly runtimeMode: RuntimeMode;
   readonly onUpdateRuntimeMode: (mode: RuntimeMode) => void;
+  readonly t3Tools?: ThreadT3ToolsSetting;
 };
 
 /** The composer draft the sheet edits: the thread's own, or a queued message being edited. */
@@ -321,6 +346,7 @@ type ThreadSettingsSessionValue = {
   readonly runtimeMode: RuntimeMode;
   readonly runtimeModeChoices: ReadonlyArray<RuntimeModeChoice>;
   readonly onUpdateRuntimeMode: (mode: RuntimeMode) => void;
+  readonly t3Tools: ThreadT3ToolsSetting | undefined;
   readonly displayedDescriptors: ReadonlyArray<ProviderOptionDescriptor>;
   readonly promptTraits: ReturnType<typeof getPromptControlledTraits>;
   readonly displayedModelSelection: ModelSelection | null;
@@ -584,6 +610,7 @@ function ThreadSettingsSessionProvider(
     runtimeMode: compatibleRuntimeMode,
     runtimeModeChoices,
     onUpdateRuntimeMode: props.onUpdateRuntimeMode,
+    t3Tools: props.t3Tools,
     displayedDescriptors,
     promptTraits,
     displayedModelSelection: props.selectedModel,
@@ -819,6 +846,7 @@ function ThreadSettingsOptionsItem(props: {
   const gt = useGT();
   const m = useMessages();
   const session = useThreadSettingsSession();
+  const { t3Tools } = session;
   const configs = useAtomValue(environmentServerConfigsAtom);
   const selectedProvider = session.environmentId
     ? (configs
@@ -911,7 +939,7 @@ function ThreadSettingsOptionsItem(props: {
         })}
         <Animated.View layout={THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION}>
           <OptionMenu
-            isLast
+            isLast={t3Tools === undefined}
             label={gt({ context: "agent permission mode setting" })`Runtime`}
             value={(() => {
               const label = session.runtimeModeChoices.find(
@@ -929,6 +957,26 @@ function ThreadSettingsOptionsItem(props: {
             }))}
           />
         </Animated.View>
+        {t3Tools ? (
+          <Animated.View layout={THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION}>
+            <OptionMenu
+              isLast
+              label={m(T3_TOOLS_LABEL)}
+              help={m(T3_TOOLS_HELP)}
+              value={t3Tools.options.find((option) => option.selected)?.label}
+              choices={t3Tools.options.map((option) => ({
+                id: option.id,
+                label: option.label,
+                description: option.description,
+                disabled: t3Tools.disabled || option.disabled,
+                selected: option.selected,
+                onPress: () => {
+                  if (!option.selected) t3Tools.onSelect(option.id);
+                },
+              }))}
+            />
+          </Animated.View>
+        ) : null}
       </Animated.View>
     </View>
   );
@@ -1086,8 +1134,8 @@ function ThreadSettingsMainContent(props: {
   const catalogItems = buildThreadSettingsCatalogItems(session, m, locale);
   const [height, setHeight] = useState(0);
   const searching = session.searchQuery.trim().length > 0;
-  const pinsOptions =
-    !searching && height >= Math.max(400, 200 + session.displayedDescriptors.length * 50);
+  const optionRows = session.displayedDescriptors.length + (session.t3Tools ? 1 : 0);
+  const pinsOptions = !searching && height >= Math.max(400, 200 + optionRows * 50);
   const showModel = !catalogItems.some(
     (item) => item.kind === "model" && session.isApplied(item.option),
   );
@@ -1279,11 +1327,16 @@ export function ThreadSettingsPickerScreen(props: ThreadSettingsSessionProps) {
 export function ExistingThreadSettingsRouteScreen({
   route,
 }: StaticScreenProps<ExistingThreadSettingsRouteParams>) {
+  const gt = useGT();
   const m = useMessages();
   const navigation = useNavigation<NativeStackNavigationProp<Record<string, object | undefined>>>();
   // Reads the same environmentId/threadId params as the Thread route beneath it.
-  const { selectedThread, selectedThreadDetailRef, selectedEnvironmentRuntime } =
-    useThreadSelection();
+  const {
+    selectedThread,
+    selectedThreadCreation,
+    selectedThreadDetailRef,
+    selectedEnvironmentRuntime,
+  } = useThreadSelection();
   const { selectedThreadCwd } = useSelectedThreadWorktree();
   // Streamed text would otherwise re-render the whole model picker on every delta.
   const structure = useQuietThreadStructure(selectedThreadDetailRef);
@@ -1295,6 +1348,10 @@ export function ExistingThreadSettingsRouteScreen({
   const draftSettings = useComposerDraftSettings(draftKey);
   const threadDraftSettings = useComposerDraftSettings(threadKey);
   const prompt = useComposerDraft(draftKey).text;
+  const canOperate = useEnvironmentScope(route.params.environmentId, AuthOrchestrationOperateScope);
+  const setCapabilityProfiles = useAtomCommand(threadEnvironment.setCapabilityProfiles, {
+    reportFailure: false,
+  });
 
   if (!selectedThread) {
     return <View className="flex-1 bg-sheet" />;
@@ -1319,6 +1376,29 @@ export function ExistingThreadSettingsRouteScreen({
   );
   const updateModelSelection = (selection: ModelSelection) =>
     selectThreadModel(route.params, selection, m);
+  const selectT3Tools = async (id: string) => {
+    const capabilityProfiles = capabilityProfilesForChoice(id);
+    if (capabilityProfiles === undefined) return;
+    const { environmentId, threadId } = route.params;
+    const result = await setCapabilityProfiles({
+      environmentId,
+      input: { threadId, capabilityProfiles },
+    });
+    if (AsyncResult.isSuccess(result) || isAtomCommandInterrupted(result)) return;
+    Dialog.alert(
+      gt`Could not change T3 tools`,
+      errorDisplayMessage(squashAtomCommandFailure(result), m) ?? gt`Try again.`,
+    );
+  };
+  const t3Tools =
+    selectedThreadCreation === null &&
+    supportsCapabilityProfiles(selectedEnvironmentRuntime?.serverConfig)
+      ? {
+          options: capabilityProfileOptions(selectedThread.capabilityProfiles, "thread", m),
+          disabled: !canOperate,
+          onSelect: (id: string) => void selectT3Tools(id),
+        }
+      : undefined;
 
   return (
     <ThreadSettingsPickerScreen
@@ -1345,6 +1425,7 @@ export function ExistingThreadSettingsRouteScreen({
       }}
       runtimeMode={threadDraftSettings.runtimeMode ?? selectedThread.runtimeMode}
       onUpdateRuntimeMode={(runtimeMode) => updateComposerDraftSettings(threadKey, { runtimeMode })}
+      {...(t3Tools ? { t3Tools } : {})}
       onClose={() => navigation.goBack()}
     />
   );

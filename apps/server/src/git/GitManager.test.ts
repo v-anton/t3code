@@ -3795,7 +3795,8 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
             Effect.die(new Error(`Expected a refusal for the hooks, got ${error.message}`)),
           ),
         );
-      return { repoDir, writeHook, hooksRun, pushed, create, refused };
+      const forecast = manager.pullRequestPushHooks({ cwd: repoDir });
+      return { repoDir, writeHook, hooksRun, pushed, create, refused, forecast };
     });
 
     it.effect("runs them for a caller that needs no approval", () =>
@@ -3811,9 +3812,12 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
     it.effect("pushes nothing and runs none until they are approved", () =>
       Effect.gen(function* () {
         const repo = yield* hookedRepo();
+        expect(yield* repo.forecast).toBe(null);
         repo.writeHook("pre-push");
         repo.writeHook("reference-transaction");
+        const forecast = yield* repo.forecast;
         const unapproved = yield* repo.refused({ approvedDigest: null });
+        expect(forecast?.digest).toBe(unapproved.digest);
         expect(unapproved).toMatchObject({
           _tag: "GitPushHooksUnapprovedError",
           branch: "feature/hooked",
@@ -3832,6 +3836,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           expect.arrayContaining(["pre-push", "reference-transaction"]),
         );
         expect(yield* repo.pushed).toBe(true);
+        expect(yield* repo.forecast).toBe(null);
       }),
     );
 

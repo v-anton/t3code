@@ -31,6 +31,7 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { AuthSessionId, ThreadId, type RunId } from "@t3tools/contracts/baseSchemas";
+import { CapabilityProfiles } from "@t3tools/contracts/capabilityProfile";
 import { DeviceToolError } from "@t3tools/contracts/device";
 import { managedCapabilityDenial } from "@t3tools/contracts/managedPolicy";
 import { OrchestrationV2LinkedSender } from "@t3tools/contracts/orchestrationV2";
@@ -47,9 +48,11 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as DeviceService from "../device/DeviceService.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as MilestoneEvents from "../milestones/MilestoneEvents.ts";
+import { capabilityCeilingOf, UNREADABLE_CEILING } from "../orchestration-v2/CapabilityLimit.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as PullRequestWatchService from "../pullRequest/PullRequestWatchService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -68,6 +71,7 @@ import * as McpToolAccess from "./McpToolAccess.ts";
 import * as McpToolExposure from "./McpToolExposure.ts";
 import * as ToolFailures from "./ToolFailures.ts";
 import * as McpWebhookTransport from "./McpWebhookTransport.ts";
+import type { CapabilityCeiling } from "@t3tools/shared/capabilityProfile";
 import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
 import {
   compactT3McpToolOutput,
@@ -117,6 +121,8 @@ import * as WorktreeHandlers from "./toolkits/worktree/handlers.ts";
 import { WorktreeToolkit } from "./toolkits/worktree/tools.ts";
 import * as WorktreeMcpService from "./WorktreeMcpService.ts";
 import * as PullRequestsHandlers from "./toolkits/pullRequests/handlers.ts";
+import * as ToolCheckHandlers from "./toolkits/toolCheck/handlers.ts";
+import { ToolCheckToolkit } from "./toolkits/toolCheck/tools.ts";
 import * as ToolSearchHandlers from "./toolkits/toolSearch/handlers.ts";
 import { ToolSearchToolkit } from "./toolkits/toolSearch/tools.ts";
 import { PullRequestsToolkit } from "./toolkits/pullRequests/tools.ts";
@@ -275,6 +281,34 @@ const withModeLimit = (
     : { ...invocation, client: { ...invocation.client, narrowedTo: limit.value } };
 };
 
+const decodeProfileHeader = Schema.decodeUnknownOption(Schema.fromJsonString(CapabilityProfiles));
+
+const invalidCapabilityProfile = HttpServerResponse.jsonUnsafe(
+  {
+    error: "invalid_capability_profile",
+    message: "T3-Capability-Profile must be a URI-encoded JSON array of T3 tool profiles.",
+  },
+  { status: 400, headers: { "cache-control": "no-store" } },
+);
+
+const requestedCeiling = (
+  request: HttpServerRequest.HttpServerRequest,
+): CapabilityCeiling | undefined => {
+  const header = request.headers[McpInvocationContext.CAPABILITY_PROFILE_HEADER];
+  if (header === undefined) return [];
+  let json: string;
+  try {
+    json = decodeURIComponent(header);
+  } catch {
+    return undefined;
+  }
+  return Option.getOrUndefined(
+    Option.map(decodeProfileHeader(json), (profiles) =>
+      profiles.map((profile) => ({ source: "link" as const, profile })),
+    ),
+  );
+};
+
 const decodeSenderThread = Schema.decodeUnknownOption(OrchestrationV2LinkedSender);
 
 /** Records the thread a linked environment calls for; a malformed header only loses the name. */
@@ -332,6 +366,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
   const clients = yield* Effect.serviceOption(McpClientAuthenticator);
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
   const runtimeModeCeiling = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
   const linksDisabled = managedCapabilityDenial(serverSettings.managedPolicy, "linkedEnvironments");
   // A managed policy turns links off here: they wait until it no longer does.
@@ -351,8 +386,47 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       threadGroups: false,
     })),
   );
+  /** Read on every request, so a user's change holds from the next call of a session already open. */
+  const resolveProfile = Effect.fnUntraced(function* (
+    { thread }: McpInvocationContext.McpInvocationScope,
+    requested: CapabilityCeiling,
+  ) {
+    const settings = yield* serverSettings.getSettings;
+    const ceilingOf = (target: Parameters<typeof capabilityCeilingOf>[0]) =>
+      capabilityCeilingOf(target, settings, serverSettings.managedPolicy);
+    if (thread === undefined) {
+      const organization = serverSettings.managedPolicy?.limits?.capabilityProfile;
+      const ceiling = [
+        ...(organization === undefined
+          ? []
+          : [{ source: "organization" as const, profile: organization }]),
+        ...requested,
+      ];
+      return ceiling.length === 0 ? undefined : { ceiling, ceilingOf };
+    }
+    if (yield* serverSettings.hidesCapabilityProfile ?? Effect.succeed(false)) {
+      return { ceiling: UNREADABLE_CEILING, ceilingOf };
+    }
+    const calling = yield* projections.getThreadShell(thread.threadId);
+    if (calling === null) return { ceiling: UNREADABLE_CEILING, ceilingOf };
+    // The session's own instance counts beside the thread's, which a switch moves on first.
+    const ceiling = [
+      ...ceilingOf(calling),
+      ...(thread.providerInstanceId === calling.providerInstanceId
+        ? []
+        : ceilingOf({ providerInstanceId: thread.providerInstanceId })),
+      ...requested,
+    ];
+    const { projectId, worktreePath } = calling;
+    return ceiling.length === 0
+      ? undefined
+      : {
+          ceiling,
+          ceilingOf,
+          workspace: { threadId: thread.threadId, projectId, worktreePath },
+        };
+  });
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
-  const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
   const sessions = yield* Effect.serviceOption(SessionStore.SessionStore);
   // Auth runs once per request, so a response that streams on ends when the outside client's
   // session is revoked or expires. `events/stream` ends itself first with
@@ -383,9 +457,9 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     capacity: 1_000,
     timeToLive: Duration.minutes(1),
     lookup: (threadId: ThreadId): Effect.Effect<boolean | undefined> =>
-      Option.isNone(pullRequests) || Option.isNone(projections)
+      Option.isNone(pullRequests)
         ? Effect.undefined
-        : projections.value.getThreadShell(threadId).pipe(
+        : projections.getThreadShell(threadId).pipe(
             Effect.flatMap((thread) =>
               thread === null
                 ? Effect.undefined
@@ -403,7 +477,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   // A hung forge CLI must not hold requests past the client's connect timeout, an abandoned wait
   // must not interrupt the lookup, and one in-flight lookup only charges its wait budget once.
   const lookupForge = Effect.fnUntraced(function* (threadId: ThreadId) {
-    if (Option.isNone(pullRequests) || Option.isNone(projections)) return undefined;
+    if (Option.isNone(pullRequests)) return undefined;
     const cached = yield* Cache.getSuccess(forgeOfThread, threadId);
     if (Option.isSome(cached)) return cached.value;
 
@@ -472,6 +546,8 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       request,
     );
     if (asked === undefined) return invalidModeLimit;
+    const requested = requestedCeiling(request);
+    if (requested === undefined) return invalidCapabilityProfile;
     const limited = McpInvocationContext.withRuntimeModeCeiling(asked, runtimeModeCeiling);
     const { agentFeedback, workflows, threadGroups } = yield* settingsFlags;
     if (limited.client?.linked === true && linksDisabled !== undefined) {
@@ -481,8 +557,16 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     const forge =
       limited.thread === undefined ? undefined : yield* lookupForge(limited.thread.threadId);
     const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);
+    const profiled = yield* resolveProfile(limited, requested).pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("Refusing T3 tools: the caller's tool profile could not be read", {
+          cause,
+        }).pipe(Effect.as({ ceiling: UNREADABLE_CEILING, ceilingOf: () => [] })),
+      ),
+    );
     return {
       ...limited,
+      ...(profiled === undefined ? {} : { profiled }),
       questionCursor:
         limited.client?.linked === true
           ? request.headers[McpInvocationContext.QUESTION_CURSOR_HEADER]
@@ -1092,6 +1176,7 @@ const registerImageTool = Effect.fn("McpHttpServer.registerImageTool")(function*
 const registerDeviceScreenshot = Effect.fn("McpHttpServer.registerDeviceScreenshot")(function* () {
   const devices = yield* DeviceService.DeviceService;
   const threads = yield* ThreadManagementService.ThreadManagementService;
+  const settings = yield* ServerSettings.ServerSettingsService;
   const built = yield* decodeAsAdvertised(DeviceScreenshotToolkit);
   yield* registerImageTool(
     DeviceScreenshotTool,
@@ -1103,6 +1188,7 @@ const registerDeviceScreenshot = Effect.fn("McpHttpServer.registerDeviceScreensh
       effect.pipe(
         Effect.provideService(DeviceService.DeviceService, devices),
         Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
+        Effect.provideService(ServerSettings.ServerSettingsService, settings),
       ),
     "screenshot",
     (error) => {
@@ -1133,6 +1219,7 @@ const isDeviceToolError = Schema.is(DeviceToolError);
 const registerHtmlPreview = Effect.fn("McpHttpServer.registerHtmlPreview")(function* () {
   const htmlRender = yield* HtmlRender.HtmlRender;
   const threads = yield* ThreadManagementService.ThreadManagementService;
+  const projects = yield* ProjectStore.ProjectStoreV2;
   const built = yield* decodeAsAdvertised(HtmlPreviewToolkit);
   yield* registerImageTool(
     HtmlPreviewTool,
@@ -1143,6 +1230,7 @@ const registerHtmlPreview = Effect.fn("McpHttpServer.registerHtmlPreview")(funct
     (effect) =>
       effect.pipe(
         Effect.provideService(HtmlRender.HtmlRender, htmlRender),
+        Effect.provideService(ProjectStore.ProjectStoreV2, projects),
         Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
       ),
     "preview",
@@ -1576,6 +1664,47 @@ const withAdvertisedSchemas = Effect.fn("McpHttpServer.withAdvertisedSchemas")(f
   return yield* registration.pipe(Effect.provideService(McpServer.McpServer, advertisingServer));
 });
 
+const withDeclaredTools = Effect.fn("McpHttpServer.withDeclaredTools")(function* <
+  Tools extends Record<string, Tool.Any>,
+  A,
+  E,
+  R,
+>(toolkit: Toolkit.Toolkit<Tools>, registration: Effect.Effect<A, E, R>) {
+  const server = yield* McpServer.McpServer;
+  const declared = yield* McpToolAccess.DeclaredTools;
+  const services =
+    yield* Effect.context<
+      Exclude<Tool.Requirements<Tools[keyof Tools]>, McpInvocationContext.McpInvocationContext>
+    >();
+  const decoded: Record<string, Tool.Any> = decodeAsAdvertised(toolkit).tools;
+  const annotatingServer = McpServer.McpServer.of({
+    ...server,
+    addTool: Effect.fn("McpServer.addTool", { attributes: routineSpan })(function (options) {
+      const tool = declared.get(options.tool.name);
+      const parameters = decoded[options.tool.name]?.parametersSchema;
+      if (tool === undefined || !Schema.isSchema(parameters)) return server.addTool(options);
+      const decode = Schema.decodeUnknownEffect(parameters as Schema.Decoder<object>);
+      return server.addTool({
+        ...options,
+        annotations: Context.add(options.annotations, McpToolAccess.ToolDeclaration, {
+          name: tool.name,
+          toolkit: tool.toolkit,
+          effects: tool.effects,
+          inspect: (payload) =>
+            McpToolAccess.assertOffered(tool).pipe(
+              Effect.andThen(decode(payload).pipe(Effect.mapError(ToolFailures.invalidArguments))),
+              Effect.flatMap(tool.inspect),
+              Effect.updateContext((request: Context.Context<McpToolAccess.InspectionServices>) =>
+                Context.merge(services, request),
+              ),
+            ),
+        }),
+      });
+    }),
+  });
+  return yield* registration.pipe(Effect.provideService(McpServer.McpServer, annotatingServer));
+});
+
 /** Hands each call the services its registration was built with; the request's own still win. */
 const provideRegistrationServices = <Services>() =>
   McpServer.middleware<{ provides: Services }>()(
@@ -1602,7 +1731,13 @@ export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, 
       withToolResultCapture(
         withToolSpans(
           withClientInput(
-            withAdvertisedSchemas(toolkit, McpServer.registerToolkit(decodeAsAdvertised(toolkit))),
+            withDeclaredTools(
+              toolkit,
+              withAdvertisedSchemas(
+                toolkit,
+                McpServer.registerToolkit(decodeAsAdvertised(toolkit)),
+              ),
+            ),
           ),
         ),
       ),
@@ -1629,16 +1764,17 @@ const servedToolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, R
 ) => toolkitRegistration(toolkit, handlers);
 
 const imageToolRegistration = <Tools extends Record<string, Tool.Any>, A, E, R, EX, RX>(
+  toolkit: Toolkit.Toolkit<Tools>,
   register: Effect.Effect<A, E, R>,
   handlers: McpToolAccess.HandlersLayer<Tools, EX, RX> & RequirePresentation<Tools>,
 ) =>
-  Layer.effectDiscard(withToolAnalytics(withToolResultCapture(withToolSpans(register)))).pipe(
-    Layer.provide(McpToolAccess.HandlersLayer.layer(handlers)),
-  );
+  Layer.effectDiscard(
+    withToolAnalytics(withToolResultCapture(withToolSpans(withDeclaredTools(toolkit, register)))),
+  ).pipe(Layer.provide(McpToolAccess.HandlersLayer.layer(handlers)));
 
 export const layerHtmlToolkit = Layer.mergeAll(
   servedToolkitRegistration(HtmlRenderToolkit, HtmlHandlers.layerRender),
-  imageToolRegistration(registerHtmlPreview(), HtmlHandlers.layerPreview),
+  imageToolRegistration(HtmlPreviewToolkit, registerHtmlPreview(), HtmlHandlers.layerPreview),
 ).pipe(Layer.provide(HtmlRender.layer));
 
 const layerPreviewStandardToolkitRegistration = servedToolkitRegistration(
@@ -1647,6 +1783,7 @@ const layerPreviewStandardToolkitRegistration = servedToolkitRegistration(
 );
 
 const layerPreviewSnapshotRegistration = imageToolRegistration(
+  PreviewSnapshotToolkit,
   registerPreviewSnapshot(),
   PreviewHandlers.layerSnapshot,
 );
@@ -1665,6 +1802,22 @@ export const layerThreadToolkit = servedToolkitRegistration(ThreadToolkit, Threa
 const layerWorkflowToolkit = servedToolkitRegistration(WorkflowToolkit, WorkflowHandlers.layer);
 
 export const layerMessageToolkit = servedToolkitRegistration(MessageToolkit, MessageHandlers.layer);
+
+const layerToolCheckToolkit = servedToolkitRegistration(
+  ToolCheckToolkit,
+  ToolCheckHandlers.layer,
+).pipe(
+  Layer.provide(
+    Layer.effect(
+      McpToolAccess.ServedTools,
+      Effect.map(McpServer.McpServer, (server) =>
+        McpToolAccess.ServedTools.of({
+          annotationsOf: (name) => server.tools.find(({ tool }) => tool.name === name)?.annotations,
+        }),
+      ),
+    ),
+  ),
+);
 
 const layerWorktreeToolkitRegistration = servedToolkitRegistration(
   WorktreeToolkit,
@@ -1731,6 +1884,7 @@ const layerDeviceStandardToolkitRegistration = servedToolkitRegistration(
 );
 
 const layerDeviceScreenshotRegistration = imageToolRegistration(
+  DeviceScreenshotToolkit,
   registerDeviceScreenshot(),
   DeviceHandlers.layerScreenshot,
 );
@@ -1769,6 +1923,32 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
     registrations,
   }).pipe(Layer.provide(layerMcpAuthMiddleware));
 
+const currentInvocation = () => {
+  const fiber = Fiber.getCurrent();
+  return fiber && Context.getOrUndefined(fiber.context, McpInvocationContext.McpInvocationContext);
+};
+
+/**
+ * Leaves the tools a caller's profile rules out of its `tools/list`. A visibility and not
+ * `EnabledWhen`, which would answer a call with "not found": the call reaches `McpToolAccess`,
+ * which refuses it by the same decision and says whose profile it is.
+ */
+const layerProfileListing = McpServer.visibility(
+  Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    return Effect.fnUntraced(function* ({ method, target }: McpServer.MiddlewareOptions) {
+      if (method !== "tools/list") return true;
+      const scope = Option.getOrUndefined(
+        yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext),
+      );
+      if (scope?.profiled === undefined) return true;
+      const served = server.tools.find(({ tool }) => tool.name === target);
+      return served === undefined || McpToolAccess.isWithinProfile(scope, served.annotations);
+    });
+  }),
+  { global: true },
+);
+
 /** Every tool the T3 MCP server advertises. AgentContextBudget.test.ts measures this set. */
 export const layerTools = Layer.mergeAll(
   layerPreviewToolkit,
@@ -1788,27 +1968,9 @@ export const layerTools = Layer.mergeAll(
   layerDeviceToolkit,
   layerHtmlToolkit,
   layerMessageToolkit,
+  layerToolCheckToolkit,
+  layerProfileListing,
 );
-
-const enabledWhenFallbackClient = {
-  protocolVersion: "2025-06-18",
-  capabilities: {},
-  clientInfo: { name: "t3-code", version: packageJson.version },
-} as const;
-
-const isToolRegistrationEnabled = (
-  annotations: Context.Context<never>,
-  initializePayload?: (typeof McpSchema.Initialize.payloadSchema)["Type"],
-): boolean => {
-  const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
-  if (enabledWhen === undefined) return true;
-  if (initializePayload !== undefined) return enabledWhen(initializePayload);
-  const fiber = Fiber.getCurrent();
-  const client = fiber
-    ? Context.getOrUndefined(fiber.context, McpSchema.McpServerClient)
-    : undefined;
-  return enabledWhen(client?.initializePayload ?? enabledWhenFallbackClient);
-};
 
 const layerToolExposure = Layer.effect(
   McpToolExposure.McpToolExposure,
@@ -1820,7 +1982,9 @@ const layerToolExposure = Layer.effect(
           name: tool.name,
           description: tool.description ?? "",
           inputSchema: tool.inputSchema,
-          isEnabled: () => isToolRegistrationEnabled(annotations),
+          isEnabled: () =>
+            McpToolExposure.isToolRegistrationEnabled(annotations) &&
+            McpToolAccess.isWithinProfile(currentInvocation(), annotations),
         })),
       () => server.notifications["notifications/tools/list_changed"]({}),
     );
@@ -1855,6 +2019,13 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
   const annotations = Context.make(
     McpSchema.EnabledWhen,
     McpInvocationContext.hiddenFromOutsideClients,
+  ).pipe(
+    Context.add(McpToolAccess.ToolDeclaration, {
+      name: McpToolExposure.TOOL_CALL,
+      toolkit: "orchestration",
+      effects: ["read"],
+      inspect: () => Effect.succeed({}),
+    }),
   );
   yield* server.addTool({
     tool: new McpSchema.Tool({
@@ -1928,12 +2099,14 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
           McpSchema.McpServerClient.of({
             clientId: 0,
             clientCapabilities: requestContext?.clientCapabilities ?? {},
-            clientInfo: requestContext?.clientInfo ?? enabledWhenFallbackClient.clientInfo,
-            protocolVersion: enabledWhenFallbackClient.protocolVersion,
+            clientInfo:
+              requestContext?.clientInfo ?? McpToolExposure.enabledWhenFallbackClient.clientInfo,
+            protocolVersion: McpToolExposure.enabledWhenFallbackClient.protocolVersion,
             initializePayload: {
-              protocolVersion: enabledWhenFallbackClient.protocolVersion,
+              protocolVersion: McpToolExposure.enabledWhenFallbackClient.protocolVersion,
               capabilities: requestContext?.clientCapabilities ?? {},
-              clientInfo: requestContext?.clientInfo ?? enabledWhenFallbackClient.clientInfo,
+              clientInfo:
+                requestContext?.clientInfo ?? McpToolExposure.enabledWhenFallbackClient.clientInfo,
             },
             getClient: Effect.die("Stateless MCP requests do not expose a client RPC handle."),
           });
@@ -1959,7 +2132,11 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
                   const entry = server.tools.find(
                     (candidate) =>
                       candidate.tool.name === name &&
-                      isToolRegistrationEnabled(candidate.annotations, client.initializePayload),
+                      McpToolExposure.isToolRegistrationEnabled(
+                        candidate.annotations,
+                        client.initializePayload,
+                      ) &&
+                      McpToolAccess.isWithinProfile(invocation, candidate.annotations),
                   );
                   if (entry !== undefined) {
                     return Effect.succeed(

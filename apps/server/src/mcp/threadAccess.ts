@@ -2,7 +2,18 @@ import type {
   ProjectionRecordField,
   ProjectionRecordFilter,
 } from "../orchestration-v2/ProjectionStore.ts";
-import { CommandId, EnvironmentId, ThreadId, type ProjectId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  EnvironmentId,
+  ThreadId,
+  type ProjectId,
+  type RunId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  type CapabilityProfile,
+  type CapabilityProfiles,
+  CapabilityToolkit,
+} from "@t3tools/contracts/capabilityProfile";
 import {
   isProviderNativeSubagentThread,
   type OrchestrationV2ThreadShell,
@@ -11,6 +22,7 @@ import {
   OrchestratorMcpFailure,
   orchestratorMcpReadOnlySubagentSend,
 } from "@t3tools/contracts/orchestratorMcp";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   isRuntimeModeAbove,
@@ -23,6 +35,11 @@ import {
   threadLinkCandidates,
   threadLinkRefs,
 } from "@t3tools/shared/threadLinks";
+import {
+  type CapabilityCeiling,
+  pathLimit,
+  unknownCapabilityNames,
+} from "@t3tools/shared/capabilityProfile";
 import { hasPendingBackgroundSubagent } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -31,11 +48,24 @@ import * as Hex from "effect/encoding/Hex";
 import * as Option from "effect/Option";
 
 import type { OrchestratorV2Error } from "../orchestration-v2/Orchestrator.ts";
+import {
+  queueCapabilityRefusal,
+  startedThreadProfiles,
+  targetCapabilityRefusal,
+  targetOutsideWorkspace,
+} from "../orchestration-v2/CapabilityLimit.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
-import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import {
+  providerOptionDescriptors,
+  refuseAgentModePick,
+  resolveInteractionMode,
+  resolveRuntimeMode,
+} from "./delegatedTaskModes.ts";
 import { fencingLinkOrigin } from "./linkOrigin.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
+import * as ToolFailures from "./ToolFailures.ts";
 
 const delegatedTaskPrefix = "thread:delegated-task:";
 
@@ -186,6 +216,7 @@ export const dispatchFailure = (
 export interface CallerLimits {
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
+  readonly ceiling: CapabilityCeiling;
 }
 
 export interface Caller {
@@ -209,12 +240,13 @@ export const readCaller = Effect.fn("mcp.readCaller")(function* () {
 export const loadCaller = Effect.fn("mcp.loadCaller")(function* () {
   const scope = yield* McpInvocationContext.McpInvocationContext;
   const threads = yield* ThreadManagement.ThreadManagementService;
+  const ceiling = scope.profiled?.ceiling ?? [];
   if (scope.thread === undefined) {
     return {
       scope,
       threads,
       caller: undefined,
-      limits: McpInvocationContext.clientModeCeiling(scope.client),
+      limits: { ...McpInvocationContext.clientModeCeiling(scope.client), ceiling },
     } satisfies Caller;
   }
   const caller = yield* threads
@@ -230,7 +262,7 @@ export const loadCaller = Effect.fn("mcp.loadCaller")(function* () {
     scope,
     threads,
     caller,
-    limits: { runtimeMode: caller.runtimeMode, interactionMode: caller.interactionMode },
+    limits: { runtimeMode: caller.runtimeMode, interactionMode: caller.interactionMode, ceiling },
   } satisfies Caller;
 });
 
@@ -246,7 +278,7 @@ const refusedByLinkAccess = (
     isRuntimeModeAbove(client.narrowedTo.runtimeMode, client.access));
 
 export const assertTargetWithinLimits = (
-  limits: CallerLimits,
+  limits: McpInvocationContext.ClientModes,
   target: Pick<OrchestrationV2ThreadShell, "id" | "runtimeMode" | "interactionMode">,
   client?: McpInvocationContext.McpClientCaller,
 ) =>
@@ -263,6 +295,117 @@ export const assertTargetWithinLimits = (
         }),
     ),
   );
+
+export const assertTargetUnderProfile = Effect.fn("mcp.assertTargetUnderProfile")(function* (
+  { scope: { profiled }, threads }: Pick<Caller, "scope" | "threads">,
+  target: Pick<OrchestrationV2ThreadShell, "id" | "capabilityProfiles" | "providerInstanceId">,
+) {
+  if (profiled === undefined) return;
+  const broader = targetCapabilityRefusal(profiled, target.id, profiled.ceilingOf(target));
+  if (broader !== undefined) return yield* ToolFailures.profileRefusal(broader);
+  if (pathLimit(profiled.ceiling) === undefined) return;
+  // Shells leave out `launchedFrom`.
+  const { thread } = yield* threads
+    .getThreadRecords(target.id, [])
+    .pipe(Effect.mapError(unavailable));
+  const outside = yield* targetOutsideWorkspace(profiled, thread, {
+    thread: (threadId) =>
+      Effect.match(threads.getThreadRecords(threadId, []), {
+        onSuccess: (records) => records.thread,
+        onFailure: () => null,
+      }),
+    runs: (threadId) =>
+      Effect.match(threads.getThreadRecords(threadId, ["runs"]), {
+        onSuccess: ({ runs }) => runs,
+        onFailure: () => [],
+      }),
+  });
+  if (outside !== undefined) return yield* ToolFailures.profileRefusal(outside, "workspace_paths");
+});
+
+/** What a thread refuses under its lock when a call changes its queue, or cancels `runId` if that waits there. */
+export const assertQueueUnderProfile = Effect.fnUntraced(function* (
+  { scope: { profiled }, threads }: Pick<Caller, "scope" | "threads">,
+  threadId: ThreadId,
+  runId?: RunId,
+) {
+  if (profiled === undefined) return;
+  const { thread, runs } = yield* threads
+    .getThreadRecords(threadId, ["runs"], { runStatuses: ["queued"] })
+    .pipe(Effect.mapError(unavailable));
+  if (runId !== undefined && !runs.some(({ id }) => id === runId)) return;
+  const refusal = queueCapabilityRefusal(profiled, thread, runs, profiled.ceilingOf);
+  if (refusal !== undefined) return yield* ToolFailures.profileRefusal(refusal);
+});
+
+const undecided = (message: string) =>
+  new OrchestratorMcpFailure({ code: "orchestration_error", message });
+
+/** Only the thread's lock decides whether a message has to wait. */
+export const sendsUnderProfile = Effect.fnUntraced(function* ({
+  threadId,
+}: {
+  readonly threadId?: ThreadId | undefined;
+}) {
+  const { projection, ...context } = yield* readThread(threadId);
+  yield* assertQueueUnderProfile(context, projection.thread.id).pipe(
+    Effect.mapError(({ message }) =>
+      undecided(`this message may have to wait, and then it is refused. ${message}`),
+    ),
+  );
+  return {};
+});
+
+/** A repeated request acts on what the first one made, which its user may have changed since. */
+export const assertFirstRequest = (made: boolean) =>
+  made
+    ? Effect.fail(
+        undecided(
+          "this clientRequestId was used before, so the call answers for what it made then.",
+        ),
+      )
+    : Effect.void;
+
+export const requestedProfiles = Effect.fnUntraced(function* (
+  profile: CapabilityProfile | undefined,
+) {
+  if (profile === undefined) return {};
+  const unknown = unknownCapabilityNames(profile);
+  if (unknown.length > 0) {
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message: `capabilityProfile names no T3 tool or toolkit: ${unknown.join(", ")}. Use a tool's exact name, or a toolkit: ${CapabilityToolkit.literals.join(", ")}.`,
+    });
+  }
+  return { capabilityProfiles: [profile] };
+});
+
+/** Starting a thread refuses this under its lock, too late for a dry run to hear of it. */
+export const assertStartedProfiles = Effect.fnUntraced(function* (
+  { profiled }: McpInvocationContext.McpInvocationScope,
+  own: CapabilityProfiles = [],
+) {
+  if (profiled === undefined) return;
+  const started = startedThreadProfiles(profiled, own);
+  if ("refusal" in started) return yield* ToolFailures.profileRefusal(started.refusal);
+});
+
+/** `refuseAgentModePick` for the model a call picks, against the one that thread or caller has. */
+export const refuseModePickOf = Effect.fnUntraced(function* (
+  { limits }: Pick<Caller, "limits">,
+  picked: ModelSelection,
+  current: ModelSelection | undefined,
+) {
+  const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
+  yield* refuseAgentModePick({
+    callerRuntimeMode: limits.runtimeMode,
+    picked: picked.options,
+    descriptors: providerOptionDescriptors(
+      providers.find(({ instanceId }) => instanceId === picked.instanceId),
+    ),
+    held: current?.instanceId === picked.instanceId ? current.options : undefined,
+  });
+});
 
 /** Sends refuse provider-run subagents before any dispatch or claim, so the refusal can name the parent. */
 export const assertSendableThread = (
