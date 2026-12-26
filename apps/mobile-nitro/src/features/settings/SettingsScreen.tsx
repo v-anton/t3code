@@ -416,6 +416,8 @@ function settingsSections(input: {
           icon: "mic",
           title: m(msg("Voice")),
           terms: [
+            msg("Model memory"),
+            msg("Unload now"),
             msg("Raw audio"),
             msg({ context: "settings search keyword" })`microphone`,
             msg({ context: "settings search keyword" })`dictation`,
@@ -437,6 +439,11 @@ function settingsSections(input: {
           title: m(msg("Providers")),
           disabled: noServer,
           terms: [
+            msg("Show in Usage"),
+            msg("Native sessions"),
+            msg({ context: "settings field, the program a provider runs" })`Command`,
+            msg("Display name"),
+            msg("Name"),
             msg({ context: "settings search keyword" })`provider accounts`,
             "codex",
             "claude",

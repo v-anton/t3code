@@ -529,9 +529,10 @@ const migrationEntries = [
     "LatestAuthoredMessageIndex",
     () => import("./Migrations/184_LatestAuthoredMessageIndex.ts"),
   ],
-  [185, "UniversalMemory", () => import("./Migrations/185_UniversalMemory.ts")],
-  [186, "MemoryExtractions", () => import("./Migrations/186_MemoryExtractions.ts")],
-  [187, "MemoryThreadOptOut", () => import("./Migrations/187_MemoryThreadOptOut.ts")],
+  [185, "FewerEventIndexWrites", () => import("./Migrations/185_FewerEventIndexWrites.ts")],
+  [186, "UniversalMemory", () => import("./Migrations/186_UniversalMemory.ts")],
+  [187, "MemoryExtractions", () => import("./Migrations/187_MemoryExtractions.ts")],
+  [188, "MemoryThreadOptOut", () => import("./Migrations/188_MemoryThreadOptOut.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -539,7 +540,7 @@ export const migrationManifest = migrationEntries.map(([id, name]) => [id, name]
 // Startup screens warn before steps that scan or rewrite every turn item, event, or message.
 const LONG_MIGRATION_IDS: ReadonlySet<number> = new Set([
   60, 62, 64, 66, 68, 69, 72, 73, 81, 82, 85, 86, 88, 92, 94, 95, 99, 130, 133, 134, 139, 149, 153,
-  161, 163, 165, 168, 181, 184,
+  161, 163, 165, 168, 181, 184, 185,
 ]);
 
 // The newest migration that can outlast the fixed 30-minute deadline of older service launchers on
@@ -726,7 +727,8 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   const executedMigrations: Array<readonly [id: number, name: string]> = [...previewMigrations];
   yield* Effect.gen(function* () {
     const prefetch =
-      latestRecordedId > 0 && pending.some(([id]) => id === 139 || id === 149 || id === 153)
+      latestRecordedId > 0 &&
+      pending.some(([id]) => id === 139 || id === 149 || id === 153 || id === 185)
         ? yield* migrationPrefetch()
         : undefined;
     for (const [index, [id, name]] of pending.entries()) {

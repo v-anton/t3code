@@ -31,7 +31,7 @@ A tool definition loaded up front takes context in every session and sits in the
 
 ## Extraction progress is persisted
 
-Auto-capture spends the user's tokens without being asked, so its limits must survive a restart. Each background model call [is recorded](../../apps/server/src/persistence/Migrations/186_MemoryExtractions.ts) before it starts and counts toward the environment's daily cap even when it fails.
+Auto-capture spends the user's tokens without being asked, so its limits must survive a restart. Each background model call [is recorded](../../apps/server/src/persistence/Migrations/187_MemoryExtractions.ts) before it starts and counts toward the environment's daily cap even when it fails.
 
 A completed call also records how far into the thread it read, in the transaction that saves its memories. Without that watermark, a restart would read old runs again and bring back memories the user had forgotten. A watermark set by a run that was rolled back does not count, because its memories were undone.
 

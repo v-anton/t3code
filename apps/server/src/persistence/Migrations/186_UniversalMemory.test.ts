@@ -5,7 +5,7 @@ import * as Exit from "effect/Exit";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { runMigrations } from "../Migrations.ts";
-import UniversalMemory from "./185_UniversalMemory.ts";
+import UniversalMemory from "./186_UniversalMemory.ts";
 
 const at = "2026-12-25T00:00:00.000Z";
 
@@ -25,11 +25,11 @@ const insertMemory = Effect.fn("insertMemory")(function* (
   `;
 });
 
-it.layer(NodeSqliteClient.layer({ filename: ":memory:" }))("185_UniversalMemory", (it) => {
+it.layer(NodeSqliteClient.layer({ filename: ":memory:" }))("186_UniversalMemory", (it) => {
   it.effect("stores only well-formed scopes and keeps them when it runs again", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ toMigrationInclusive: 185 });
+      yield* runMigrations({ toMigrationInclusive: 186 });
 
       yield* insertMemory("global", { type: "global", key: "", pathPrefix: null });
       yield* insertMemory("project", { type: "project", key: "repo", pathPrefix: null });
@@ -60,7 +60,7 @@ it.layer(NodeSqliteClient.layer({ filename: ":memory:" }))("185_UniversalMemory"
   it.effect("finds memories by word stem, whole identifier, and part of an identifier", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ toMigrationInclusive: 185 });
+      yield* runMigrations({ toMigrationInclusive: 186 });
       yield* sql`
         INSERT INTO memories_fts (rowid, title, summary, cues, symbols)
         VALUES (7, 'Billing dates', 'Run billing tests in UTC', 'timezone', 'billing_tz.ts')
