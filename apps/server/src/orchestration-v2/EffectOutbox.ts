@@ -62,6 +62,9 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     title: Schema.String,
   }),
   Schema.Struct({
+    type: Schema.Literal("fork-workspace.prepare"),
+  }),
+  Schema.Struct({
     type: Schema.Literal("provider-turn.start"),
     runId: RunId,
   }),
@@ -152,6 +155,7 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
 export type OrchestrationEffectRequestV2 = typeof OrchestrationEffectRequestV2.Type;
 
 export const REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS = [
+  "fork-workspace.prepare",
   "provider-runtime.continue",
   "provider-session.detach",
   "provider-thread.rollback",
@@ -186,6 +190,8 @@ const EFFECT_LANE_BY_TYPE: Record<OrchestrationEffectRequestV2["type"], EffectLa
   "provider-session.apply-model-selection": "control",
   "provider-session.apply-thread-title": "control",
   "delegated-tasks.stop": "control",
+  // A checkout can take tens of seconds, too long for a housekeeping slot that captures need.
+  "fork-workspace.prepare": "turns",
   "provider-turn.start": "turns",
   "provider-turn.restart": "turns",
   "provider-turn.steer": "turns",

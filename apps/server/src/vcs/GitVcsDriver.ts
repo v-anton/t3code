@@ -213,6 +213,8 @@ export interface CreateWorktreeOptions {
    * of swapping it in later under index.lock.
    */
   readonly refreshIndexBeforeReturning?: boolean;
+  /** Names the worktree while it is being created, for `removeAbandonedWorktree`. */
+  readonly lockReason?: string;
 }
 
 export interface GitCommitProgress {
@@ -238,6 +240,15 @@ export interface GitCommitOptions {
     /** The caller has not run `prepareCommitContext`, so an empty result must keep the index. */
     readonly unverified?: boolean;
   };
+}
+
+export interface GitRemoveAbandonedWorktreeInput {
+  readonly cwd: string;
+  /** The `lockReason` it was created with. */
+  readonly lockReason: string;
+  readonly branch: string;
+  /** Where the branch started. One that moved holds commits and is kept. */
+  readonly startCommit: string;
 }
 
 export interface GitDeleteLocalBranchInput {
@@ -647,6 +658,10 @@ export class GitVcsDriver extends Context.Service<
       cwd: string,
       include?: (worktree: string) => boolean,
     ) => Effect.Effect<string[], GitCommandError>;
+    /** Removes a worktree and branch whose creation a dead process never finished, if any. */
+    readonly removeAbandonedWorktree: (
+      input: GitRemoveAbandonedWorktreeInput,
+    ) => Effect.Effect<void, GitCommandError>;
     readonly deleteLocalBranch: (
       input: GitDeleteLocalBranchInput,
     ) => Effect.Effect<void, GitCommandError>;
@@ -3111,7 +3126,11 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
 
     copyCheckpointRef: Effect.fn("GitVcsDriver.checkpoints.copyCheckpointRef")(function* (input) {
       const commit = yield* resolveCheckpointCommit(input.cwd, input.fromCheckpointRef);
-      if (commit === null || (yield* listSubmodules(input.cwd)).length > 0) return false;
+      if (
+        commit === null ||
+        (input.ignoreSubmodules !== true && (yield* listSubmodules(input.cwd)).length > 0)
+      )
+        return false;
       forgetCapturedRefTree(input.cwd, input.toCheckpointRef);
       return yield* execute({
         operation: VcsProcess.CHECKPOINT_CAPTURE_OPERATION,
@@ -3126,6 +3145,72 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           ),
         ),
       );
+    }),
+
+    readForkPoint: Effect.fn("GitVcsDriver.checkpoints.readForkPoint")(function* (input) {
+      const commit = yield* resolveCheckpointCommit(input.cwd, input.checkpointRef);
+      if (commit === null) return null;
+      let hasSubmodules = false;
+      let tail = "\n";
+      yield* execute({
+        operation: "GitVcsDriver.checkpoints.readForkPoint",
+        cwd: input.cwd,
+        args: ["ls-tree", "-r", "--full-tree", commit],
+        onStdoutChunk: (chunk) => {
+          const text = tail + Buffer.from(chunk).toString("latin1");
+          hasSubmodules ||= text.includes("\n160000 ");
+          tail = text.slice(-8);
+        },
+      });
+      return { head: yield* resolveCheckpointCommit(input.cwd, `${commit}^1`), hasSubmodules };
+    }),
+
+    keepIgnoredFiles: Effect.fn("GitVcsDriver.checkpoints.keepIgnoredFiles")(function* (input) {
+      const step = {
+        operation: "GitVcsDriver.checkpoints.keepIgnoredFiles",
+        cwd: input.cwd,
+        timeoutMs: CHECKPOINT_PREPARATION_TIMEOUT_MS,
+      };
+      const listed = {
+        ...step,
+        maxOutputBytes: VcsDriver.CHECKPOINT_DIFF_MAX_OUTPUT_BYTES,
+        outputMode: "error",
+      } as const;
+      const added = yield* execute({
+        ...listed,
+        args: [
+          "diff-tree",
+          "-r",
+          "-z",
+          "--name-only",
+          "--no-renames",
+          "--diff-filter=A",
+          "HEAD",
+          input.checkpointRef,
+        ],
+      });
+      if (added.stdout === "") return;
+      const ignored = yield* execute({
+        ...listed,
+        args: ["check-ignore", "--no-index", "-z", "--stdin"],
+        stdin: added.stdout,
+        // Exits 1 when it ignores none of them.
+        allowNonZeroExit: true,
+      });
+      if (ignored.stdout === "") return;
+      yield* execute({
+        ...step,
+        args: [
+          ...longPaths,
+          "--literal-pathspecs",
+          "add",
+          "--force",
+          "--intent-to-add",
+          "--pathspec-from-file=-",
+          "--pathspec-file-nul",
+        ],
+        stdin: ignored.stdout,
+      });
     }),
 
     copyCheckpointRefIfUnchanged: Effect.fn(
@@ -3331,6 +3416,8 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
 
     restoreCheckpoint: Effect.fn("GitVcsDriver.checkpoints.restoreCheckpoint")(function* (input) {
       const operation = "GitVcsDriver.checkpoints.restoreCheckpoint";
+      const limit =
+        input.intoNewWorktree === true ? { timeoutMs: CHECKPOINT_PREPARATION_TIMEOUT_MS } : {};
       const excludeKey = (input.excludePaths ?? []).join("\0");
       const rawPrepared =
         input.prepared === undefined ? undefined : preparedRestores.get(input.prepared);
@@ -3376,6 +3463,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           operation,
           cwd: input.cwd,
           args: [...longPaths, "reset", "--quiet", "--", ...scope],
+          ...limit,
         });
       });
       let mutationStarted = false;
@@ -3499,6 +3587,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             operation,
             cwd: input.cwd,
             args: ["ls-files", "--cached", `--with-tree=${commitOid}`, "-z", "--", ...scope],
+            ...limit,
             maxOutputBytes: 1,
             outputMode: "truncate",
           }),
@@ -3526,6 +3615,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             "--",
             ...scope,
           ],
+          ...limit,
           onSpawn,
         });
         yield* restoreAll;
@@ -3538,6 +3628,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             operation,
             cwd: input.cwd,
             args: [...longPaths, "ls-files", "--deleted", "-z", "--", ...scope],
+            ...limit,
             maxOutputBytes: 1,
             outputMode: "truncate",
           });
@@ -3555,6 +3646,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
               command: "git",
               cwd: input.cwd,
               args: ["ls-files", "--full-name", "--sparse", "-v", "-z", "--", ...scope],
+              ...limit,
               maxOutputBytes: 4_096,
               outputMode: "truncate",
               // The index can be huge; keep only the "S "/"s " records of the NUL-delimited list.
@@ -3590,6 +3682,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
               cwd: input.cwd,
               args: ["sparse-checkout", "check-rules", "-z"],
               stdin,
+              ...limit,
               maxOutputBytes: Buffer.byteLength(stdin),
               outputMode: "error",
             });
@@ -3609,9 +3702,14 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                 "--pathspec-file-nul",
               ],
               stdin: manual.map((entry) => `:(top,literal)${entry}\0`).join(""),
+              ...limit,
             });
           }
         }
+      }
+      if (input.intoNewWorktree === true) {
+        yield* resetIndex;
+        return true;
       }
       const clean = execute({
         operation,

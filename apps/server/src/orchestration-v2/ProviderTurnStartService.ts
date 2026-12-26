@@ -1408,6 +1408,20 @@ export const layer: Layer.Layer<
           return;
         }
       }
+      const { forkWorkspace } = projection.thread;
+      if (forkWorkspace !== undefined && forkWorkspace.status !== "ready") {
+        const message =
+          forkWorkspace.status === "failed"
+            ? forkWorkspace.error
+            : "The fork's worktree is not ready. Send the message again to retry.";
+        yield* settleStartFailure({
+          signal: "fork-workspace-failure",
+          title: "Couldn't prepare the fork's worktree",
+          error: new ProviderTurnStartError({ runId, cause: message }),
+          message,
+        });
+        return;
+      }
       // Compacting only rewrites the conversation. A worktree removed after its work landed stays
       // removed; the next message recreates it. Automatic compactions restore it as before, so
       // a finished thread never gets this error without anyone asking to compact.

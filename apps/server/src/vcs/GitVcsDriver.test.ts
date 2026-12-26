@@ -2387,6 +2387,103 @@ it.effect("copies a checkpoint under another name without making a commit", () =
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
+it.effect("a new worktree takes exactly a checkpoint's files and leaves its source alone", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const worktrees = yield* GitVcsDriver.GitVcsDriver;
+    const sandbox = yield* fs.makeTempDirectoryScoped({ prefix: "t3-checkpoint-fork-" });
+    const cwd = path.join(sandbox, "repo");
+    const fork = path.join(sandbox, "fork");
+    yield* fs.makeDirectory(cwd);
+    const { git, checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
+    const write = (name: string, contents: string) =>
+      fs.writeFileString(path.join(cwd, name), contents);
+    yield* write("deleted.txt", "deleted\n");
+    yield* write("run.sh", "#!/bin/sh\n");
+    yield* git(["add", "."]);
+    yield* git(["commit", "-m", "files"]);
+    yield* fs.remove(path.join(cwd, "deleted.txt"));
+    yield* fs.chmod(path.join(cwd, "run.sh"), 0o755);
+    yield* fs.symlink("run.sh", path.join(cwd, "link"));
+    yield* fs.writeFile(path.join(cwd, "untracked.bin"), new Uint8Array([0, 255, 13, 10, 0]));
+    yield* write(".gitignore", "*.log\n");
+    yield* write("forced.log", "tracked although ignored\n");
+    yield* git(["add", "--force", "forced.log"]);
+    yield* write("ignored.log", "never saved\n");
+    const readSource = Effect.gen(function* () {
+      const status = yield* git(["status", "--porcelain", "--ignored"]);
+      const head = yield* git(["rev-parse", "HEAD"]);
+      return {
+        status: status.stdout,
+        head: head.stdout,
+        index: yield* fs.readFile(path.join(cwd, ".git/index")),
+      };
+    });
+    const source = yield* readSource;
+    yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+
+    yield* worktrees.createWorktree(
+      { cwd, refName: `${checkpointRef}^1`, newRefName: "fork", path: fork },
+      { submodules: "none" },
+    );
+    const restored = { cwd: fork, checkpointRef };
+    assert.isTrue(
+      yield* driver.checkpoints.restoreCheckpoint({ ...restored, intoNewWorktree: true }),
+    );
+    yield* driver.checkpoints.keepIgnoredFiles(restored);
+
+    const forkRef = CheckpointRef.make("refs/t3/checkpoints/fork");
+    yield* driver.checkpoints.captureCheckpoint({ cwd: fork, checkpointRef: forkRef });
+    assert.equal(
+      (yield* git(["rev-parse", `${forkRef}^{tree}`])).stdout,
+      (yield* git(["rev-parse", `${checkpointRef}^{tree}`])).stdout,
+    );
+    assert.equal((yield* git(["rev-parse", "fork"])).stdout, source.head);
+    assert.isFalse(yield* fs.exists(path.join(fork, "ignored.log")));
+    assert.deepEqual(yield* readSource, source);
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.effect("removing an abandoned worktree keeps a branch that has commits", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const worktrees = yield* GitVcsDriver.GitVcsDriver;
+    const sandbox = yield* fs.makeTempDirectoryScoped({ prefix: "t3-abandoned-worktree-" });
+    const cwd = path.join(sandbox, "repo");
+    yield* fs.makeDirectory(cwd);
+    const { git } = yield* makeCheckpointFixture(driver, cwd);
+    const startCommit = (yield* git(["rev-parse", "HEAD"])).stdout.trim();
+    const abandon = Effect.fnUntraced(function* (branch: string) {
+      const worktree = path.join(sandbox, branch);
+      yield* worktrees.createWorktree(
+        { cwd, refName: "HEAD", newRefName: branch, path: worktree },
+        { submodules: "none" },
+      );
+      yield* fs.writeFileString(path.join(worktree, "file.txt"), "half restored\n");
+      return worktree;
+    });
+    const remove = (branch: string) =>
+      worktrees.removeAbandonedWorktree({ cwd, lockReason: "t3-create", branch, startCommit });
+
+    const committed = yield* abandon("committed");
+    yield* git(["-C", committed, "commit", "-am", "work"]);
+    assert.match((yield* Effect.flip(remove("committed"))).message, /has commits of its own/);
+    assert.isTrue(yield* fs.exists(path.join(committed, "file.txt")));
+
+    const unfinished = yield* abandon("unfinished");
+    yield* remove("unfinished");
+    assert.isFalse(yield* fs.exists(unfinished));
+    assert.deepEqual(
+      (yield* worktrees.listLocalBranchNames(cwd)).filter((name) => name === "unfinished"),
+      [],
+    );
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
 // A turn leaves most of a project's repositories alone, uncommitted work included.
 it.effect("copies a checkpoint only while a capture would record the same files", () =>
   Effect.gen(function* () {

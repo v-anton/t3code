@@ -4455,6 +4455,21 @@ const OrchestrationV2InternalCommand = Schema.Union([
     parentThreadId: ThreadId,
     taskId: NodeId,
   }),
+  /** Internal so no client can mark a fork's worktree ready before the fork point's files are in it. */
+  Schema.Struct({
+    type: Schema.Literal("thread.fork-workspace.update"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    update: Schema.Union([
+      Schema.Struct({ status: Schema.Literal("preparing") }),
+      Schema.Struct({ status: Schema.Literal("failed"), error: TrimmedNonEmptyString }),
+      Schema.Struct({
+        status: Schema.Literal("ready"),
+        worktreePath: NonBlankString,
+        branch: GitRefName,
+      }),
+    ]),
+  }),
   Schema.Struct({
     type: Schema.Literal("checkpoint.rollback.fail"),
     commandId: CommandId,

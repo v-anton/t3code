@@ -1,6 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+import * as Effect from "effect/Effect";
 
 describe("Spec: Thread Fork, Side Chats & Merge Back", () => {
   const story = Story.make({ name: "thread-fork", threadGroupsEnabled: true });
@@ -105,6 +107,54 @@ describe("Spec: Thread Fork, Side Chats & Merge Back", () => {
       Story.turnStarts(side, /- Command: step 0\n[\s\S]*step 256\n[\s\S]*side question/),
     );
   });
+
+  it.effect("an isolated fork starts no turn until its own worktree exists", () =>
+    Effect.gen(function* () {
+      const worktreePath = yield* checkpointWorkspace("story-isolated-fork");
+      const isolatedStory = Story.make({
+        name: "isolated-fork",
+        forkPreparations: [
+          { status: "failed", error: "Not enough disk space." },
+          { status: "failed", error: "Still not enough disk space." },
+          { status: "ready", worktreePath, branch: "isolated-fork" },
+        ],
+      });
+      const parent = Thread.ref("isolated-parent");
+      const child = Thread.ref("isolated-child");
+      yield* isolatedStory(
+        Story.runningTurn(parent, "initial exploration"),
+        Story.emit(Provider.turnCompleted(parent)),
+
+        Story.when(Thread.fork(parent, child, { workspace: "isolated" })),
+        Story.projection(child, (p) => assert.equal(p.thread.forkWorkspace?.status, "failed")),
+
+        // A message tries the worktree again. No provider call follows a failed try.
+        Story.when(Thread.send(child, "try alternative approach")),
+        Story.runs(child, ["failed"]),
+        Story.projection(child, (p) => {
+          assert.isTrue(
+            p.turnItems.some(
+              (item) =>
+                item.type === "error" && /Still not enough disk space\./.test(item.failure.message),
+            ),
+          );
+        }),
+
+        Story.when(Thread.send(child, "try once more")),
+        Story.call(Provider.forkThread, { threadId: child }),
+        Story.succeed(Provider.forkThread),
+        Story.call(Provider.startTurn, { threadId: child, cwd: worktreePath }),
+        Story.succeed(Provider.startTurn),
+        Story.emit(Provider.turnRunning(child)),
+        Story.emit(Provider.turnCompleted(child)),
+        Story.runs(child, ["failed", "completed"]),
+        Story.projection(child, (p) => {
+          assert.deepEqual(p.thread.forkWorkspace, { status: "ready" });
+          assert.isTrue(p.checkpointScopes.every((scope) => scope.cwd === worktreePath));
+        }),
+      );
+    }),
+  );
 
   it.effect("leaves PR watching on the parent when a thread is forked", () => {
     const parent = Thread.ref("fork-pr-parent");

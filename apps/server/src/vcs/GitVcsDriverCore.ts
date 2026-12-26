@@ -10951,7 +10951,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     );
     const lockReason =
       addHelp && `${addHelp.stdout}\n${addHelp.stderr}`.includes("--reason")
-        ? `t3-create-${yield* random.uuidV4()}`
+        ? (options?.lockReason ?? `t3-create-${yield* random.uuidV4()}`)
         : undefined;
 
     const checkoutRef = newRefName ?? input.refName;
@@ -11961,6 +11961,49 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     );
   });
 
+  const removeAbandonedWorktree: GitVcsDriver.GitVcsDriver["Service"]["removeAbandonedWorktree"] =
+    Effect.fn("removeAbandonedWorktree")(function* (input) {
+      const failure = (detail: string, cause?: unknown) =>
+        new GitCommandError({
+          operation: "GitVcsDriver.removeAbandonedWorktree",
+          command: "git worktree remove",
+          cwd: input.cwd,
+          detail,
+          cause,
+        });
+      // The dead process's Git can outlive it and still be writing files into the folder.
+      const whileWritten = <A, E>(removal: Effect.Effect<A, E>) =>
+        Effect.retry(removal, { times: 6, schedule: Schedule.exponential("200 millis") });
+      yield* releaseWorktreeRegistration(
+        input.cwd,
+        readGitCommonDir(input.cwd),
+        input.lockReason,
+        true,
+      ).pipe(
+        whileWritten,
+        Effect.catchTags({ PlatformError: (cause) => failure(cause.message, cause) }),
+      );
+      const branch = yield* executeGit(
+        "GitVcsDriver.removeAbandonedWorktree",
+        input.cwd,
+        ["rev-parse", "--verify", "--quiet", `refs/heads/${input.branch}`],
+        { allowNonZeroExit: true },
+      );
+      if (branch.exitCode !== 0) return;
+      if (branch.stdout.trim() !== input.startCommit) {
+        return yield* failure(
+          `Branch "${input.branch}" already exists and has commits of its own.`,
+        );
+      }
+      const worktreePath = yield* readBranchWorktree(input.cwd, input.branch);
+      if (worktreePath) {
+        yield* removeWorktree({ cwd: input.cwd, path: worktreePath, force: true }).pipe(
+          whileWritten,
+        );
+      }
+      yield* deleteLocalBranch({ cwd: input.cwd, refName: input.branch, force: true });
+    });
+
   const renameBranch: GitVcsDriver.GitVcsDriver["Service"]["renameBranch"] = Effect.fn(
     "renameBranch",
   )(function* (input) {
@@ -12476,6 +12519,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }),
     pruneWorktrees: Effect.fnUntraced(function* (input) {
       return yield* withListRefsInvalidation(input.cwd, pruneWorktrees(input));
+    }),
+    removeAbandonedWorktree: Effect.fnUntraced(function* (input) {
+      return yield* withListRefsInvalidation(input.cwd, removeAbandonedWorktree(input));
     }),
     deleteLocalBranch: Effect.fnUntraced(function* (input) {
       return yield* withListRefsInvalidation(input.cwd, deleteLocalBranch(input));

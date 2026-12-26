@@ -43,6 +43,8 @@ export interface RestoreCheckpointInput {
   readonly currentCheckpointRef?: CheckpointRef;
   /** Read-only workspace probe collected under the same lock by `prepareRestore`. */
   readonly prepared?: VcsPreparedRestore;
+  /** `cwd` was just created for this checkpoint, so there is nothing to clean. */
+  readonly intoNewWorktree?: boolean;
 }
 
 export interface DiffCheckpointsInput {
@@ -107,6 +109,10 @@ export class CheckpointStore extends Context.Service<
     readonly copyCheckpointRef: VcsCheckpointOps["copyCheckpointRef"];
 
     readonly copyCheckpointRefIfUnchanged: VcsCheckpointOps["copyCheckpointRefIfUnchanged"];
+
+    readonly readForkPoint: VcsCheckpointOps["readForkPoint"];
+
+    readonly keepIgnoredFiles: VcsCheckpointOps["keepIgnoredFiles"];
 
     readonly prepareRestore: (
       input: VcsPrepareRestoreInput,
@@ -208,6 +214,20 @@ export const make = Effect.gen(function* () {
     return yield* checkpoints.copyCheckpointRef(input);
   });
 
+  const readForkPoint: CheckpointStore["Service"]["readForkPoint"] = Effect.fn(
+    "CheckpointStore.readForkPoint",
+  )(function* (input) {
+    const checkpoints = yield* resolveCheckpoints(input.cwd);
+    return yield* checkpoints.readForkPoint(input);
+  });
+
+  const keepIgnoredFiles: CheckpointStore["Service"]["keepIgnoredFiles"] = Effect.fn(
+    "CheckpointStore.keepIgnoredFiles",
+  )(function* (input) {
+    const checkpoints = yield* resolveCheckpoints(input.cwd);
+    return yield* checkpoints.keepIgnoredFiles(input);
+  });
+
   const copyCheckpointRefIfUnchanged: CheckpointStore["Service"]["copyCheckpointRefIfUnchanged"] =
     Effect.fn("CheckpointStore.copyCheckpointRefIfUnchanged")(function* (input) {
       const checkpoints = yield* resolveCheckpoints(input.cwd);
@@ -271,6 +291,8 @@ export const make = Effect.gen(function* () {
     hasCheckpointRef,
     copyCheckpointRef,
     copyCheckpointRefIfUnchanged,
+    readForkPoint,
+    keepIgnoredFiles,
     prepareRestore,
     restoreCheckpoint,
     saveIndex,

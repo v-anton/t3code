@@ -155,6 +155,7 @@ export class GitWorkflowService extends Context.Service<
     ) => Effect.Effect<string | null, GitCommandError>;
     readonly removeWorktree: GitVcsDriver.GitVcsDriver["Service"]["removeWorktree"];
     readonly pruneWorktrees: GitVcsDriver.GitVcsDriver["Service"]["pruneWorktrees"];
+    readonly removeAbandonedWorktree: GitVcsDriver.GitVcsDriver["Service"]["removeAbandonedWorktree"];
     readonly deleteLocalBranch: (
       input: GitVcsDriver.GitDeleteLocalBranchInput,
     ) => Effect.Effect<void, GitCommandError>;
@@ -620,6 +621,13 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
         Effect.andThen(git.pruneWorktrees(input)),
       );
     }),
+    removeAbandonedWorktree: Effect.fn("GitWorkflowService.removeAbandonedWorktree")(
+      function (input) {
+        return ensureGitCommand("GitWorkflowService.removeAbandonedWorktree", input.cwd).pipe(
+          Effect.andThen(git.removeAbandonedWorktree(input)),
+        );
+      },
+    ),
     deleteLocalBranch: Effect.fn("GitWorkflowService.deleteLocalBranch")(function (input) {
       return ensureGitCommand("GitWorkflowService.deleteLocalBranch", input.cwd).pipe(
         Effect.andThen(git.deleteLocalBranch(input)),
