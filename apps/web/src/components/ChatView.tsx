@@ -3584,10 +3584,9 @@ export default function ChatView(props: ChatViewProps) {
   const sendSideChatStable = useStableCallback(sideChat.open);
   const canForkInView = !embedded || sideThreadKind === "side-chat";
   const forkContext = {
-    isolatedThreadForks: serverConfig?.environment.capabilities.isolatedThreadForks,
-    isGitRepo: knownIsGitRepo,
+    config: serverConfig,
+    isGitRepo: activeThread?.worktreePath === null ? knownIsGitRepo : undefined,
     project: activeProject,
-    scratchWorkspaceRoot: serverConfig?.scratchWorkspaceRoot,
     checkpointScopes,
   };
   const forkOpensMenu = forkWorkspaceChoices({ ...forkContext, source: activeThread }).length > 1;

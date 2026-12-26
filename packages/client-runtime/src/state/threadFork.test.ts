@@ -3,10 +3,12 @@ import { describe, expect, it } from "vite-plus/test";
 import { forkWorkspaceChoices } from "./threadFork.ts";
 
 const supported = {
-  isolatedThreadForks: true,
+  config: {
+    environment: { capabilities: { isolatedThreadForks: true } },
+    scratchWorkspaceRoot: "/scratch",
+  },
   isGitRepo: true,
   project: { workspaceRoot: "/repo" },
-  scratchWorkspaceRoot: "/scratch",
   source: { worktreePath: null, lineage: {} },
   checkpointScopes: [{}],
 };
@@ -19,9 +21,19 @@ describe("forkWorkspaceChoices", () => {
     ).toEqual(["isolated", "shared"]);
   });
 
+  it("never shares the checkout unasked while something is still loading", () => {
+    const source = { worktreePath: "/repo-wt", lineage: {} };
+    for (const unknown of [{ config: null }, { isGitRepo: undefined }, { project: null }]) {
+      expect(forkWorkspaceChoices({ ...supported, source, ...unknown })).toEqual([
+        "isolated",
+        "shared",
+      ]);
+    }
+  });
+
   it.each([
-    ["an older server", { isolatedThreadForks: undefined }],
-    ["a folder not known to be a Git repository", { isGitRepo: undefined }],
+    ["an older server", { config: { environment: { capabilities: {} } } }],
+    ["a folder that is not a Git repository", { isGitRepo: false }],
     ["Scratch", { project: { workspaceRoot: "/scratch" } }],
     ["a task folder", { project: { workspaceRoot: "/repo", trackedFolders: [{ path: "../b" }] } }],
     ["a thread with nested repositories", { checkpointScopes: [{ repositoryPath: "/repo/sub" }] }],
