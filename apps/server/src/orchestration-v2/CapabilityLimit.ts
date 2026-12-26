@@ -18,6 +18,7 @@ import {
   type CapabilityCeiling,
 } from "@t3tools/shared/capabilityProfile";
 import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
 import type * as Ref from "effect/Ref";
 
 /** An agent whose T3 tools a profile limits, for as long as one of its calls runs. */
@@ -42,6 +43,25 @@ export const CapabilityLimit = Context.Reference<CapabilityLimitValue | undefine
   "t3/orchestration-v2/CapabilityLimit",
   { defaultValue: () => undefined },
 );
+
+/**
+ * Runs `effect` within `profiles` too, as when an agent asks for them on a thread it starts: a
+ * retried key can land on one whose user has lifted them since.
+ */
+export const alsoWithinProfiles =
+  (profiles: CapabilityProfiles | undefined) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+    profiles === undefined || profiles.length === 0
+      ? effect
+      : Effect.flatMap(CapabilityLimit, (caller) =>
+          Effect.provideService(effect, CapabilityLimit, {
+            ...caller,
+            ceiling: [
+              ...(caller?.ceiling ?? []),
+              ...profiles.map((profile) => ({ source: "thread" as const, profile })),
+            ],
+          }),
+        );
 
 /** Every profile a thread is under right now. */
 export const capabilityCeilingOf = (
@@ -80,7 +100,7 @@ export const targetCapabilityRefusal = (
 ): string | undefined =>
   capabilityCeilingWithin(target, caller.ceiling)
     ? undefined
-    : `Thread ${threadId} can use T3 tools that this thread's profile does not allow, so this thread cannot act on it. Work in this thread, start a thread of your own, or tell the user what you needed.`;
+    : `Thread ${threadId} can use T3 tools that this call's T3 tool profile does not allow, so the call cannot act on it. Work in this thread, start a thread of your own, or tell the user what you needed.`;
 
 const ELSEWHERE =
   "This thread's T3 tool profile keeps it to its own workspace, so the threads it starts work there or in a new worktree of the same project. Leave out the project and worktree, or tell the user what you needed.";

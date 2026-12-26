@@ -40,11 +40,15 @@ export interface CapabilityLimit {
 /** Every limit must allow a call. Empty means no profile applies. */
 export type CapabilityCeiling = ReadonlyArray<CapabilityLimit>;
 
-/**
- * The result a run was asked for goes through `t3_submit_output`, so no profile can take it away.
- * The other two only find tools and pass calls on, and each tool they reach is decided by itself.
- */
-const NEVER_DENIED: ReadonlySet<string> = new Set(["t3_submit_output", "tool_search", "tool_call"]);
+const NEVER_DENIED: ReadonlySet<string> = new Set([
+  // The result a run was asked for goes through it, so no profile can take it away.
+  "t3_submit_output",
+  // These only find tools and pass calls on, and each tool they reach is decided by itself.
+  "tool_search",
+  "tool_call",
+  // No agent has it. A link calls it to put a thread its user moved here back under its profiles.
+  "t3_thread_import",
+]);
 
 const REVIEWER = ["read", "own-thread"] as const satisfies ReadonlyArray<ToolEffect>;
 const IMPLEMENTER = [

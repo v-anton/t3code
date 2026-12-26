@@ -235,6 +235,9 @@ const make = Effect.gen(function* () {
           modelSelection,
           runtimeMode: input.launch?.runtimeMode ?? defaults.defaultRuntimeMode,
           interactionMode: input.launch?.interactionMode ?? "default",
+          ...(input.launch?.capabilityProfile === undefined
+            ? {}
+            : { capabilityProfiles: [input.launch.capabilityProfile] }),
           workspaceStrategy: input.launch?.workspace ?? { type: "root" },
           initialMessage: { messageId, text: input.prompt, attachments: [], ...outputSchema },
           createdBy: "system",

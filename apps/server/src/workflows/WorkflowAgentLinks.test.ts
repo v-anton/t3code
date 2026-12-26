@@ -51,7 +51,7 @@ const peerLinksLayer = (disabledByOrg?: string) => {
     Layer.provide(config),
     Layer.provide(node),
   );
-  return PeerLinks.layer.pipe(
+  const links = PeerLinks.layer.pipe(
     Layer.provide(
       Layer.succeed(PeerNameLookup.Resolver, {
         lookup: () => Promise.resolve([]),
@@ -66,6 +66,7 @@ const peerLinksLayer = (disabledByOrg?: string) => {
     Layer.provide(node),
     Layer.orDie,
   );
+  return Layer.merge(links, settings.pipe(Layer.orDie));
 };
 
 const decodeAnswer = <S extends Schema.Decoder<unknown>>(schema: S, value: unknown) =>

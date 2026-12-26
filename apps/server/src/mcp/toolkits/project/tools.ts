@@ -8,6 +8,7 @@ import {
   RunId,
   ProjectId,
 } from "@t3tools/contracts/baseSchemas";
+import { CapabilityProfile } from "@t3tools/contracts/capabilityProfile";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   OrchestrationV2DelegatedFrom,
@@ -216,6 +217,9 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     modelSelection: Schema.optional(OrchestratorMcpModelSelection),
     runtimeMode: Schema.optional(RuntimeMode),
     interactionMode: Schema.optional(ProviderInteractionMode),
+    capabilityProfile: Schema.optional(
+      CapabilityProfile.annotate({ description: "As in `delegate_task`. Only if the user asks." }),
+    ),
     workspaceStrategy: Schema.optional(
       ThreadLaunchWorkspaceStrategy.annotate({
         description:

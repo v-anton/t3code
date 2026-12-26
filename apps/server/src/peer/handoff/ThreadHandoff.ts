@@ -44,7 +44,9 @@ import { ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
 import * as CommandReceiptStore from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import { importedThreadId } from "../../orchestration-v2/ThreadImportService.ts";
+import { capabilityCeilingOf, UNREADABLE_CEILING } from "../../orchestration-v2/CapabilityLimit.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
+import * as ServerSettings from "../../serverSettings.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
@@ -235,6 +237,7 @@ const make = Effect.gen(function* () {
   const crypto = yield* Digest.Digest;
   const forwarding = yield* PeerForwarding.PeerForwarding;
   const links = yield* PeerLinks.PeerLinks;
+  const serverSettings = yield* ServerSettings.ServerSettingsService;
   const git = yield* HandoffGit.HandoffGit;
   const taskFolders = yield* TaskFolders.TaskFolders;
   const httpClient = yield* HttpClient.HttpClient;
@@ -260,6 +263,21 @@ const make = Effect.gen(function* () {
     client: undefined,
     capabilities: new Set(["orchestration"]),
     issuedAt: 0,
+  });
+
+  /** The import there puts the thread back under every profile it is under here. */
+  const profiledScopeFor = Effect.fn("ThreadHandoff.profiledScopeFor")(function* (
+    thread: OrchestrationV2AppThread,
+  ) {
+    const ceilingOf = yield* Effect.gen(function* () {
+      if (yield* serverSettings.hidesCapabilityProfile ?? Effect.succeed(false)) {
+        return () => UNREADABLE_CEILING;
+      }
+      const settings = yield* serverSettings.getSettings;
+      return (target: Parameters<typeof capabilityCeilingOf>[0]) =>
+        capabilityCeilingOf(target, settings, serverSettings.managedPolicy);
+    }).pipe(Effect.orElseSucceed(() => () => UNREADABLE_CEILING));
+    return { ...scopeFor(thread), profiled: { ceiling: ceilingOf(thread), ceilingOf } };
   });
 
   const setHandoff = (
@@ -678,7 +696,7 @@ const make = Effect.gen(function* () {
     };
     let uncertain = handoff.confirmingImport === true;
     if (uncertain) recovering.set(threadId, recovery);
-    const scope = scopeFor(thread);
+    const scope = yield* profiledScopeFor(thread);
     let replaceBundle = false;
     const attempt = Effect.gen(function* () {
       const projectId =

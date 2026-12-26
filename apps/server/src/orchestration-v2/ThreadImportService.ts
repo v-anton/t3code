@@ -25,6 +25,7 @@ import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
+import { CapabilityLimit, inheritedProfiles } from "./CapabilityLimit.ts";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ImportedHistory from "./importedHistory.ts";
@@ -144,6 +145,7 @@ const make = Effect.gen(function* () {
         let landed = existing;
         let workspace: ImportedWorkspace | undefined;
         if (existing === null) {
+          const caller = yield* CapabilityLimit;
           workspace = input.workspace === undefined ? undefined : yield* input.workspace(threadId);
           const now = yield* DateTime.now;
           const thread: OrchestrationV2AppThread = {
@@ -168,6 +170,9 @@ const make = Effect.gen(function* () {
               ? { movedSubagentBranches: input.subagentBranches.map(({ branch }) => branch) }
               : {}),
             ...(input.linkOrigin === undefined ? {} : { linkOrigin: input.linkOrigin }),
+            // The move carries the profiles the thread was under. This write goes past the
+            // orchestrator, which stamps every other thread a call creates.
+            ...(caller === undefined ? {} : { capabilityProfiles: inheritedProfiles(caller) }),
             lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
             forkedFrom: null,
             createdAt: now,

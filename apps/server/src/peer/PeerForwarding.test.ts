@@ -678,7 +678,7 @@ it.effect("an agent here works on a linked environment's threads within its own 
           environmentId: box.environmentId,
           tool,
           arguments: tool === "t3_thread_list" ? { projectId: boxProject } : {},
-          limits: { runtimeMode: "auto", interactionMode: "default" },
+          limits: { runtimeMode: "auto", interactionMode: "default", ceiling: [] },
           success,
         });
       const full = yield* overLink(

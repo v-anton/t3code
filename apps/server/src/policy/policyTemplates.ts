@@ -74,6 +74,12 @@ const policies = (): ReadonlyArray<Policy> => [
     ],
   },
   {
+    id: "CapabilityProfile",
+    title: "Broadest T3 tool profile (JSON)",
+    help: 'Which of T3 Code\'s own tools agents and MCP clients may use, as the "limits.capabilityProfile" object of a T3 Code policy: "preset" (reviewer, implementer or deployer), "allow" and "deny" lists of tools or toolkits, and "paths".\n\nExample: {"preset": "implementer", "deny": ["devices"]}\n\nIt does not limit an agent\'s shell, its built-in tools or other MCP servers, so it is not a sandbox.\n\nDisabled or Not Configured: no restriction.',
+    elements: [{ kind: "text", name: "CapabilityProfile", label: "Profile JSON", json: true }],
+  },
+  {
     id: "Clients",
     title: "Allowed clients",
     help: "What may connect to T3 Code on this machine.\n\nWithout Remote, T3 Code only listens on this machine, does not create pairing links, signs out devices that paired earlier, and turns T3 Connect off. Check at least one client.\n\nDisabled or Not Configured: no restriction.",

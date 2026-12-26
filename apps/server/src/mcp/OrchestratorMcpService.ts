@@ -135,6 +135,7 @@ import {
   delegatedTaskReportRuns,
   monitorUpdateRunIds,
 } from "@t3tools/provider-core/server/subagentProjection";
+import { alsoWithinProfiles } from "../orchestration-v2/CapabilityLimit.ts";
 import {
   DispatchModeLimit,
   type DispatchModeRefusal,
@@ -189,6 +190,7 @@ import {
   isLiveCallerShell,
   launchCommandId,
   readableDelegatedTaskId,
+  requestedProfiles,
   targetRequired,
   threadNotFound,
   validateThreadWaitTimeoutMs,
@@ -3685,6 +3687,7 @@ const make = Effect.gen(function* () {
           ...(parent.thread.worktreePath === null ? yield* childRepositories() : {}),
         };
       }
+      const profiles = yield* requestedProfiles(input.capabilityProfile);
       const parentNodeId = parentRun.rootNodeId;
       // The command commits the child's preparing run, which only this call
       // prepares, so a caller that goes away must not stop it in between.
@@ -3707,6 +3710,7 @@ const make = Effect.gen(function* () {
               modelSelection: target.modelSelection,
               runtimeMode,
               interactionMode,
+              ...profiles,
               ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
               // Async delegations wake the parent on every child terminal; wait
               // delegations deliver through the blocking tool call until `awaitTask`
@@ -4053,6 +4057,7 @@ const make = Effect.gen(function* () {
                 request.interactionMode,
               );
               yield* assertTargetEnabledForProject(parent, commandId, target);
+              const profiles = yield* requestedProfiles(request.capabilityProfile);
               const title = threadTitle({
                 parentTitle: parent.thread.title,
                 prompt: request.prompt,
@@ -4085,6 +4090,7 @@ const make = Effect.gen(function* () {
                   modelSelection: target.modelSelection,
                   runtimeMode,
                   interactionMode,
+                  ...profiles,
                   branch: parent.thread.branch,
                   worktreePath: parent.thread.worktreePath,
                   ...(parent.thread.toolOverrides === undefined
@@ -4137,6 +4143,7 @@ const make = Effect.gen(function* () {
                       interactionMode: currentParent.interactionMode,
                       refused,
                     }),
+                    alsoWithinProfiles(profiles.capabilityProfiles),
                     Effect.mapError((error) =>
                       error._tag === "ThreadManagementProviderInstanceDisabledError"
                         ? threadManagementFailure(error)

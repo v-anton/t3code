@@ -36,22 +36,20 @@ const CapabilityNames = Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLen
  */
 export const CapabilityProfile = Schema.Struct({
   preset: Schema.optional(CapabilityPreset),
-  allow: Schema.optional(
-    CapabilityNames.annotate({
-      description:
-        "T3 tools or toolkits to add to the preset, or without one the only ones allowed.",
-    }),
-  ),
-  deny: Schema.optional(
-    CapabilityNames.annotate({ description: "T3 tools or toolkits to refuse. Beats allow." }),
-  ),
-  paths: Schema.optional(
-    Schema.Literal("workspace").annotate({
-      description: "T3 tools open files only inside the thread's worktree or project folder.",
-    }),
-  ),
+  /** T3 tools or toolkits to add to the preset, or without one the only ones allowed. */
+  allow: Schema.optional(CapabilityNames),
+  /** T3 tools or toolkits to refuse. Beats `allow`. */
+  deny: Schema.optional(CapabilityNames),
+  /** T3 tools open files only inside the thread's worktree or project folder. */
+  paths: Schema.optional(Schema.Literal("workspace")),
 });
 export type CapabilityProfile = typeof CapabilityProfile.Type;
+
+/** How `delegate_task` asks for a profile on its child. Other tools that start threads refer to it. */
+export const RequestedCapabilityProfile = CapabilityProfile.annotate({
+  description:
+    "Omit unless the user asks to limit its T3 tools. Narrows yours, never widens. reviewer reads and reports; implementer adds threads, browser and devices; deployer adds PRs, CI and issues. allow/deny name T3 tools or toolkits. Shell and native tools stay unlimited: not a sandbox.",
+});
 
 /** What an unreadable profile decodes to: it allows nothing, so a limit is never lost to a bad value. */
 export const UNREADABLE_CAPABILITY_PROFILE: CapabilityProfile = { allow: [] };

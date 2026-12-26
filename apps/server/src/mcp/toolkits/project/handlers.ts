@@ -64,6 +64,7 @@ import {
   loadCaller,
   newCommandId,
   readCaller,
+  requestedProfiles,
   resolveProjectId,
   unavailable,
 } from "../../threadAccess.ts";
@@ -673,6 +674,7 @@ const launchesThread = McpToolAccess.startsThreads(
         });
       }
       const launchedFrom = McpInvocationContext.callerThread(scope);
+      const profiles = yield* requestedProfiles(input.capabilityProfile);
       const result = yield* ThreadMessageIntake.launchThread({
         commandId,
         threadId,
@@ -684,6 +686,7 @@ const launchesThread = McpToolAccess.startsThreads(
         modelSelection,
         runtimeMode: startedRuntimeMode,
         interactionMode,
+        ...profiles,
         // A worker gets its caller's tools as they are now; later changes stay with the caller.
         ...(caller?.toolOverrides === undefined ? {} : { toolOverrides: caller.toolOverrides }),
         workspaceStrategy: strategy ?? { type: "root" },

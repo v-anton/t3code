@@ -12,6 +12,7 @@ import {
   isWindowsDrivePath,
   normalizeProjectPathForComparison,
 } from "@t3tools/shared/path";
+import type { CapabilityCeiling } from "@t3tools/shared/capabilityProfile";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -22,6 +23,7 @@ import type * as Schema from "effect/Schema";
 import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import {
   type AgentResult,
   type AgentTurn,
@@ -57,6 +59,11 @@ type Service = WorkflowAgents["Service"];
 export const make = Effect.gen(function* () {
   const peers = yield* PeerMcpClient.PeerMcpClient;
   const links = yield* PeerLinks.PeerLinks;
+  // The organization's profile holds every agent a run here starts, so it goes along.
+  const organization = (yield* ServerSettings.ServerSettingsService).managedPolicy?.limits
+    ?.capabilityProfile;
+  const ceiling: CapabilityCeiling =
+    organization === undefined ? [] : [{ source: "organization", profile: organization }];
 
   const callPeer = <S extends Schema.Decoder<unknown>>(
     environment: string,
@@ -68,7 +75,7 @@ export const make = Effect.gen(function* () {
       environmentId: environment as EnvironmentId,
       tool,
       arguments: args,
-      limits: LIMITS,
+      limits: { ...LIMITS, ceiling },
       success,
     });
 
@@ -231,6 +238,9 @@ export const make = Effect.gen(function* () {
         ...(input.launch?.interactionMode === undefined
           ? {}
           : { interactionMode: input.launch.interactionMode }),
+        ...(input.launch?.capabilityProfile === undefined
+          ? {}
+          : { capabilityProfile: input.launch.capabilityProfile }),
         ...(input.launch?.workspace === undefined
           ? {}
           : { workspaceStrategy: input.launch.workspace }),

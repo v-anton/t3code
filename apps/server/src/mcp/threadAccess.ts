@@ -3,6 +3,7 @@ import type {
   ProjectionRecordFilter,
 } from "../orchestration-v2/ProjectionStore.ts";
 import { CommandId, EnvironmentId, ThreadId, type ProjectId } from "@t3tools/contracts/baseSchemas";
+import { type CapabilityProfile, CapabilityToolkit } from "@t3tools/contracts/capabilityProfile";
 import {
   isProviderNativeSubagentThread,
   type OrchestrationV2ThreadShell,
@@ -23,7 +24,7 @@ import {
   threadLinkCandidates,
   threadLinkRefs,
 } from "@t3tools/shared/threadLinks";
-import type { CapabilityCeiling } from "@t3tools/shared/capabilityProfile";
+import { type CapabilityCeiling, unknownCapabilityNames } from "@t3tools/shared/capabilityProfile";
 import { hasPendingBackgroundSubagent } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -282,6 +283,21 @@ export const assertTargetUnderProfile = (
     ? Effect.void
     : Effect.fail(new OrchestratorMcpFailure({ code: "capability_denied", message }));
 };
+
+/** The profile a caller asks for on a thread it starts, as that thread stores it. */
+export const requestedProfiles = Effect.fnUntraced(function* (
+  profile: CapabilityProfile | undefined,
+) {
+  if (profile === undefined) return {};
+  const unknown = unknownCapabilityNames(profile);
+  if (unknown.length > 0) {
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message: `capabilityProfile names no T3 tool or toolkit: ${unknown.join(", ")}. Use a tool's exact name, or a toolkit: ${CapabilityToolkit.literals.join(", ")}.`,
+    });
+  }
+  return { capabilityProfiles: [profile] };
+});
 
 /** Sends refuse provider-run subagents before any dispatch or claim, so the refusal can name the parent. */
 export const assertSendableThread = (

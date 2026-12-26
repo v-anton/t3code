@@ -1,4 +1,6 @@
 // The steps that involve someone else: an agent that returns data, and a person who answers.
+import { CapabilityProfile } from "@t3tools/contracts/capabilityProfile";
+import { unknownCapabilityNames } from "@t3tools/shared/capabilityProfile";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -84,6 +86,7 @@ const AGENT_OPTIONS = [
   "workspace",
   "runtimeMode",
   "interactionMode",
+  "capabilityProfile",
 ];
 
 // What only shapes a new thread: a continued one keeps its project, machine, model and modes.
@@ -95,6 +98,7 @@ const NEW_THREAD_OPTIONS = [
   "workspace",
   "runtimeMode",
   "interactionMode",
+  "capabilityProfile",
 ] as const;
 
 /** What the engine needs to see one turn of an agent step through to its end. */
@@ -198,6 +202,23 @@ const Opened = Schema.Union([AgentResult, Schema.Struct({ ending: Schema.Literal
 const decodeTurnEnd = Schema.decodeUnknownEffect(Schema.toCodecJson(TurnEnd));
 const encodeWatch = Schema.encodeEffect(Schema.toCodecJson(TurnWatch));
 
+const decodeProfile = Schema.decodeUnknownResult(CapabilityProfile);
+
+/** Workflow files run without a type check, and a misspelt profile must stop the step, not weaken it. */
+const stepProfile = (name: string, value: unknown) => {
+  const profile = decodeProfile(value, { onExcessProperty: "error" });
+  const problem = Result.isFailure(profile)
+    ? profile.failure.message
+    : unknownCapabilityNames(profile.success)
+        .map((unknown) => `"${unknown}" is no T3 tool or toolkit`)
+        .join(", ");
+  return problem === "" && Result.isSuccess(profile)
+    ? Effect.succeed(profile.success)
+    : Effect.die(
+        new Error(`agent("${name}") has a \`capabilityProfile\` it cannot use: ${problem}`),
+      );
+};
+
 const attempt = Effect.fn("workflow.agent")(function* <A, I>(
   name: string,
   options: AgentOptions<A, I>,
@@ -235,15 +256,21 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
     threadId: turn.threadId,
     ...(turn.environment === undefined ? {} : { environment: turn.environment }),
   });
+  const capabilityProfile =
+    options.capabilityProfile === undefined
+      ? undefined
+      : yield* stepProfile(name, options.capabilityProfile);
   const launch: AgentLaunch | undefined =
     options.workspace === undefined &&
     options.runtimeMode === undefined &&
-    options.interactionMode === undefined
+    options.interactionMode === undefined &&
+    capabilityProfile === undefined
       ? undefined
       : {
           workspace: options.workspace,
           runtimeMode: options.runtimeMode,
           interactionMode: options.interactionMode,
+          capabilityProfile,
         };
   // What the agent's thread touches, its issue and the pull requests it links, is this step's.
   const touches = stepReferences(run.store, run.runId, name);

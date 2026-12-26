@@ -105,7 +105,7 @@ const probeThrough = Effect.fn(function* (
     environmentId: box.environmentId,
     tool: "probe",
     arguments: {},
-    limits: { runtimeMode: "approval-required", interactionMode: "plan" },
+    limits: { runtimeMode: "approval-required", interactionMode: "plan", ceiling: [] },
     success: Result,
   });
 });
@@ -147,7 +147,7 @@ it.effect("reuses an initialized session before its first call finishes", () =>
           environmentId: box.environmentId,
           tool: "hold",
           arguments: {},
-          limits: { runtimeMode: "full-access", interactionMode: "default" },
+          limits: { runtimeMode: "full-access", interactionMode: "default", ceiling: [] },
           success: Result,
         })
         .pipe(Effect.forkScoped);
@@ -158,7 +158,7 @@ it.effect("reuses an initialized session before its first call finishes", () =>
           environmentId: box.environmentId,
           tool: "probe",
           arguments: {},
-          limits: { runtimeMode: "approval-required", interactionMode: "plan" },
+          limits: { runtimeMode: "approval-required", interactionMode: "plan", ceiling: [] },
           success: Result,
         }),
       ).toEqual({ modes: "approval-required/plan" });
@@ -190,7 +190,7 @@ it.effect("keeps the expiry the peer answers with, so a used link outlives its f
         environmentId: box.environmentId,
         tool: "probe",
         arguments: {},
-        limits: { runtimeMode: "full-access", interactionMode: "default" },
+        limits: { runtimeMode: "full-access", interactionMode: "default", ceiling: [] },
         success: Result,
       });
       const storedExpiry = links

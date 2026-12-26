@@ -54,6 +54,7 @@ export const descriptorOf = (
   capabilities: {
     repositoryIdentity: true,
     mcpModeLimitHeader: true,
+    mcpCapabilityProfileHeader: true,
     linkFence: true,
     ...capabilities,
   },
