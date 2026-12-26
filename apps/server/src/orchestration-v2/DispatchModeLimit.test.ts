@@ -1,10 +1,14 @@
 import { assert, it } from "@effect/vitest";
 import { CommandId, EventId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import type { CapabilityProfile } from "@t3tools/contracts/capabilityProfile";
+import {
+  CAPABILITY_PROFILES_MAX,
+  type CapabilityProfile,
+} from "@t3tools/contracts/capabilityProfile";
 import type { OrchestrationV2ServerCommand } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -412,6 +416,16 @@ it.layer(layerWithProfiles)("CapabilityLimit", (it) => {
           assert.deepEqual(yield* profilesOf(threadId), [stored], threadId);
         }
       }
+
+      const crowdedId = ThreadId.make("thread:profiled-crowded");
+      const capabilityProfiles = Array.from({ length: CAPABILITY_PROFILES_MAX }, (_, index) => ({
+        deny: [`tool_${index}`],
+      }));
+      const crowded = yield* orchestrator
+        .dispatch(threadCreate(crowdedId, { capabilityProfiles }))
+        .pipe(under(implementer), Effect.exit);
+      assert.isTrue(Exit.isFailure(crowded));
+      assert.isNull(yield* projections.getThreadShell(crowdedId));
 
       const parentId = ThreadId.make("thread:profiled-parent");
       yield* orchestrator.dispatch(

@@ -192,6 +192,7 @@ import {
   isLiveCallerShell,
   launchCommandId,
   readableDelegatedTaskId,
+  assertStartedProfiles,
   requestedProfiles,
   targetRequired,
   threadNotFound,
@@ -261,6 +262,19 @@ export interface OrchestratorMcpServiceShape {
     scope: McpInvocationScope,
     taskId: NodeId,
   ) => Effect.Effect<{ readonly elsewhere?: true }, OrchestratorMcpFailure>;
+  /** Whether the caller's own limits let `delegateTask` or `createThreads` start this. */
+  readonly assertStartable: (
+    scope: McpInvocationScope,
+    input: Pick<
+      OrchestratorMcpDelegateTaskInput,
+      "capabilityProfile" | "runtimeMode" | "interactionMode" | "target"
+    >,
+  ) => Effect.Effect<void, OrchestratorMcpFailure>;
+  /** Whether `updateScheduledTask` and `deleteScheduledTask` may change this task. */
+  readonly assertScheduledTaskEditable: (
+    scope: McpInvocationScope,
+    scheduledTaskId: ScheduledTask["id"],
+  ) => Effect.Effect<void, OrchestratorMcpFailure>;
   /** Whether `interruptThread` may stop this thread and every task under it. */
   readonly assertStoppable: (
     scope: McpInvocationScope,
@@ -3114,6 +3128,12 @@ const make = Effect.gen(function* () {
         };
       },
     ),
+    assertScheduledTaskEditable: Effect.fn("OrchestratorMcpService.assertScheduledTaskEditable")(
+      function* (scope, scheduledTaskId) {
+        const { limits } = yield* loadCaller(scope, []);
+        yield* loadScheduledTask(scheduledTaskId, limits);
+      },
+    ),
     updateScheduledTask: Effect.fn("OrchestratorMcpService.updateScheduledTask")(
       function* (scope, input) {
         const { parent, limits } = yield* loadCaller(scope, ["runs"]);
@@ -3574,6 +3594,27 @@ const make = Effect.gen(function* () {
           maxBatchThreads: 20,
         },
       };
+    }),
+    assertStartable: Effect.fn("OrchestratorMcpService.assertStartable")(function* (scope, input) {
+      const { parent } = yield* loadThreadCaller(scope, "This tool");
+      if (PeerForwarding.remoteTarget(scope, input.target?.environmentId) === undefined) {
+        const cwd = yield* parentWorkspaceCwd(parent);
+        yield* resolveTarget({
+          parent,
+          target: input.target,
+          providers: withWorkspaceModels(yield* loadProviders, cwd),
+        }).pipe(
+          // The call checks a provider again before it gives up on one, so only a mode is final.
+          Effect.catchIf(
+            ({ code }) => code !== "runtime_mode_escalation_denied",
+            () => Effect.void,
+          ),
+        );
+      }
+      yield* resolveRuntimeMode(parent.thread.runtimeMode, input.runtimeMode);
+      yield* resolveInteractionMode(parent.thread.interactionMode, input.interactionMode);
+      const { capabilityProfiles } = yield* requestedProfiles(input.capabilityProfile);
+      yield* assertStartedProfiles(scope, capabilityProfiles);
     }),
     delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, input) {
       const title = firstLineTitle(input.title);
@@ -4755,7 +4796,6 @@ const make = Effect.gen(function* () {
       } satisfies OrchestratorMcpThreadWaitResult;
     }),
     assertStoppable: Effect.fnUntraced(function* (scope, threadId) {
-      if (scope.profiled === undefined) return;
       const { limits } = yield* loadCaller(scope, []);
       yield* assertStoppable(scope, limits, threadId);
     }),
@@ -4768,7 +4808,7 @@ const make = Effect.gen(function* () {
       // A peer from before `stop` drops it when decoding, so it interrupts
       // the run instead, as this call did then.
       if (input.stop === true) {
-        if (scope.profiled !== undefined) yield* assertStoppable(scope, limits, input.threadId);
+        yield* assertStoppable(scope, limits, input.threadId);
         const commandId = stableCommandId({ scope, requestKey: key, operation: "thread-stop" });
         const reason = agentStopReason(input.reason);
         // The cause goes to the log; the caller learns only that the stop failed.

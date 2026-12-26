@@ -1389,13 +1389,11 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
         assert.equal(error.code, code);
         const foretold = yield* service.assertCancellable(scope, taskId).pipe(Effect.flip);
         assert.equal(foretold.code, code);
-        if (profiled !== undefined) {
-          // The parent itself would stop: its child is what refuses, before anything is stopped.
-          const stop = yield* service
-            .interruptThread(scope, { threadId: parentThreadId, stop: true })
-            .pipe(Effect.flip);
-          assert.equal(stop.code, code);
-        }
+        // The parent itself would stop: its child is what refuses, before anything is stopped.
+        const stop = yield* service
+          .interruptThread(scope, { threadId: parentThreadId, stop: true })
+          .pipe(Effect.flip);
+        assert.equal(stop.code, code);
         assert.deepEqual(yield* Ref.get(dispatched), []);
       }).pipe(
         Effect.provide(
@@ -3947,6 +3945,10 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           })
           .pipe(Effect.flip);
         assert.equal(error.code, "runtime_mode_escalation_denied");
+        const foretold = yield* mcp
+          .assertScheduledTaskEditable(supervisedClient, bound.id)
+          .pipe(Effect.flip);
+        assert.equal(foretold.code, error.code);
         assert.equal(yield* Ref.get(upserted), 0);
       }),
     );
@@ -4542,14 +4544,17 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           });
         return Effect.gen(function* () {
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const target = yield* decodeTarget({ options: mode });
+          const foretold = yield* service.assertStartable(scope, { target }).pipe(Effect.exit);
           const outcome = yield* service
             .delegateTask(scope, {
               task: "Review the change.",
-              target: yield* decodeTarget({ options: mode }),
+              target,
               mode: "async",
               clientRequestId: `mode-${runtimeMode}-${held === undefined ? "new" : "held"}`,
             })
             .pipe(Effect.exit);
+          assert.equal(Exit.isSuccess(foretold), Exit.isSuccess(outcome));
           return { outcome, commands };
         }).pipe(
           Effect.provide(

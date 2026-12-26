@@ -58,7 +58,7 @@ const IMPLEMENTER = [
   "other-threads",
 ] as const satisfies ReadonlyArray<ToolEffect>;
 
-export const PRESET_EFFECTS: Readonly<Record<CapabilityPreset, ReadonlySet<ToolEffect>>> = {
+const PRESET_EFFECTS: Readonly<Record<CapabilityPreset, ReadonlySet<ToolEffect>>> = {
   off: new Set(),
   reviewer: new Set(REVIEWER),
   implementer: new Set(IMPLEMENTER),
@@ -132,8 +132,7 @@ const WAY_OUT: Readonly<Record<CapabilitySource, string>> = {
   unreadable: "they can check that T3 Code's settings.json is valid, then try again",
 };
 
-export const capabilityProfileName = (profile: CapabilityProfile): string =>
-  profile.preset ?? "custom";
+const capabilityProfileName = (profile: CapabilityProfile): string => profile.preset ?? "custom";
 
 const refusalMessage = (limit: CapabilityLimit, tool: string, refusal: LimitRefusal) => {
   const owner = `${OWNER[limit.source]} (${capabilityProfileName(limit.profile)})`;
@@ -180,10 +179,7 @@ const allowsEverything = (profile: CapabilityProfile) =>
   profile.preset === undefined && profile.allow === undefined;
 
 /** Everything `inner` allows, `outer` allows. Compares names as written, so it can say no too often, never yes. */
-export const capabilityProfileWithin = (
-  inner: CapabilityProfile,
-  outer: CapabilityProfile,
-): boolean => {
+const capabilityProfileWithin = (inner: CapabilityProfile, outer: CapabilityProfile): boolean => {
   if (outer.paths !== undefined && inner.paths !== outer.paths) return false;
   if (inner.preset === "off" || outer.preset === "off") return inner.preset === "off";
   if (!(outer.deny ?? []).every((name) => inner.deny?.includes(name) === true)) return false;

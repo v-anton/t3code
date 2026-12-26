@@ -8,7 +8,10 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
-import type { CapabilityProfile } from "@t3tools/contracts/capabilityProfile";
+import {
+  CAPABILITY_PROFILES_MAX,
+  type CapabilityProfile,
+} from "@t3tools/contracts/capabilityProfile";
 import type {
   OrchestrationV2AppThread,
   OrchestrationV2Run,
@@ -525,10 +528,13 @@ it.live("a dry run sees what a call's arguments would have refused", () =>
     const { services } = yield* serveTools(undefined, layerLiveThreads);
     const threadId = ThreadId.make("thread:dry-run");
     yield* seedThread(threadId, []).pipe(Effect.provide(services));
-    const limitCodex = (capabilityProfile: CapabilityProfile) =>
+    const limitCodex = (capabilityProfile?: CapabilityProfile) =>
       Context.get(services, ServerSettings.ServerSettingsService).updateSettings({
         providerInstances: {
-          [instanceId]: { driver: ProviderDriverKind.make("codex"), capabilityProfile },
+          [instanceId]: {
+            driver: ProviderDriverKind.make("codex"),
+            ...(capabilityProfile && { capabilityProfile }),
+          },
         },
       });
     const { call } = yield* openSession(services, threadId);
@@ -647,7 +653,7 @@ it.live("a dry run sees what a call's arguments would have refused", () =>
     const { runs: working } = yield* threads.getThreadRecords(inWorktreeId, ["runs"]);
     expect(working.map(({ status }) => status)).not.toContain("cancelled");
 
-    yield* limitCodex({});
+    yield* limitCodex();
     const plansId = ThreadId.make("thread:dry-run-plans");
     yield* seedThread(plansId, [], { runtimeMode: "auto", interactionMode: "plan" }).pipe(
       Effect.provide(services),
@@ -661,7 +667,31 @@ it.live("a dry run sees what a call's arguments would have refused", () =>
         access: "auto",
       },
     }).pipe(Effect.provide(services));
-    for (const id of [plansId, linkedId]) {
+    const fullId = ThreadId.make("thread:dry-run-limits");
+    const limits = [
+      "t3_feedback",
+      "t3_theme_read",
+      "t3_widget_list",
+      "t3_environment_read",
+      "t3_mcp_servers_read",
+      "list_scheduled_tasks",
+      "t3_worktree_list",
+      "t3_worktree_status",
+    ].map((tool) => ({ deny: [tool] }));
+    expect(limits).toHaveLength(CAPABILITY_PROFILES_MAX);
+    yield* seedThread(fullId, limits).pipe(Effect.provide(services));
+    const oneMore = { capabilityProfile: { deny: ["t3_thread_search"] } };
+    const agentMode = {
+      modelSelection: {
+        instanceId,
+        model: "gpt-5",
+        options: [{ id: "_t3/session-mode", value: "bypassPermissions" }],
+      },
+    };
+    const autoId = ThreadId.make("thread:dry-run-auto");
+    yield* seedThread(autoId, [], { runtimeMode: "auto" }).pipe(Effect.provide(services));
+    yield* seedTask(autoId, startedId).pipe(Effect.provide(services));
+    for (const id of [plansId, linkedId, fullId, autoId]) {
       yield* seedRun(id, {
         rootNodeId: NodeId.make(`node:${id}`),
         providerInstanceId: instanceId,
@@ -698,6 +728,21 @@ it.live("a dry run sees what a call's arguments would have refused", () =>
         "capability_denied",
       ],
       [linkedId, "delegate_task", { task: "Look", ...onBox }, "access", "capability_denied"],
+      [linkedId, "t3_thread_handoff", {}, "access", "limited link"],
+      [fullId, "t3_thread_launch", { ...launch, ...oneMore }, "tool_profile", undefined],
+      [fullId, "delegate_task", { task: "Look", ...oneMore }, "tool_profile", undefined],
+      [fullId, "create_threads", { threads: [oneMore] }, "tool_profile", undefined],
+      [autoId, "t3_thread_launch", { ...launch, ...agentMode }, "permission_mode", undefined],
+      [autoId, "t3_thread_configure", agentMode, "permission_mode", "agent's own"],
+      [
+        autoId,
+        "t3_thread_interrupt",
+        { threadId: autoId, stop: true },
+        "permission_mode",
+        "broader than",
+      ],
+      [autoId, "delete_scheduled_task", { scheduledTaskId: "none" }, "access", "not found"],
+      [autoId, "schedule_task", { scheduledTaskId: "none" }, "access", "not found"],
       [
         scratchId,
         "t3_thread_launch",
@@ -718,6 +763,17 @@ it.live("a dry run sees what a call's arguments would have refused", () =>
         );
       }
     }
+
+    yield* limitCodex(oneMore.capabilityProfile);
+    const crowded = yield* openSession(services, fullId);
+    const forksItself = yield* crowded.call("t3_tool_check", {
+      tool: "t3_thread_transfer",
+      arguments: { action: "fork", threadId: fullId },
+    });
+    expect(forksItself.result?.structuredContent).toMatchObject({
+      verdict: "denied",
+      decidedBy: "tool_profile",
+    });
 
     yield* limitCodex({ preset: "reviewer" });
     const itsOwnIdThere = { environmentId: "environment:box", threadId, message: "Look" };

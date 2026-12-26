@@ -66,10 +66,12 @@ import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as SpawnGroup from "../../spawnGroup.ts";
 import * as ToolFailures from "../../ToolFailures.ts";
 import {
+  assertStartedProfiles,
   launchCommandId,
   loadCaller,
   newCommandId,
   readCaller,
+  refuseModePickOf,
   requestedProfiles,
   resolveProjectId,
   unavailable,
@@ -801,8 +803,12 @@ export const layer = McpToolAccess.toLayer("orchestration", ProjectToolkit, {
   t3_thread_launch: McpToolAccess.afterForwarding(
     McpToolAccess.withFacts(launchesThread, (input) =>
       Effect.gen(function* () {
-        yield* requestedProfiles(input.capabilityProfile);
-        const { profiled } = yield* McpInvocationContext.McpInvocationContext;
+        const context = yield* readCaller();
+        const requested = yield* requestedProfiles(input.capabilityProfile);
+        yield* assertStartedProfiles(context.scope, requested.capabilityProfiles);
+        if (input.modelSelection !== undefined)
+          yield* refuseModePickOf(context, input.modelSelection, context.caller?.modelSelection);
+        const { profiled } = context.scope;
         if (
           profiled?.workspace === undefined ||
           pathLimit(profiled.ceiling) === undefined ||

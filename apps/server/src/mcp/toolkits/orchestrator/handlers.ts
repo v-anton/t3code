@@ -1,7 +1,5 @@
-import {
-  type OrchestratorMcpDelegateTaskInput,
-  OrchestratorMcpFailure,
-} from "@t3tools/contracts/orchestratorMcp";
+import type { ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
 
@@ -10,8 +8,8 @@ import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../../../peer/PeerLinks.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
-import { resolveInteractionMode, resolveRuntimeMode } from "../../delegatedTaskModes.ts";
-import { readCaller, requestedProfiles } from "../../threadAccess.ts";
+import { assertNotLinked } from "../../linkOrigin.ts";
+import { readCaller } from "../../threadAccess.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as ToolFailures from "../../ToolFailures.ts";
@@ -27,17 +25,11 @@ const UNMATCHED_WAIT_CODES = {
   foreground_subagent: "task_owned_by_foreground_subagent",
 } as const;
 
-/** What `delegate_task` and `create_threads` refuse before they start anything, for the dry run. */
-const requestedLimits = Effect.fnUntraced(function* (
-  input: Pick<
-    OrchestratorMcpDelegateTaskInput,
-    "capabilityProfile" | "runtimeMode" | "interactionMode"
-  >,
-) {
-  const { limits } = yield* readCaller();
-  yield* requestedProfiles(input.capabilityProfile);
-  yield* resolveRuntimeMode(limits.runtimeMode, input.runtimeMode);
-  yield* resolveInteractionMode(limits.interactionMode, input.interactionMode);
+const editsScheduledTask = Effect.fnUntraced(function* (scheduledTaskId: ScheduledTaskId) {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+  yield* service.assertScheduledTaskEditable(scope, scheduledTaskId);
+  return {};
 });
 
 const handlers = {
@@ -59,7 +51,8 @@ const handlers = {
     (input) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
-        yield* requestedLimits(input);
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        yield* service.assertStartable(scope, input);
         if (PeerForwarding.remoteTarget(scope, input.target?.environmentId) === undefined)
           return {};
         if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
@@ -164,33 +157,37 @@ const handlers = {
       { refused: "schedule tasks in this environment" },
       "environment",
     ),
-    McpToolAccess.writes(
-      "environment",
-      ({
-        scheduledTaskId,
-        prompt,
-        title,
-        schedule,
-        enabled,
-        freshSession,
-        bindToCurrentThread,
-        sendMode,
-      }) =>
-        Effect.gen(function* () {
-          if (scheduledTaskId === undefined) return yield* Effect.die("unreachable");
-          const scope = yield* McpInvocationContext.McpInvocationContext;
-          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-          return yield* service.updateScheduledTask(scope, {
-            scheduledTaskId,
-            prompt,
-            title,
-            schedule,
-            enabled,
-            freshSession,
-            bindToCurrentThread,
-            sendMode,
-          });
-        }),
+    McpToolAccess.withFacts(
+      McpToolAccess.writes(
+        "environment",
+        ({
+          scheduledTaskId,
+          prompt,
+          title,
+          schedule,
+          enabled,
+          freshSession,
+          bindToCurrentThread,
+          sendMode,
+        }) =>
+          Effect.gen(function* () {
+            if (scheduledTaskId === undefined) return yield* Effect.die("unreachable");
+            const scope = yield* McpInvocationContext.McpInvocationContext;
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+            return yield* service.updateScheduledTask(scope, {
+              scheduledTaskId,
+              prompt,
+              title,
+              schedule,
+              enabled,
+              freshSession,
+              bindToCurrentThread,
+              sendMode,
+            });
+          }),
+      ),
+      ({ scheduledTaskId }) =>
+        scheduledTaskId === undefined ? Effect.succeed({}) : editsScheduledTask(scheduledTaskId),
     ),
   ),
   list_scheduled_tasks: McpToolAccess.reads((input) =>
@@ -200,12 +197,15 @@ const handlers = {
       return yield* service.listScheduledTasks(scope, input);
     }),
   ),
-  delete_scheduled_task: McpToolAccess.writes("environment", (input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      return yield* service.deleteScheduledTask(scope, input);
-    }),
+  delete_scheduled_task: McpToolAccess.withFacts(
+    McpToolAccess.writes("environment", (input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        return yield* service.deleteScheduledTask(scope, input);
+      }),
+    ),
+    ({ scheduledTaskId }) => editsScheduledTask(scheduledTaskId),
   ),
   request_secret: McpToolAccess.actsAsCaller("own-thread", (input) =>
     Effect.gen(function* () {
@@ -223,7 +223,12 @@ const handlers = {
       }),
     ),
     ({ threads }) =>
-      Effect.forEach(threads, requestedLimits, { discard: true }).pipe(Effect.as({})),
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        for (const thread of threads) yield* service.assertStartable(scope, thread);
+        return {};
+      }),
   ),
   t3_thread_list: McpToolAccess.afterForwarding(
     McpToolAccess.readsHistory((input) =>
@@ -290,42 +295,49 @@ const handlers = {
       return yield* service.waitForThread(scope, input);
     }),
   ),
-  t3_thread_handoff: McpToolAccess.writesThreads(
-    () => [],
-    (input) =>
-      Effect.gen(function* () {
-        const scope = yield* McpInvocationContext.McpInvocationContext;
-        const handoff = yield* ThreadHandoff.ThreadHandoff;
-        // An agent only asks: the user confirms in the thread and picks the machine.
-        const proposed = yield* handoff
-          .propose(scope, {
-            environmentId: input.environmentId,
-            projectId: input.projectId,
-            continuationPrompt: input.continuationPrompt,
-          })
-          .pipe(
-            Effect.mapError(
-              (error) =>
-                new OrchestratorMcpFailure({
-                  code:
-                    error.reason === "not_found"
-                      ? "thread_not_found"
-                      : error.reason === "refused"
-                        ? "invalid_request"
-                        : "orchestration_error",
-                  message: error.message,
-                }),
-            ),
-          );
-        return {
-          state: "proposed" as const,
-          environmentId: proposed.environmentId ?? null,
-          label: proposed.label ?? null,
-          message: `The user was asked to confirm the move${
-            proposed.label === undefined ? "" : ` to ${proposed.label}`
-          } in a card. End your turn: the thread moves if they accept and stays here if they decline. Do not ask again.`,
-        };
-      }),
+  t3_thread_handoff: McpToolAccess.withFacts(
+    McpToolAccess.writesThreads(
+      () => [],
+      (input) =>
+        Effect.gen(function* () {
+          const scope = yield* McpInvocationContext.McpInvocationContext;
+          const handoff = yield* ThreadHandoff.ThreadHandoff;
+          // An agent only asks: the user confirms in the thread and picks the machine.
+          const proposed = yield* handoff
+            .propose(scope, {
+              environmentId: input.environmentId,
+              projectId: input.projectId,
+              continuationPrompt: input.continuationPrompt,
+            })
+            .pipe(
+              Effect.mapError(
+                (error) =>
+                  new OrchestratorMcpFailure({
+                    code:
+                      error.reason === "not_found"
+                        ? "thread_not_found"
+                        : error.reason === "refused"
+                          ? "invalid_request"
+                          : "orchestration_error",
+                    message: error.message,
+                  }),
+              ),
+            );
+          return {
+            state: "proposed" as const,
+            environmentId: proposed.environmentId ?? null,
+            label: proposed.label ?? null,
+            message: `The user was asked to confirm the move${
+              proposed.label === undefined ? "" : ` to ${proposed.label}`
+            } in a card. End your turn: the thread moves if they accept and stays here if they decline. Do not ask again.`,
+          };
+        }),
+    ),
+    () =>
+      readCaller().pipe(
+        Effect.flatMap((caller) => assertNotLinked(caller, "move to another machine")),
+        Effect.as({}),
+      ),
   ),
   t3_environment_links: McpToolAccess.withFacts(
     McpToolAccess.reads(() =>
