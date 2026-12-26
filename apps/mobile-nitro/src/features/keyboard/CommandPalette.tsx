@@ -67,6 +67,7 @@ import {
   openTabDetail,
 } from "../../navigation/rootNavigation.ts";
 import { environmentPresentations } from "../../state/environments.ts";
+import { useMemoryEnvironmentIds } from "../../state/memory.ts";
 import { beginNewChat, newChatDraftAtom, selectNewChatProject } from "../../state/newChat.ts";
 import { readNewThreadProject } from "../../state/newThreadProject.ts";
 import { preferencesAtom, savePreferences } from "../../state/preferences.ts";
@@ -86,6 +87,7 @@ import { ProjectFavicon } from "../../ui/ProjectFavicon.tsx";
 import { useBottomInset } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
 import { useTheme } from "../../ui/theme.ts";
+import { useThreadMemorySwitch } from "../thread/useThreadMemorySwitch.ts";
 import { useCanMoveThreadWorkspace } from "../thread/useThreadWorkspace.ts";
 import { startTriage } from "../triage/useStartTriage.ts";
 import {
@@ -134,6 +136,8 @@ const ACTION_ICONS: Readonly<Record<string, string>> = {
   copyThreadReference: "link",
   shareWithGuest: "person.badge.plus",
   moveWorkspace: "folder",
+  memory: "brain",
+  threadMemory: "brain",
   toggleSidebar: "sidebar.left",
   toggleInspector: "sidebar.right",
 };
@@ -387,6 +391,8 @@ function OpenCommandPaletteContent() {
     (config) => canShareWithGuest(guestSharePermitted, config ?? undefined),
   );
   const canMoveWorkspace = useCanMoveThreadWorkspace(activeThreadRef?.environmentId ?? null);
+  const usesMemory = useMemoryEnvironmentIds().length > 0;
+  const memorySwitch = useThreadMemorySwitch(activeThread);
 
   const contentMatchByKey = useMemo(
     () =>
@@ -489,6 +495,15 @@ function OpenCommandPaletteContent() {
       },
     ];
 
+    if (usesMemory) {
+      actions.push({
+        key: "memory",
+        kind: "action",
+        title: m(msg("Open Memory Manager")),
+        searchTerms: ["memory", "memories", "remember", "forget", "recall", "knowledge"],
+        run: () => openAppLink({ kind: "settings", screen: { name: "Memory" } }),
+      });
+    }
     if (canToggleActiveInspector()) {
       actions.push({
         key: "toggleInspector",
@@ -574,6 +589,15 @@ function OpenCommandPaletteContent() {
           run: () => runCommand(command),
         })),
       );
+      if (memorySwitch !== null) {
+        actions.push({
+          key: "threadMemory",
+          kind: "action",
+          title: memorySwitch.title,
+          searchTerms: ["memory", "remember", "pause", "resume", "turn off"],
+          run: () => void memorySwitch.run(),
+        });
+      }
       if (shareWithGuestAllowed) {
         actions.push({
           key: "shareWithGuest",
@@ -663,6 +687,7 @@ function OpenCommandPaletteContent() {
     activeThreadRef,
     boringSidebarEnabled,
     canMoveWorkspace,
+    memorySwitch,
     shareWithGuestAllowed,
     canTriage,
     labelByEnvironmentId,
@@ -672,6 +697,7 @@ function OpenCommandPaletteContent() {
     projects,
     threads,
     triageEnvironmentId,
+    usesMemory,
   ]);
 
   const rankedMessageKeys = useMemo(() => {

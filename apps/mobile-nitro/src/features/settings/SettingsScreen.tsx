@@ -25,6 +25,7 @@ import {
 import type { SettingsRoutes } from "../../routes.ts";
 import { cloudAccountAtom, cloudAccountLoadedAtom } from "../../state/cloud.ts";
 import { environmentCatalog } from "../../state/environments.ts";
+import { useMemoryEnvironmentIds, useNewMemoryCount } from "../../state/memory.ts";
 import { preferencesAtom } from "../../state/preferences.ts";
 import { useIOSChromePosture } from "../../ui/chromePosture.ts";
 import { GroupedRow, GroupedSection, SidebarList } from "../../ui/Grouped.tsx";
@@ -137,6 +138,9 @@ function selectedSettingsRowId(detail: SelectedSplitDetail | null): string | nul
     case "ScheduledTasks":
     case "ScheduledTask":
       return "scheduled-tasks";
+    case "Memory":
+    case "MemoryForm":
+      return "memory";
     case "Tools":
     case "ToolsServer":
     case "McpServer":
@@ -191,6 +195,8 @@ function settingsSections(input: {
   readonly accountLoaded: boolean;
   readonly noServerTargets: boolean;
   readonly hasAgentFeedback: boolean;
+  readonly usesMemory: boolean;
+  readonly newMemoryCount: number;
   readonly m: MessageResolver;
 }): ReadonlyArray<SettingsListSection> {
   const m = input.m;
@@ -479,6 +485,33 @@ function settingsSections(input: {
           ],
           open: openPage("ScheduledTasks"),
         },
+        ...(input.usesMemory
+          ? [
+              {
+                id: "memory",
+                icon: "brain",
+                title: m(msg({ context: "what agents remember" })`Memory`),
+                ...(input.newMemoryCount > 0
+                  ? {
+                      detail: m(
+                        msg({
+                          context: "how many memories are new",
+                        })`${{ count: input.newMemoryCount }} new`,
+                      ),
+                    }
+                  : {}),
+                terms: [
+                  msg("Memories"),
+                  msg({ context: "settings search keyword" })`remember`,
+                  msg({ context: "settings search keyword" })`recall`,
+                  msg({ context: "settings search keyword" })`forget`,
+                  msg({ context: "settings search keyword" })`preferences`,
+                  msg({ context: "settings search keyword" })`knowledge`,
+                ],
+                open: openPage("Memory"),
+              },
+            ]
+          : []),
         {
           id: "tools",
           icon: "wrench.and.screwdriver",
@@ -587,6 +620,13 @@ function settingsSections(input: {
             msg({ context: "settings search keyword" })`fast worktree checkout`,
             msg({ context: "settings search keyword" })`background compaction`,
             msg("Delete old tool calls"),
+            msg("Universal memory"),
+            msg("Auto-capture from finished threads"),
+            msg("Daily auto-capture limit"),
+            msg("Agents' own memory"),
+            msg("Export read-only Markdown"),
+            msg({ context: "settings search keyword" })`memories`,
+            msg({ context: "settings search keyword" })`remember`,
           ],
           open: openPage("Labs"),
         },
@@ -653,6 +693,8 @@ export function SettingsScreen() {
       : (account.email ?? m(msg("Signed in")));
   const environmentCount = catalog.entries.size;
   const { noServerTargets, hasAgentFeedback } = environmentMenu;
+  const usesMemory = useMemoryEnvironmentIds().length > 0;
+  const newMemoryCount = useNewMemoryCount();
   const allSections = useMemo(
     () =>
       settingsSections({
@@ -662,6 +704,8 @@ export function SettingsScreen() {
         accountLoaded,
         noServerTargets,
         hasAgentFeedback,
+        usesMemory,
+        newMemoryCount,
         m,
       }),
     [
@@ -671,6 +715,8 @@ export function SettingsScreen() {
       accountLoaded,
       noServerTargets,
       hasAgentFeedback,
+      usesMemory,
+      newMemoryCount,
       m,
     ],
   );

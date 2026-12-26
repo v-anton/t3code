@@ -7,7 +7,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
-import type * as Atom from "effect/reactivity/Atom";
+import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import * as Story from "../../testkit/story/Story.ts";
@@ -15,12 +15,13 @@ import { makeAtomRuntime } from "../../testkit/story/Runner.ts";
 import {
   countUnreviewedMemories,
   createMemoryEnvironmentAtoms,
+  createMemoryStatusAtoms,
   filterMemories,
-  groupMemoriesByScope,
   isMemoryEnabledForEnvironment,
   isMemoryEnabledForProject,
   isMemoryUsedOnEnvironment,
   type MemoryFilter,
+  memoryManagerTargets,
   sortMemoriesForManager,
 } from "./memory.ts";
 
@@ -78,6 +79,81 @@ describe("memory settings", () => {
   });
 });
 
+describe("memory over several environments", () => {
+  const boxId = EnvironmentId.make("box");
+  const laptopId = EnvironmentId.make("laptop");
+  const app = ProjectId.make("app");
+  const appWorktree = ProjectId.make("app-worktree");
+  const environment = (environmentId: EnvironmentId, memoryProject: ProjectId | null) => ({
+    environmentId,
+    serverConfig: {
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        projectSettingsOverrides:
+          memoryProject === null ? {} : { [memoryProject]: { memoryEnabled: true } },
+      },
+    },
+  });
+
+  it("asks only the environments and threads that use memory", () => {
+    const asked: string[] = [];
+    const environments = [environment(boxId, app), environment(laptopId, null)];
+    const status = createMemoryStatusAtoms({
+      memory: {
+        listMemories: ({ environmentId }) => {
+          asked.push(`list ${environmentId}`);
+          return Atom.make(
+            AsyncResult.success({ memories: [], unreviewedCount: 3, scopeKey: null }),
+          );
+        },
+        getThreadMemoryOptOut: ({ environmentId, input }) => {
+          asked.push(`pause ${environmentId} ${input.threadId}`);
+          return Atom.make(AsyncResult.success({ threadId: input.threadId, disabled: true }));
+        },
+      },
+      serverConfigsAtom: Atom.make(
+        new Map(environments.map((entry) => [entry.environmentId, entry.serverConfig])),
+      ),
+      connectedEnvironmentIdsAtom: Atom.make([boxId, laptopId]),
+    });
+    const registry = AtomRegistry.make();
+    const paused = (environmentId: EnvironmentId, projectId: ProjectId) =>
+      registry.get(
+        status.threadPausedAtom({ environmentId, threadId: ThreadId.make("thread"), projectId }),
+      );
+
+    expect(registry.get(status.environmentIdsAtom)).toEqual([boxId]);
+    expect(registry.get(status.newCountAtom)).toBe(3);
+    expect(paused(boxId, app)).toBe(true);
+    expect(paused(boxId, appWorktree)).toBeNull();
+    expect(paused(laptopId, app)).toBeNull();
+    expect(asked).toEqual(["list box", "pause box thread"]);
+    registry.dispose();
+  });
+
+  it("lists a repository's checkouts on one environment once", () => {
+    const targets = (
+      environments: ReadonlyArray<ReturnType<typeof environment>>,
+      checkouts: Parameters<typeof memoryManagerTargets>[1],
+    ) =>
+      memoryManagerTargets(environments, checkouts).map((target) => [
+        target.environment.environmentId,
+        target.projectId,
+      ]);
+    const checkouts = [
+      { environmentId: boxId, id: app },
+      { environmentId: boxId, id: appWorktree },
+    ];
+    const box = environment(boxId, app);
+    const laptop = environment(laptopId, null);
+
+    expect(targets([box, laptop], null)).toEqual([[boxId, null]]);
+    expect(targets([laptop], null)).toEqual([[laptopId, null]]);
+    expect(targets([box, laptop], checkouts)).toEqual([[boxId, app]]);
+    expect(targets([laptop], checkouts)).toEqual([]);
+  });
+});
+
 describe("memory lists", () => {
   const memories = [
     memory("tabs", { kind: "preference", pinned: true, title: "Indent with TABS" }),
@@ -121,24 +197,6 @@ describe("memory lists", () => {
     ]);
 
     expect(ids(sorted)).toEqual(["pinned", "a", "b", "old"]);
-  });
-
-  it("groups global memories first, then each project followed by its folders", () => {
-    const groups = groupMemoriesByScope([
-      memory("lib", { scope: { type: "project", scopeKey: "github.com/acme/lib" } }),
-      memory("web-1", { scope: { type: "path", scopeKey: APP, pathPrefix: "apps/web" } }),
-      memory("app", { scope: { type: "project", scopeKey: APP } }),
-      memory("global"),
-      memory("web-2", { scope: { type: "path", scopeKey: APP, pathPrefix: "apps/web" } }),
-    ]);
-
-    expect(groups.map((group) => [group.scope, ids(group.memories)])).toEqual([
-      [{ type: "global" }, ["global"]],
-      [{ type: "project", scopeKey: APP }, ["app"]],
-      [{ type: "path", scopeKey: APP, pathPrefix: "apps/web" }, ["web-1", "web-2"]],
-      [{ type: "project", scopeKey: "github.com/acme/lib" }, ["lib"]],
-    ]);
-    expect(new Set(groups.map((group) => group.key)).size).toBe(groups.length);
   });
 });
 

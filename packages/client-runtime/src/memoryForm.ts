@@ -1,5 +1,6 @@
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
+  MAX_MEMORY_DAILY_EXTRACT_CAP,
   MEMORY_LIMITS,
   type MemoryKind,
   type MemoryRecord,
@@ -132,4 +133,10 @@ export function memoryUpdateInput(draft: MemoryDraft, memory: MemoryRecord): Mem
     // Someone who edited a memory has read it.
     ...(memory.reviewedAt === null ? { reviewed: true } : {}),
   };
+}
+
+/** A typed daily auto-capture limit, lowered to the most a settings page offers. */
+export function parseMemoryDailyLimit(text: string): number | null {
+  const digits = text.trim();
+  return /^\d+$/u.test(digits) ? Math.min(Number(digits), MAX_MEMORY_DAILY_EXTRACT_CAP) : null;
 }

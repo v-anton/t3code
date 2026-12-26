@@ -1,8 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   isMemoryEnabledForProject,
-  searchLoadedMemories,
-  sortMemoriesForManager,
+  MEMORY_LIST_LIMIT,
+  MEMORY_SEARCH_LIMIT,
+  memoryManagerRows,
+  memorySearchText,
 } from "@t3tools/client-runtime/state/memory";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type {
@@ -41,10 +43,6 @@ import { SettingsGroup } from "./SettingsGroup";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { useSearchableSetting } from "./settingsSearch";
 
-/** The most memories the server lists or marks at once. */
-const LIST_LIMIT = 500;
-const SEARCH_LIMIT = 20;
-const SEARCH_MAX_CHARS = 400;
 const SEARCH_DEBOUNCE_MS = 150;
 const ROWS_STEP = 50;
 
@@ -109,7 +107,7 @@ function MemoryManager({
   const list = useEnvironmentQuery(
     memoryEnvironment.listMemories({
       environmentId,
-      input: { ...target, ...filter, status: "active", limit: LIST_LIMIT },
+      input: { ...target, ...filter, status: "active", limit: MEMORY_LIST_LIMIT },
     }),
   );
   // The rows stay while another filter loads, so the page does not flash.
@@ -117,9 +115,8 @@ function MemoryManager({
   if (list.data !== null && list.data !== lastList) setLastList(list.data);
   const loaded = list.data ?? lastList;
   const memories = loaded?.memories ?? [];
-  const truncated = memories.length >= LIST_LIMIT;
 
-  const text = query.trim().slice(0, SEARCH_MAX_CHARS).trim();
+  const text = memorySearchText(query);
   const searchedText = useDebouncedValue(text, SEARCH_DEBOUNCE_MS);
   const search = useEnvironmentQuery(
     text === "" || searchedText === ""
@@ -130,17 +127,12 @@ function MemoryManager({
             ...target,
             query: searchedText,
             ...(filter.kind === undefined ? {} : { kind: filter.kind }),
-            limit: SEARCH_LIMIT,
+            limit: MEMORY_SEARCH_LIMIT,
           },
         }),
   );
   const hits = text === searchedText ? (search.data?.hits ?? []) : [];
-  const sorted = sortMemoriesForManager(memories);
-  const matches = text === "" ? sorted : searchLoadedMemories(sorted, hits, text);
-  const listedIds = new Set(memories.map(({ id }) => id));
-  const unlistedIds = truncated
-    ? hits.flatMap(({ card }) => (listedIds.has(card.id) ? [] : card.id))
-    : [];
+  const { matches, unlistedIds, truncated } = memoryManagerRows(memories, hits, text);
   const searching = text !== searchedText || search.isPending;
   const filtered = text !== "" || Object.keys(filter).length > 0;
   const empty = loaded !== null && matches.length === 0 && unlistedIds.length === 0;
@@ -262,7 +254,7 @@ function MemoryManager({
             </div>
           ) : truncated && text === "" ? (
             <p className="text-center text-xs text-muted-foreground">
-              {gt`These are the ${{ count: LIST_LIMIT }} newest. Search or choose a project to find the rest.`}
+              {gt`These are the ${{ count: MEMORY_LIST_LIMIT }} newest. Search or choose a project to find the rest.`}
             </p>
           ) : null}
         </div>
@@ -371,7 +363,7 @@ function ReviewBanner({
         ...(projectId === null ? {} : { projectId }),
         status: "active",
         unreviewedOnly: true,
-        limit: LIST_LIMIT,
+        limit: MEMORY_LIST_LIMIT,
       },
     }),
   );

@@ -1,3 +1,4 @@
+import { NATIVE_MEMORY_MODE_LABELS } from "@t3tools/client-runtime/memory-copy";
 import { idleCompactionModeLabel } from "@t3tools/client-runtime/contract-labels";
 import type { WorktreeSubmodules } from "@t3tools/contracts/environment";
 import type { NativeMemoryMode } from "@t3tools/contracts/memory";
@@ -26,7 +27,6 @@ import { PULL_REQUEST_MERGE_METHOD_LABELS } from "../pullRequest/pullRequestDeta
 import { Button, InlineButton } from "../ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
-import { NATIVE_MEMORY_MODE_LABELS } from "./memoryCopy";
 import { useOptionalSettingsScope } from "./SettingsScopeContext";
 import type { ProjectOverrideEntry, ScopedSettingsTarget, SettingField } from "./scopedSettings";
 import { pickSettingField, projectOverrideKey, scopedSettingSource } from "./scopedSettings";

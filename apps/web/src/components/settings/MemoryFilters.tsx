@@ -1,3 +1,4 @@
+import { MEMORY_KIND_LABELS, MEMORY_SCOPE_LABELS } from "@t3tools/client-runtime/memory-copy";
 import type { MemoryFilter } from "@t3tools/client-runtime/state/memory";
 import { MemoryKind } from "@t3tools/contracts/memory";
 import { T, useGT, useMessages } from "gt-react";
@@ -7,7 +8,6 @@ import { Button } from "../ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Toggle } from "../ui/toggle";
-import { MEMORY_KIND_LABELS, MEMORY_SCOPE_LABELS } from "./memoryCopy";
 
 export type MemoryListFilter = Pick<
   MemoryFilter,

@@ -3,11 +3,6 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
 import { resolveLinkedThreadOpen } from "@t3tools/client-runtime/linked-thread";
 import {
-  isAtomCommandInterrupted,
-  atomCommandFailureMessage,
-  type AtomCommandResult,
-} from "@t3tools/client-runtime/state/runtime";
-import {
   answeredAgo,
   answeredByAgo,
   answeredByYouAgo,
@@ -30,37 +25,18 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { WorkflowRunDetail } from "@t3tools/contracts/workflow";
 import { themeColorWithAlpha } from "@t3tools/shared/mobileTheme";
-import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { msg } from "gt-i18n";
 import type { ReactNode } from "react";
 import { Text, View } from "nitro-ui-renderer";
 
-import { m as mNow, type MessageResolver, useMessages } from "../../i18n/messages.ts";
+import { type MessageResolver, useMessages } from "../../i18n/messages.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import { peerLinkEnvironment } from "../../state/peerLinks.ts";
 import { environmentSession } from "../../state/server.ts";
 import { Button } from "../../ui/Button.tsx";
 import { type Theme, useTheme } from "../../ui/theme.ts";
-import { showAlert } from "../../ui/uikit.ts";
-
-/** apps/mobile's reportFailure: a failed command's error in an alert; interruptions stay quiet. */
-export function reportFailure(title: string, result: AtomCommandResult<unknown, unknown>) {
-  if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
-  void showAlert(title, atomCommandFailureMessage(result, mNow));
-}
-
-/** apps/mobile's formatEnvironmentQueryError: what a failed read says. */
-export function workflowQueryError(cause: Cause.Cause<unknown>, resolve: MessageResolver): string {
-  if (Cause.hasInterruptsOnly(cause)) {
-    return resolve(msg("The connection dropped before this finished."));
-  }
-  const error = Cause.squash(cause);
-  return error instanceof Error && error.message.trim().length > 0
-    ? error.message
-    : resolve(msg("The environment request failed."));
-}
 
 /** Markdown's emphasis marks, which plain text would show as asterisks and backticks. */
 export const plain = (text: string) => text.replace(/\*\*|__|`/g, "");

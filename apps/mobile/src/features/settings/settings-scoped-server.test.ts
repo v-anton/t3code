@@ -127,6 +127,42 @@ describe("mobile project settings scope", () => {
   });
 });
 
+describe("memory for one project", () => {
+  it("switches only that project, and never saves environment memory settings to it", () => {
+    const targets = resolveMobileSettingsTargets(
+      [environment(firstId, DEFAULT_SERVER_SETTINGS)],
+      [{ environmentId: firstId, id: firstProject }],
+    );
+    const writes = planMobileScopedSettingsPatch(targets, true, { memory: { enabled: true } });
+    expect(writes).toEqual([
+      {
+        environmentId: firstId,
+        patch: { projectSettingsOverrides: { [firstProject]: { memoryEnabled: true } } },
+      },
+    ]);
+    expect(
+      planMobileScopedSettingsPatch(targets, true, {
+        memory: { enabled: true, autoExtractEnabled: true },
+      }),
+    ).toEqual([]);
+
+    const [on] = resolveMobileSettingsTargets(
+      [
+        environment(firstId, {
+          ...DEFAULT_SERVER_SETTINGS,
+          projectSettingsOverrides: { [firstProject]: { memoryEnabled: true } },
+        }),
+      ],
+      [{ environmentId: firstId, id: firstProject }],
+    );
+    expect(on?.settings.memory.enabled).toBe(true);
+    expect(on?.sources.memoryEnabled).toBe("project");
+    expect(planMobileScopedSettingsClear(on ? [on] : [], ["memoryEnabled"])).toEqual([
+      { environmentId: firstId, patch: { projectSettingsOverrides: { [firstProject]: null } } },
+    ]);
+  });
+});
+
 describe("managed settings across environments", () => {
   it("names the manager when any selected environment locks the setting", () => {
     const managed = {

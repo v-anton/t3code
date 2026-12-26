@@ -15,6 +15,7 @@ import {
   type ProjectScopedServerSettingKey,
   type ProjectSettingsOverrides,
   type ServerSettings,
+  type ServerSettingsPatch,
   type WorktreeCleanupRules,
 } from "@t3tools/contracts/settings";
 import {
@@ -53,6 +54,17 @@ export function hasProjectSettingsOverrides(
     if (Object.values(entry).some((value) => value !== undefined)) return true;
   }
   return false;
+}
+
+/** `patch` with every part under the key a project stores it under, for a client saving to one. */
+export function projectOverridePatch(
+  patch: ServerSettingsPatch,
+): Readonly<Record<string, unknown>> {
+  const { memory, ...rest } = patch;
+  if (memory === undefined || Object.keys(memory).some((field) => field !== "enabled")) {
+    return patch;
+  }
+  return memory.enabled === undefined ? rest : { ...rest, memoryEnabled: memory.enabled };
 }
 
 /** Legacy aggregate fields apply only until folded into overrides, so stale values cannot undo later resets. */

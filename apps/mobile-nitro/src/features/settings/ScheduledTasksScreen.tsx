@@ -24,12 +24,7 @@ import {
   SCHEDULED_TASK_SEND_MODES,
 } from "@t3tools/client-runtime/scheduled-task-send-mode";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import {
-  isAtomCommandInterrupted,
-  runAtomCommand,
-  atomCommandFailureMessage,
-  type AtomCommandResult,
-} from "@t3tools/client-runtime/state/runtime";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { webhookAddress } from "@t3tools/client-runtime/webhook-address";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { ProjectId, trimAsciiWhitespace, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -59,6 +54,7 @@ import type { StackNavigationProp } from "nitro-ui-navigation";
 import { Text, TextInput, View } from "nitro-ui-renderer";
 
 import { m as mNow, type MessageResolver, useLocale, useMessages } from "../../i18n/messages.ts";
+import { reportFailure } from "../../lib/failures.ts";
 import { useEnvironmentSymbol } from "../../state/environmentSymbol.ts";
 import type { SettingsRoutes } from "../../routes.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
@@ -120,13 +116,6 @@ const THREAD_MODE_LABELS: Record<ScheduledTaskThreadMode, string> = {
 
 const tasksAtom = (environmentId: EnvironmentId) =>
   serverEnvironment.scheduledTasksLive({ environmentId, input: {} });
-
-/** apps/mobile's failure alert: interrupted commands stay quiet. */
-function alertFailure(title: string, result: AtomCommandResult<unknown, unknown>): void {
-  if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-    void showAlert(title, atomCommandFailureMessage(result, mNow));
-  }
-}
 
 export function ScheduledTasksScreen() {
   const m = useMessages();
@@ -205,7 +194,7 @@ function EnvironmentTasks(props: { readonly target: SettingsTarget; readonly now
               environmentId,
               input,
             });
-    alertFailure(
+    reportFailure(
       action === "run"
         ? m(msg("Could not run task"))
         : action === "toggle"
@@ -760,7 +749,7 @@ function ScheduledTaskEditor(props: {
     setSaving(false);
     if (result._tag === "Failure") {
       submissionPending.current = false;
-      alertFailure(m(msg("Could not save task")), result);
+      reportFailure(m(msg("Could not save task")), result);
       return;
     }
     navigation.goBack();
@@ -1412,7 +1401,7 @@ function WebhookScheduleDetails(props: {
       { reportFailure: false },
     );
     setRotating(false);
-    alertFailure(m(msg("Could not rotate URL")), result);
+    reportFailure(m(msg("Could not rotate URL")), result);
   };
   return (
     <View layout={{ gap: 8, paddingLeft: 18, paddingRight: 18, paddingTop: 12, paddingBottom: 12 }}>

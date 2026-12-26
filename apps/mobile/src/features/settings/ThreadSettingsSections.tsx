@@ -16,7 +16,6 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { supportsSharedSettingsSync } from "@t3tools/client-runtime/state/shared-settings";
 import { AppText as Text } from "../../components/ui/AppText";
-import { useEnvironments } from "../../state/environments";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -24,7 +23,9 @@ import { SettingsSection } from "./components/SettingsSection";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { planAutoSettleSettingsSync, type AutoSettleSettings } from "./autoSettleSettingsSync";
-import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
+import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
+import { useSettingsEnvironmentFilter, type SettingsTarget } from "./settings-environment-filter";
+import { UniversalMemorySettings } from "./UniversalMemorySettings";
 import {
   managedSettingReason,
   resolveMobileSettingsTargets,
@@ -37,6 +38,9 @@ export function SettingsLabsRouteScreen() {
   const insets = useSafeAreaInsets();
   const savePreferences = useAtomCommand(saveMobilePreferences);
   const preferences = useAtomValue(mobilePreferencesAtom);
+  const environmentMenu = useSettingsEnvironmentMenu();
+  const { selectedTargets, selectedProjectKey } = useSettingsEnvironmentFilter();
+  const betaEnvironments = selectedProjectKey === null ? selectedTargets : [];
   const boringSidebarEnabled =
     AsyncResult.isSuccess(preferences) && preferences.value.boringSidebarEnabled === true;
 
@@ -45,7 +49,7 @@ export function SettingsLabsRouteScreen() {
     return <SettingsScreen title={gt`Labs`}>{null}</SettingsScreen>;
 
   return (
-    <SettingsScreen title={gt`Labs`}>
+    <SettingsScreen title={gt`Labs`} menus={[environmentMenu]}>
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}
@@ -84,7 +88,9 @@ export function SettingsLabsRouteScreen() {
             {gt`Group sidebar threads into project folders. Pinned threads stay on top, and Snoozed and Settled stay below the folders.`}
           </Text>
         </View>
+        <UniversalMemorySettings />
         <MachineBetaSection
+          environments={betaEnvironments}
           title={gt`Thread groups`}
           icon="square.grid.2x2"
           capability="threadGroups"
@@ -96,6 +102,7 @@ export function SettingsLabsRouteScreen() {
           }
         />
         <MachineBetaSection
+          environments={betaEnvironments}
           title={gt`Fast worktree checkout`}
           icon="bolt.circle"
           capability="fastWorktreeCheckout"
@@ -103,6 +110,7 @@ export function SettingsLabsRouteScreen() {
           description={gt`On a Mac, clone new worktrees from a checkout cached in the T3 home folder instead of writing every file. Uses Git’s normal checkout when it can’t. Turning it off deletes the cache.`}
         />
         <MachineBetaSection
+          environments={betaEnvironments}
           title={gt`Delete old tool calls`}
           icon="trash"
           capability="deleteOldToolCalls"
@@ -110,6 +118,7 @@ export function SettingsLabsRouteScreen() {
           description={gt`Permanently delete tool calls and reasoning after a subagent is idle for 2 days or another thread for 30 days, and long tool input and output from before a compaction after 2 days. Messages and answers stay. Runs only when the database is over 1 GiB.`}
         />
         <MachineBetaSection
+          environments={betaEnvironments}
           title={gt`Background compaction`}
           icon="arrow.down.right.and.arrow.up.left"
           setting="backgroundCompactionEnabled"
@@ -318,12 +327,14 @@ type MachineBetaSetting =
 
 /** One switch per connected machine that offers the beta, since each machine's own setting decides. */
 function MachineBetaSection({
+  environments,
   title,
   icon,
   capability,
   setting,
   description,
 }: {
+  readonly environments: readonly SettingsTarget[];
   readonly title: string;
   readonly icon: ComponentProps<typeof SettingsSwitchRow>["icon"];
   readonly capability?: "fastWorktreeCheckout" | "deleteOldToolCalls" | "threadGroups";
@@ -331,13 +342,10 @@ function MachineBetaSection({
   readonly description: string;
 }) {
   const gt = useGT();
-  const { environments } = useEnvironments();
   const supported = environments.filter(
     (environment) =>
-      environment.connection.phase === "connected" &&
-      environment.serverConfig != null &&
-      (capability === undefined ||
-        environment.serverConfig.environment.capabilities[capability] === true),
+      capability === undefined ||
+      environment.serverConfig.environment.capabilities[capability] === true,
   );
   const writable = useEnvironmentsWithScope(supported, AuthSettingsWriteScope);
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
@@ -349,7 +357,7 @@ function MachineBetaSection({
     <View className="gap-3">
       <SettingsSection title={gt`Beta: ${{ feature: title }}`}>
         {supported.map((environment) => {
-          const policy = environment.serverConfig?.managedPolicy;
+          const policy = environment.serverConfig.managedPolicy;
           const managed = isManagedSettingPath(policy, setting);
           return (
             <SettingsSwitchRow
@@ -361,7 +369,7 @@ function MachineBetaSection({
                     subtitle: gt`Managed by ${{ organization: policy?.organization }}.`,
                   }
                 : {})}
-              value={environment.serverConfig?.settings[setting] === true}
+              value={environment.serverConfig.settings[setting] === true}
               disabled={managed || !writable.has(environment.environmentId)}
               onValueChange={(value) =>
                 void updateSettings({

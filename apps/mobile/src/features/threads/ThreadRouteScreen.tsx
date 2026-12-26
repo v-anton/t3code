@@ -169,6 +169,7 @@ import {
 import { ThreadInspectorHeader, type ThreadInspectorPresentation } from "./thread-inspector-header";
 import { InspectorContentScope, ThreadInspectorPreview } from "./thread-inspector-preview";
 import { useStartSideChat } from "./useStartSideChat";
+import { useThreadMemorySwitch } from "./useThreadMemorySwitch";
 import { useThreadStatusAnnouncements } from "./useThreadStatusAnnouncements";
 import type { ThreadInspectorMode, ThreadInspectorTarget } from "./thread-inspector-navigation";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
@@ -1584,6 +1585,7 @@ function ThreadRouteContent(
   const hasSubagents = useThreadHasSubagents(
     props.inspectorPresentation ? null : selectedThreadDetailRef,
   );
+  const memorySwitch = useThreadMemorySwitch(selectedThreadListed ? selectedThread : null);
   const activityItems: AppBarMenuItem[] = [];
   if (hasSubagents && !props.inspectorPresentation) {
     activityItems.push({
@@ -1609,6 +1611,14 @@ function ThreadRouteContent(
       icon: "terminal",
       selected: activity?.kind === "background",
       onPress: () => toggleActivity("background"),
+    });
+  }
+  if (memorySwitch !== null && !props.inspectorPresentation) {
+    activityItems.push({
+      id: memorySwitch.id,
+      title: memorySwitch.title,
+      icon: "brain",
+      onPress: () => void memorySwitch.run(),
     });
   }
   const activityMenu: AppBarMenu | null = activityItems.length

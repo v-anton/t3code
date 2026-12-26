@@ -9,6 +9,7 @@ import type {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
+import type { MemoryRecord } from "@t3tools/contracts/memory";
 import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type {
@@ -417,6 +418,13 @@ export type SettingsRoutes = {
   };
   ScheduledTaskBranch: undefined;
   ScheduledTaskThread: undefined;
+  Memory: undefined;
+  /** Adds a memory, or edits `memory`. */
+  MemoryForm: {
+    readonly environmentId: EnvironmentId;
+    readonly projectId: ProjectId | null;
+    readonly memory: MemoryRecord | null;
+  };
   Projects: undefined;
   Project: { readonly groupKey: string };
   About: undefined;

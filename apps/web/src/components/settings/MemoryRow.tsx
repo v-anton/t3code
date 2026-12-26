@@ -1,3 +1,4 @@
+import { MEMORY_KIND_LABELS, MEMORY_SCOPE_LABELS } from "@t3tools/client-runtime/memory-copy";
 import { filterMemories } from "@t3tools/client-runtime/state/memory";
 import type { EnvironmentId, MemoryId } from "@t3tools/contracts/baseSchemas";
 import type { MemoryRecord } from "@t3tools/contracts/memory";
@@ -21,7 +22,6 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { MEMORY_KIND_LABELS, MEMORY_SCOPE_LABELS } from "./memoryCopy";
 import type { MemoryListFilter } from "./MemoryFilters";
 import { SettingsRow } from "./settingsLayout";
 import { SourceThreadLink } from "./SourceThreadLink";

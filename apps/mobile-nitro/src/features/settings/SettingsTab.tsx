@@ -39,6 +39,8 @@ import {
 } from "./TextGeneratorScreens.tsx";
 import { UsageSourceFormScreen, UsageSourceScreen } from "./UsageSourceScreens.tsx";
 import { McpServerScreen, McpServerVariableScreen } from "./McpServerScreen.tsx";
+import { MemoryFormScreen } from "./MemoryFormScreen.tsx";
+import { MemoryScreen } from "./MemoryScreen.tsx";
 import { NavigationTabsScreen } from "./NavigationTabsScreen.tsx";
 import { NotificationsScreen } from "./NotificationsScreen.tsx";
 import { PairingLinkScreen } from "./PairingLinkScreen.tsx";
@@ -121,7 +123,6 @@ const StandardAboutScreen = standardSettings(AboutScreen);
 const StandardClientStorageScreen = standardSettings(ClientStorageScreen);
 const StandardDiagnosticsScreen = standardSettings(DiagnosticsScreen);
 const StandardLicenseDetailScreen = standardSettings(LicenseDetailScreen);
-const StandardLabsScreen = standardSettings(LabsScreen);
 const StandardUsageAccountScreen = standardSettings(UsageAccountScreen);
 
 export function SettingsTab() {
@@ -440,6 +441,19 @@ export function SettingsTab() {
         options={{ title: m(msg("Destination")) }}
       />
       <SettingsStack.Screen
+        name="Memory"
+        component={MemoryScreen}
+        getId={() => "Memory"}
+        options={{ title: m(msg({ context: "what agents remember" })`Memory`) }}
+      />
+      <SettingsStack.Screen
+        name="MemoryForm"
+        component={MemoryFormScreen}
+        options={({ route }) => ({
+          title: route.params.memory === null ? m(msg("Add a memory")) : m(msg("Edit memory")),
+        })}
+      />
+      <SettingsStack.Screen
         name="Projects"
         component={StandardProjectsScreen}
         getId={() => "Projects"}
@@ -488,7 +502,7 @@ export function SettingsTab() {
       />
       <SettingsStack.Screen
         name="Labs"
-        component={StandardLabsScreen}
+        component={LabsScreen}
         getId={() => "Labs"}
         options={{ title: m(msg("Labs")) }}
       />

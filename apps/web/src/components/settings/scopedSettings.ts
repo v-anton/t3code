@@ -18,6 +18,7 @@ import { isSettingsConfigPending } from "@t3tools/client-runtime/state/shared-se
 import { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgroundActivitySettings";
 import {
   clearProjectSettingsOverrides,
+  projectOverridePatch,
   resolveProjectSettings,
   resolveWorktreeCleanup,
   type ProjectSettingSource,
@@ -64,15 +65,6 @@ export function projectOverrideKey(
 ): ProjectScopedServerSettingKey | undefined {
   if (key === "memory") return field === "enabled" ? "memoryEnabled" : undefined;
   return isProjectScopedSettingKey(key) ? key : undefined;
-}
-
-/** `patch` with every part under the key a project stores it under. */
-function projectOverridePatch(patch: ServerSettingsPatch): Readonly<Record<string, unknown>> {
-  const { memory, ...rest } = patch;
-  if (memory === undefined || Object.keys(memory).some((field) => field !== "enabled")) {
-    return patch;
-  }
-  return memory.enabled === undefined ? rest : { ...rest, memoryEnabled: memory.enabled };
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {

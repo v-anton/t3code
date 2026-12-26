@@ -22,6 +22,7 @@ import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
 import { ScrollView, ScrollViewContent, Text, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
+import { environmentQueryError } from "../../lib/failures.ts";
 import { useSelectedSplitDetail } from "../../navigation/rootNavigation.ts";
 import { selectSplitDetail, useSplitRole } from "../../navigation/splitView.ts";
 import type { DetailRoutes } from "../../routes.ts";
@@ -36,7 +37,7 @@ import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { useForgeListTitle } from "../forge/forgeList.tsx";
 import { ListMessage } from "../forge/ForgeUI.tsx";
-import { WorkflowChip, workflowQueryError, workflowToneColor } from "./WorkflowStepCard.tsx";
+import { WorkflowChip, workflowToneColor } from "./WorkflowStepCard.tsx";
 import { useWorkflowSubjectOpener, workflowSubjectLine } from "./WorkflowSubject.tsx";
 
 const TABS = [
@@ -312,7 +313,7 @@ export function WorkflowsScreen(props?: { readonly standalone?: boolean }) {
     return {
       environment,
       snapshot: result === undefined ? null : Option.getOrNull(AsyncResult.value(result)),
-      error: result?._tag === "Failure" ? workflowQueryError(result.cause, m) : null,
+      error: result?._tag === "Failure" ? environmentQueryError(result.cause, m) : null,
     };
   });
   const withRuns = sections.flatMap(({ environment, snapshot }) =>

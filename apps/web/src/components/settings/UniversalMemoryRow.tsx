@@ -1,3 +1,4 @@
+import { NATIVE_MEMORY_MODE_LABELS } from "@t3tools/client-runtime/memory-copy";
 import { hasNativeMemoryMode } from "@t3tools/client-runtime/state/memory";
 import {
   MAX_MEMORY_DAILY_EXTRACT_CAP,
@@ -16,7 +17,6 @@ import { Button } from "../ui/button";
 import { NumberField, NumberFieldGroup, NumberFieldInput } from "../ui/number-field";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { commitNumberFieldOnEnter } from "./commitNumberFieldOnEnter";
-import { NATIVE_MEMORY_MODE_LABELS } from "./memoryCopy";
 import { ScopedSwitch } from "./ScopedSwitch";
 import { SettingResetButton, SettingsRow } from "./settingsLayout";
 import { useSettingsScope } from "./SettingsScopeContext";

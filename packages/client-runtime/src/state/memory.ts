@@ -1,19 +1,17 @@
-import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
-import type {
-  MemoryListRpcInput,
-  MemoryRecord,
-  MemoryScope,
-  MemorySearchHit,
-} from "@t3tools/contracts/memory";
+import type { EnvironmentId, MemoryId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { MemoryListRpcInput, MemoryRecord, MemorySearchHit } from "@t3tools/contracts/memory";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import type { ServerSettings } from "@t3tools/contracts/settings";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Effect from "effect/Effect";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
+import { resolveProviderInstanceDisplayName } from "./providerInstanceDisplay.ts";
 import {
   createAtomCommandScheduler,
   createEnvironmentRpcCommand,
@@ -131,6 +129,74 @@ export const isMemoryUsedOnEnvironment = (config: MemoryConfig): boolean =>
     (overrides) => overrides.memoryEnabled === true,
   );
 
+/**
+ * What an app shows of memory outside the manager: which connected environments use it, how many
+ * memories are new, and whether a thread is paused.
+ */
+export function createMemoryStatusAtoms(input: {
+  readonly memory: Pick<
+    ReturnType<typeof createMemoryEnvironmentAtoms>,
+    "listMemories" | "getThreadMemoryOptOut"
+  >;
+  readonly serverConfigsAtom: Atom.Atom<ReadonlyMap<EnvironmentId, NonNullable<MemoryConfig>>>;
+  readonly connectedEnvironmentIdsAtom: Atom.Atom<ReadonlyArray<EnvironmentId>>;
+}) {
+  // A key rather than a list, so a settings push that leaves memory alone renders nothing again.
+  const environmentsKeyAtom = Atom.make((get) => {
+    const configs = get(input.serverConfigsAtom);
+    return get(input.connectedEnvironmentIdsAtom)
+      .filter((id) => isMemoryUsedOnEnvironment(configs.get(id)))
+      .join("\n");
+  }).pipe(Atom.withLabel("memory-status:environments"));
+  const environmentIdsAtom = Atom.make((get): ReadonlyArray<EnvironmentId> => {
+    const key = get(environmentsKeyAtom);
+    return key === "" ? [] : (key.split("\n") as EnvironmentId[]);
+  }).pipe(Atom.withLabel("memory-status:environment-ids"));
+  const newCountAtom = Atom.make((get) =>
+    get(environmentIdsAtom).reduce((count, environmentId) => {
+      const list = get(
+        input.memory.listMemories({
+          environmentId,
+          input: { status: "active", unreviewedOnly: true, limit: 1 },
+        }),
+      );
+      return count + (list._tag === "Success" ? list.value.unreviewedCount : 0);
+    }, 0),
+  ).pipe(Atom.withLabel("memory-status:new-count"));
+  const threadPausedFamily = Atom.family((key: string) => {
+    const [environmentId, threadId, projectId] = JSON.parse(key) as [
+      EnvironmentId,
+      ThreadId,
+      ProjectId | null,
+    ];
+    return Atom.make((get): boolean | null => {
+      if (!isMemoryEnabledForProject(get(input.serverConfigsAtom).get(environmentId), projectId)) {
+        return null;
+      }
+      const optOut = get(
+        input.memory.getThreadMemoryOptOut({ environmentId, input: { threadId } }),
+      );
+      return AsyncResult.getOrElse(optOut, () => null)?.disabled ?? null;
+    }).pipe(Atom.withLabel("memory-status:thread-paused"));
+  });
+  return {
+    /** The connected environments that use memory, for all of their projects or for some. */
+    environmentIdsAtom,
+    /** How many memories nobody has reviewed yet, on every environment that uses memory. */
+    newCountAtom,
+    /**
+     * Whether the user turned memory off for a thread. Null while memory is off for its project,
+     * where there is nothing to pause, and until the environment has answered.
+     */
+    threadPausedAtom: (thread: {
+      readonly environmentId: EnvironmentId;
+      readonly threadId: ThreadId;
+      readonly projectId: ProjectId | null;
+    }) =>
+      threadPausedFamily(JSON.stringify([thread.environmentId, thread.threadId, thread.projectId])),
+  };
+}
+
 /** The agents that keep a memory of their own and follow `nativeMode`. */
 const NATIVE_MEMORY_DRIVERS: ReadonlySet<ProviderDriverKind> = new Set([
   ProviderDriverKind.make("claudeAgent"),
@@ -139,6 +205,46 @@ const NATIVE_MEMORY_DRIVERS: ReadonlySet<ProviderDriverKind> = new Set([
 
 export const hasNativeMemoryMode = (driver: ProviderDriverKind): boolean =>
   NATIVE_MEMORY_DRIVERS.has(driver);
+
+/** An environment's enabled agents that follow `nativeMode`, by the name the user gave them. */
+export const nativeMemoryAgents = (providers: ReadonlyArray<ServerProvider>) =>
+  providers
+    .filter((provider) => provider.enabled && hasNativeMemoryMode(provider.driver))
+    .map((provider) => ({
+      instanceId: provider.instanceId,
+      name: resolveProviderInstanceDisplayName(provider),
+    }));
+
+/**
+ * What a manager over several environments lists. Checkouts of a repository on one environment
+ * share its memories, so each environment comes once. Environments that don't use memory show only
+ * when none of the others do, so the user can still reach what they hold.
+ */
+export function memoryManagerTargets<
+  Environment extends {
+    readonly environmentId: EnvironmentId;
+    readonly serverConfig: MemoryConfig;
+  },
+>(
+  environments: ReadonlyArray<Environment>,
+  checkouts: ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly id: ProjectId;
+  }> | null,
+) {
+  const targets = environments.flatMap((environment) => {
+    const checkout = checkouts?.find(
+      ({ environmentId }) => environmentId === environment.environmentId,
+    );
+    return checkouts !== null && checkout === undefined
+      ? []
+      : [{ environment, projectId: checkout?.id ?? null }];
+  });
+  const inUse = targets.filter(({ environment }) =>
+    isMemoryUsedOnEnvironment(environment.serverConfig),
+  );
+  return inUse.length > 0 ? inUse : targets;
+}
 
 /** Matches the server's `unreviewedCount`: a memory that is gone needs no review. */
 const isUnreviewed = (memory: MemoryRecord) =>
@@ -189,7 +295,7 @@ export const sortMemoriesForManager = (
  * What a search shows of a loaded list: the server's matches in its order, then the rest that hold
  * every word. The server returns only its best few, and nothing yet while it is still searching.
  */
-export function searchLoadedMemories(
+function searchLoadedMemories(
   memories: ReadonlyArray<MemoryRecord>,
   hits: ReadonlyArray<MemorySearchHit>,
   text: string,
@@ -199,33 +305,36 @@ export function searchLoadedMemories(
   return [...new Set([...found, ...filterMemories(memories, { text })])];
 }
 
-export interface MemoryScopeGroup {
-  readonly key: string;
-  readonly scope: MemoryScope;
-  readonly memories: ReadonlyArray<MemoryRecord>;
-}
+/** The most memories the server lists or marks at once. */
+export const MEMORY_LIST_LIMIT = 500;
+export const MEMORY_SEARCH_LIMIT = 20;
+const MEMORY_SEARCH_MAX_CHARS = 400;
 
-const scopeSortKey = (scope: MemoryScope) =>
-  scope.type === "global"
-    ? (["", ""] as const)
-    : ([scope.scopeKey, scope.type === "path" ? scope.pathPrefix : ""] as const);
+/** What was typed as a search the server accepts. */
+export const memorySearchText = (typed: string) =>
+  typed.trim().slice(0, MEMORY_SEARCH_MAX_CHARS).trim();
 
-/** Global memories, then each project's followed by its folders'. Keeps the order in each group. */
-export function groupMemoriesByScope(
+/**
+ * The rows of a manager, and the search matches past the end of a list the server cut short. Those
+ * have no record yet, so a client loads each by its id.
+ */
+export function memoryManagerRows(
   memories: ReadonlyArray<MemoryRecord>,
-): ReadonlyArray<MemoryScopeGroup> {
-  const groups = new Map<string, { scope: MemoryScope; memories: Array<MemoryRecord> }>();
-  for (const memory of memories) {
-    const key = JSON.stringify(scopeSortKey(memory.scope));
-    const group = groups.get(key);
-    if (group === undefined) groups.set(key, { scope: memory.scope, memories: [memory] });
-    else group.memories.push(memory);
-  }
-  return Array.from(groups, ([key, group]): MemoryScopeGroup => ({ key, ...group })).sort(
-    (a, b) => {
-      const [aProject, aFolder] = scopeSortKey(a.scope);
-      const [bProject, bFolder] = scopeSortKey(b.scope);
-      return aProject.localeCompare(bProject) || aFolder.localeCompare(bFolder);
-    },
-  );
+  hits: ReadonlyArray<MemorySearchHit>,
+  text: string,
+): {
+  readonly matches: ReadonlyArray<MemoryRecord>;
+  readonly unlistedIds: ReadonlyArray<MemoryId>;
+  readonly truncated: boolean;
+} {
+  const sorted = sortMemoriesForManager(memories);
+  const truncated = memories.length >= MEMORY_LIST_LIMIT;
+  const listedIds = new Set(memories.map(({ id }) => id));
+  return {
+    matches: text === "" ? sorted : searchLoadedMemories(sorted, hits, text),
+    unlistedIds: truncated
+      ? hits.flatMap(({ card }) => (listedIds.has(card.id) ? [] : card.id))
+      : [],
+    truncated,
+  };
 }

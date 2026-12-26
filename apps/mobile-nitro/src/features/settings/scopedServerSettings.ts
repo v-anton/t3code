@@ -16,6 +16,7 @@ import {
 } from "@t3tools/contracts/settings";
 import {
   clearProjectSettingsOverrides,
+  projectOverridePatch,
   resolveProjectSettings,
 } from "@t3tools/shared/projectSettings";
 import { msg } from "gt-i18n";
@@ -125,7 +126,8 @@ export function planMobileScopedSettingsPatch(
   if (!projectSelected) {
     return targets.map((target) => ({ environmentId: target.environment.environmentId, patch }));
   }
-  const keys = Object.keys(patch);
+  const overridePatch = projectOverridePatch(patch);
+  const keys = Object.keys(overridePatch);
   if (
     keys.some(
       (key) => !PROJECT_SCOPED_SERVER_SETTING_KEYS.includes(key as ProjectScopedServerSettingKey),
@@ -139,7 +141,7 @@ export function planMobileScopedSettingsPatch(
     const current =
       target.environment.serverConfig.settings.projectSettingsOverrides[target.projectId] ?? {};
     const next: Record<string, unknown> = { ...current };
-    for (const [key, value] of Object.entries(patch)) {
+    for (const [key, value] of Object.entries(overridePatch)) {
       if (
         value === null &&
         !isNullableProjectSettingsOverride(key as ProjectScopedServerSettingKey)

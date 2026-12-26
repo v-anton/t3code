@@ -1,6 +1,7 @@
-import type { MemoryDraftProblem } from "@t3tools/client-runtime/memory-form";
 import type { MemoryKind, MemoryScope, NativeMemoryMode } from "@t3tools/contracts/memory";
-import { msg, type Msg } from "gt-react";
+import { msg, type Msg } from "gt-i18n";
+
+import type { MemoryDraftProblem } from "./memoryForm.ts";
 
 export const MEMORY_KIND_LABELS: Readonly<Record<MemoryKind, string | Msg>> = {
   preference: msg({ context: "kind of memory" })`Preference`,

@@ -1,4 +1,9 @@
 import {
+  MEMORY_KIND_LABELS,
+  MEMORY_SCOPE_LABELS,
+  memoryDraftProblemCopy,
+} from "@t3tools/client-runtime/memory-copy";
+import {
   memoryDraftOf,
   memoryDraftProblem,
   memorySaveInput,
@@ -29,7 +34,6 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
-import { MEMORY_KIND_LABELS, MEMORY_SCOPE_LABELS, memoryDraftProblemCopy } from "./memoryCopy";
 
 const SCOPE_TYPES = ["project", "path", "global"] as const satisfies ReadonlyArray<
   MemoryScope["type"]
