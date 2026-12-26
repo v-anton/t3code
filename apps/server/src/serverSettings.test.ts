@@ -501,7 +501,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         hidden: false,
         profile: { preset: "reviewer" },
       });
-      for (const misspelt of [`{ "preset": "reviwer" }`, `{ "presets": "reviewer" }`]) {
+      for (const misspelt of [
+        `{ "preset": "reviwer" }`,
+        `{ "presets": "reviewer" }`,
+        `{ "toString": "reviewer" }`,
+      ]) {
         assert.deepStrictEqual(yield* profileFrom(withProfile(misspelt)), {
           hidden: false,
           profile: { allow: [] },
