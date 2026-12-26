@@ -2,7 +2,11 @@ import { RegistryContext, useAtomSet, useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { NeedsYouEntry } from "@t3tools/client-runtime/state/needs-you";
 import { createNeedsYouAnswers } from "@t3tools/client-runtime/state/needs-you-answers";
-import { needsYouKeyHints, needsYouRelation } from "@t3tools/client-runtime/state/needs-you-copy";
+import {
+  needsYouKeyHints,
+  needsYouRelation,
+  noLongerWaitsMessage,
+} from "@t3tools/client-runtime/state/needs-you-copy";
 import {
   createNeedsYouSessionAtom,
   type NeedsYouEvent,
@@ -420,7 +424,11 @@ export function NeedsYouPage() {
                   <p className="mt-0.5 flex flex-wrap items-center gap-x-1 text-xs text-muted-foreground">
                     <span className="flex min-w-0 items-center gap-1.5">
                       <NeedsYouKindIcon kind={focused.kind} />
-                      <NeedsYouAsks entry={focused} read={focused.kind === "card"} />
+                      {status === "gone" ? (
+                        noLongerWaitsMessage(m)
+                      ) : (
+                        <NeedsYouAsks entry={focused} read={focused.kind === "card"} />
+                      )}
                     </span>
                     {"parent" in focused && focused.parent !== null ? (
                       <span dir="auto">· {needsYouRelation(focused.parent, m)}</span>

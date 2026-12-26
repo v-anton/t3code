@@ -11,7 +11,6 @@ import {
   needsYouFocusStatus,
   type NeedsYouSession,
 } from "@t3tools/client-runtime/state/needs-you-session";
-import { connectionStatusText } from "@t3tools/client-runtime/connection";
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -77,23 +76,16 @@ export function NeedsYouAsks({
   return needsYouAsks(entry, kind === "secret" || kind === "link" ? kind : null, m);
 }
 
-/** The machine an entry waits on and, while this client cannot reach it, how that stands. */
+/** The project of an entry and the machine it waits on. */
 function MachineLine({
   environmentId,
   project,
-  away,
 }: {
   readonly environmentId: EnvironmentId;
   readonly project: string | null;
-  readonly away: boolean;
 }) {
-  const m = useMessages();
   const environment = useEnvironment(environmentId);
-  const words = [
-    project,
-    environment?.label,
-    away && environment !== null ? connectionStatusText(environment.connection, m) : null,
-  ].filter((word) => word);
+  const words = [project, environment?.label].filter((word) => word);
   return words.length === 0 ? null : (
     <span dir="auto" className="truncate text-xs text-muted-foreground">
       {words.join(" · ")}
@@ -252,11 +244,7 @@ export function NeedsYouList({
                       {relation === null ? null : ` · ${relation}`}
                     </span>
                     {project === null && !showMachine && !away ? null : showMachine || away ? (
-                      <MachineLine
-                        environmentId={entry.environmentId}
-                        project={project}
-                        away={away}
-                      />
+                      <MachineLine environmentId={entry.environmentId} project={project} />
                     ) : (
                       <span dir="auto" className="truncate text-xs text-muted-foreground">
                         {project}
