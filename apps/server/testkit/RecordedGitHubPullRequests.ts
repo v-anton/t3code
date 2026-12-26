@@ -23,7 +23,6 @@ interface RecordedRemark {
   readonly body?: string;
 }
 
-/** One pull request on the host. Every answer is a recorded GitHub response with these fields set. */
 export interface RecordedPullRequest {
   readonly head?: string;
   readonly state?: "OPEN" | "MERGED" | "CLOSED";
@@ -227,7 +226,6 @@ const answer = (operation: string, number: number, pr: RecordedPullRequest): obj
   }
 };
 
-/** The real GitHub provider, reading `host` through recorded responses. */
 export const makeRecordedGitHubProvider = Effect.fn("makeRecordedGitHubProvider")(function* (
   host: ReadonlyMap<number, RecordedPullRequest>,
   onRequest: (operation: string) => void = () => {},

@@ -8,7 +8,6 @@ import * as ManagedPolicy from "../src/policy/ManagedPolicy.ts";
 import * as WebhookIngress from "../src/scheduledTasks/WebhookIngress.ts";
 import * as WorkflowHooks from "../src/workflows/WorkflowHooks.ts";
 
-/** What the workflow engine takes requests through, over the database provided to it. */
 export const layerWorkflowHooks = Layer.merge(WebhookIngress.layer, WorkflowHooks.layer).pipe(
   Layer.provide(ServerSecretStore.layer),
   Layer.provide(ServerConfig.layerTest("/repo", { prefix: "t3-workflow-hooks-" })),

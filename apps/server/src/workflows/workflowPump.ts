@@ -1,5 +1,3 @@
-// Takes what happened in T3 Code to the workflows that asked for it with `on`: starts a run for a
-// trigger, wakes a run that waits. Lives in the engine's scope, and goes on from the database.
 import type { WorkflowCause } from "@t3tools/contracts/workflow";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
@@ -26,14 +24,12 @@ import {
 } from "./WorkflowEventLog.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 
-/** An event trigger of a loaded workflow, by the id its place in the events is kept under. */
 export interface Listening {
   readonly id: string;
   readonly definition: WorkflowDefinition;
   readonly trigger: EventTrigger;
 }
 
-/** Keeps in the workflow's history that a run was not started, and why. */
 export type NotStarted = (
   definition: WorkflowDefinition,
   run: Pick<
@@ -49,7 +45,6 @@ const canMiss = ({ types }: EventFilter) => types.some((type) => type !== "workf
 
 export const make = Effect.fn("WorkflowPump.make")(function* (options: {
   readonly listening: ReadonlyArray<Listening>;
-  /** The versions this engine can go on with; a run of another holds nothing back. */
   readonly tags: ReadonlyArray<string>;
   readonly start: (
     workflow: string,
@@ -99,7 +94,6 @@ export const make = Effect.fn("WorkflowPump.make")(function* (options: {
         threadId: outcome === "gap" ? null : eventOf(event).threadId,
       });
 
-  /** Reads on from where the trigger was, and keeps what each event it wants comes to. */
   const takeEvents = Effect.fnUntraced(function* (listening: Listening) {
     const { id, definition, trigger } = listening;
     while (true) {
@@ -191,14 +185,12 @@ export const make = Effect.fn("WorkflowPump.make")(function* (options: {
     }
   });
 
-  // What one workflow cannot do now it tries again on the next look, and holds back no other.
   const keepGoing =
     (message: string) =>
     <E, R>(effect: Effect.Effect<void, E, R>) =>
       Effect.catchCause(effect, (cause) => Effect.logWarning(message, cause));
 
   return {
-    /** Whether anyone here asks for events, so that a look can wait for the sweep when not. */
     wanted: () => waiting || options.listening.length > 0,
     look: Effect.gen(function* () {
       if (options.listening.length === 0 && (yield* log.passedOver)) return;

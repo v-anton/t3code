@@ -76,7 +76,6 @@ export const issueReference = (
   state: seen?.state.category,
 });
 
-/** A thread of this server, which a client opens by its id. */
 export const threadReference = ({ threadId }: { readonly threadId: string }): ReferenceInput => ({
   kind: WorkflowReferenceKind.thread,
   key: threadId,

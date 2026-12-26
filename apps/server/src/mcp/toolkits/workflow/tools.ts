@@ -138,7 +138,6 @@ const ThreadWorkflowTool = Tool.make("t3_workflow_runs", {
     runs: Schema.optional(Schema.Array(ThreadRun)),
     run: Schema.optional(ThreadRun),
     result: Schema.optional(Schema.Json),
-    /** The newest steps, with how many came before them. */
     steps: Schema.optional(
       Schema.Array(
         Schema.Struct({

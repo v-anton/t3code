@@ -10,7 +10,6 @@ import { checkOptions, checkText } from "./options.ts";
 const LONGEST_TIMEOUT_MS = 60_000;
 const isViewport = Schema.is(PreviewViewportSize);
 
-/** The server's own browser, as much of it as a step may use. */
 export class WorkflowPreview extends Context.Service<
   WorkflowPreview,
   {
@@ -20,7 +19,6 @@ export class WorkflowPreview extends Context.Service<
   }
 >()("t3/workflows/previewApi/WorkflowPreview") {}
 
-/** For an engine with no browser behind it: every call says so. */
 export const unavailable = WorkflowPreview.of({
   verify: Effect.fnUntraced(function* () {
     return yield* new PreviewVerify.PreviewVerifyError({

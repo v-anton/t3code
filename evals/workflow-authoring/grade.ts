@@ -38,7 +38,6 @@ export interface World {
   readonly server: <A>(
     use: (workflows: Workflows.Workflows["Service"]) => Effect.Effect<A, Workflows.WorkflowError>,
   ) => Effect.Effect<A, Workflows.WorkflowError>;
-  /** Tells the server's workflows of these, as it does of what happens in its threads. */
   readonly happened: (events: ReadonlyArray<WorkflowEvent>) => Effect.Effect<void>;
   /** The run once it is in one of these states, or nothing after ten seconds. */
   readonly reaches: (

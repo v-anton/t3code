@@ -1,5 +1,3 @@
-// The workflows behind an event, a message or a run, which is how a loop of workflows is told from
-// work a person asked for.
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { WorkflowCause } from "@t3tools/contracts/workflow";
 import * as DateTime from "effect/DateTime";
@@ -13,7 +11,6 @@ import * as SqlClient from "effect/sql/SqlClient";
 const MAX_HOPS = 3;
 
 export const causeText = (cause: WorkflowCause): string => JSON.stringify(cause);
-/** A `cause_json` as this server wrote it. */
 export const causeOf = (json: string | null | undefined): WorkflowCause | null =>
   json === null || json === undefined ? null : (JSON.parse(json) as WorkflowCause);
 
@@ -37,7 +34,6 @@ export const causesTogether = (causes: ReadonlyArray<WorkflowCause | null>): Wor
     };
   }, null);
 
-/** What `run` sets off has this cause: what set it off, and the run itself. */
 export const causedByRun = (
   environmentId: EnvironmentId,
   run: { readonly run_id: string; readonly workflow: string; readonly cause_json: string | null },
@@ -55,10 +51,6 @@ export const causedByRun = (
   };
 };
 
-/**
- * What a run of `workflow` started by an event or an agent with `cause` is given as its own, or
- * why the loop guard does not let it start.
- */
 export const hopTo = (
   environmentId: EnvironmentId,
   workflow: string,
@@ -98,7 +90,6 @@ export const messageCaused = Effect.fn("workflowCause.messageCaused")(function* 
   `;
 }, Effect.orDie);
 
-/** What `messageCaused` kept for a message that this server goes on to send elsewhere. */
 export const causeOfMessage = Effect.fn("workflowCause.causeOfMessage")(function* (
   sql: SqlClient.SqlClient,
   messageId: string,
@@ -109,7 +100,6 @@ export const causeOfMessage = Effect.fn("workflowCause.causeOfMessage")(function
   return causeOf(sent?.cause_json);
 });
 
-/** The workflows behind what the agent of `threadId` does now. */
 export const causeOfAgent = Effect.fn("workflowCause.causeOfAgent")(function* (
   sql: SqlClient.SqlClient,
   threadId: string,
@@ -199,7 +189,6 @@ export const causeOfTurn = Effect.fn("workflowCause.causeOfTurn")(function* (
   return null;
 });
 
-/** The turn `threadId` was in at `at`, or the last one it had started by then. */
 export const turnOf = Effect.fn("workflowCause.turnOf")(function* (
   sql: SqlClient.SqlClient,
   threadId: string,

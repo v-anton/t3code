@@ -1580,7 +1580,6 @@ describe("thread multi-select state and bulk action planning", () => {
     const waiting = { ...active, branchPullRequest };
     expect(plan([waiting]).snoozeUntilPullRequest).toBe(true);
     expect(plan([waiting, active]).snoozeUntilPullRequest).toBe(false);
-    // An older server ignores the request and would sleep to the time limit.
     expect(plan([waiting, { ...triageOnly, branchPullRequest }]).snoozeUntilPullRequest).toBe(
       false,
     );

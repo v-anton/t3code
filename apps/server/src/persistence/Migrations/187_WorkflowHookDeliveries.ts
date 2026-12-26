@@ -26,6 +26,5 @@ export default Effect.gen(function* () {
     CREATE INDEX workflow_hook_deliveries_hook
     ON workflow_hook_deliveries (workflow, hook, received_at)
   `;
-  // The run a relay delivery started, to answer it with when it comes again.
   yield* sql`ALTER TABLE scheduled_task_webhook_relay_deliveries ADD COLUMN run_id TEXT`;
 });

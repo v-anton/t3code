@@ -115,7 +115,6 @@ export interface BulkThreadActionsPlan {
   readonly settle: ReadonlyArray<EnvironmentThreadShell>;
   readonly unsettle: ReadonlyArray<EnvironmentThreadShell>;
   readonly snooze: ReadonlyArray<EnvironmentThreadShell>;
-  /** Every thread in `snooze` can wait for a pull request, so the menu can offer it for all. */
   readonly snoozeUntilPullRequest: boolean;
   readonly unsnooze: ReadonlyArray<EnvironmentThreadShell>;
   readonly pin: ReadonlyArray<EnvironmentThreadShell>;

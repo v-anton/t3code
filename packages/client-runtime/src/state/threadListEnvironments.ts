@@ -130,7 +130,6 @@ interface ThreadListEnvironments {
   readonly machineByEnvironmentId: Map<EnvironmentId, EnvironmentMachineKind>;
   readonly settlementEnvironmentIds: Set<EnvironmentId>;
   readonly snoozeEnvironmentIds: Set<EnvironmentId>;
-  /** Servers that can end a snooze when a pull request changes; older ones ignore the request. */
   readonly pullRequestSnoozeEnvironmentIds: Set<EnvironmentId>;
   readonly pinningEnvironmentIds: Set<EnvironmentId>;
   readonly autoSettleOptOutEnvironmentIds: Set<EnvironmentId>;

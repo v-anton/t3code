@@ -95,7 +95,6 @@ type Command = OrchestrationV2ServerCommand extends infer C
     : never
   : never;
 
-/** One thread per pull request, on the real sync and watch reactors, PR service and GitHub provider. */
 const setup = Effect.fn(function* (pullRequests: Readonly<Record<string, RecordedPullRequest>>) {
   yield* TestClock.setTime(START);
   const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -204,7 +203,6 @@ const setup = Effect.fn(function* (pullRequests: Readonly<Record<string, Recorde
     yield* Scope.close(server.scope, Exit.void);
     server = yield* boot(...args);
   });
-  /** Lets time pass a sweep at a time, and each sweep finish. */
   const pass = Effect.fnUntraced(function* (minutes = SWEEP_MINUTES) {
     for (let passed = 0; passed < minutes; passed += SWEEP_MINUTES) {
       yield* TestClock.adjust(`${Math.min(SWEEP_MINUTES, minutes - passed)} minutes`);
@@ -275,7 +273,6 @@ const AWAKE = { asleep: false, waits: false, notes: [] as Array<string>, agentWo
 
 interface Case {
   readonly before?: RecordedPullRequest;
-  /** Host states after the first read, each held for one sweep. */
   readonly later: ReadonlyArray<RecordedPullRequest>;
 }
 
@@ -419,7 +416,6 @@ it.layer(layerTest)("snooze until the pull request changes", (it) => {
         yield* t.outcomes,
         Object.fromEntries(t.names.map((name) => [name, ASLEEP])),
       );
-      // Each one still listens.
       const now = DateTime.formatIso(yield* DateTime.now);
       for (const name of t.names) {
         const { comments = [] } = t.host.get(t.numberOf(name))!;
@@ -433,7 +429,6 @@ it.layer(layerTest)("snooze until the pull request changes", (it) => {
     }),
   );
 
-  // Clients drop an item placed ahead of the first turn as history they have not loaded.
   it.effect("puts its note after the turns the thread already had", () =>
     Effect.gen(function* () {
       const t = yield* setup({ history: {} });
@@ -751,7 +746,6 @@ it.layer(layerTest)("snooze until the pull request changes", (it) => {
       yield* t.pass();
       const note = (number: number) => [`failed | #${number}: checks failed | Failed: lint.`];
       assert.deepEqual(yield* t.outcomes, {
-        // The agent's own wake is a message that queues a run, with a line of its own.
         watched: { ...AWAKE, notes: [...note(1), "failed | #1: checks failed"], agentWork: 2 },
         only: { ...AWAKE, notes: note(2) },
       });

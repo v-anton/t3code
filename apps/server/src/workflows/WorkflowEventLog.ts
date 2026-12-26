@@ -42,30 +42,25 @@ export interface EventRow {
   readonly cause_json: string | null;
   readonly occurred_at: string;
 }
-/** A row that stands for events that were lost before they could be read. */
 export const isGap = (row: EventRow) => row.type === GAP;
 export const eventOf = (row: EventRow) => JSON.parse(row.event_json) as WorkflowEvent;
 
-/** Where in the event log and among the events a run or a trigger looks from. */
 export interface LookFrom {
   readonly log: number;
   readonly events: number;
 }
 
-/** What became of an event for one trigger, as it is read. A gap stands for events it never saw. */
 export interface Taken {
   readonly event: EventRow;
   readonly outcome: "pending" | "refused" | "gap";
   readonly detail?: string;
 }
 
-/** Events closed into one batch, which is one run. The last event is the one it is started on. */
 export interface Batch {
   readonly key: string;
   readonly events: ReadonlyArray<EventRow>;
 }
 
-/** The event a batch's run is given: its newest, with the ones before it. */
 export const batchPayload = ({ events }: Batch): Event =>
   ({
     ...eventOf(events.at(-1)!),
@@ -165,7 +160,6 @@ export const make = Effect.fn("WorkflowEventLog.make")(function* () {
       ),
     );
 
-  /** The event a stored row tells of, with what is behind it, unless it is a repeat or none. */
   const told = Effect.fnUntraced(function* (
     row: {
       readonly sequence: number;
@@ -315,7 +309,6 @@ export const make = Effect.fn("WorkflowEventLog.make")(function* () {
   return {
     copy,
 
-    /** Passes over what nobody can want, when no run is going on. False when one is. */
     passedOver: sql`
       UPDATE workflow_event_source
       SET sequence = MAX(
@@ -377,7 +370,6 @@ export const make = Effect.fn("WorkflowEventLog.make")(function* () {
       );
     }),
 
-    /** The next events after what this trigger has read, whether it wants them or not. */
     unread: Effect.fnUntraced(function* (triggerId: string) {
       const rows = yield* sql<EventRow & { read_to: number }>`
         SELECT e.*, t.read_to FROM workflow_triggers t
@@ -388,7 +380,6 @@ export const make = Effect.fn("WorkflowEventLog.make")(function* () {
       return { from: Number(rows[0]?.read_to ?? 0), rows: rows.map(numbered) };
     }),
 
-    /** Keeps what became of the events read, and that they were read, as one. */
     taken: Effect.fnUntraced(function* (
       triggerId: string,
       from: number,
@@ -454,10 +445,6 @@ export const make = Effect.fn("WorkflowEventLog.make")(function* () {
       return [...batches].map(([key, events]): Batch => ({ key, events }));
     }),
 
-    /**
-     * The batch is this run: its newest event started it, and the others are part of it. Null for
-     * a run that was skipped and has been deleted since.
-     */
     batchStarted: Effect.fnUntraced(function* (
       triggerId: string,
       batch: Batch,
@@ -470,7 +457,6 @@ export const make = Effect.fn("WorkflowEventLog.make")(function* () {
       `;
     }),
 
-    /** The workflow does not take what the batch holds, and never will. */
     batchRefused: Effect.fnUntraced(function* (
       triggerId: string,
       batch: Batch,
@@ -491,7 +477,6 @@ export const make = Effect.fn("WorkflowEventLog.make")(function* () {
       );
     }),
 
-    /** Where a run started on this event looks from: whatever came after the event. */
     after: Effect.fnUntraced(function* (event: EventRow): Effect.fn.Return<LookFrom, never> {
       if (event.type === "workflow.run_ended") return { log: event.sequence, events: event.seq };
       const [row] = yield* sql<{ seq: number }>`
@@ -501,10 +486,6 @@ export const make = Effect.fn("WorkflowEventLog.make")(function* () {
       return { log: event.sequence, events: Number(row!.seq) };
     }),
 
-    /**
-     * Events after `past` that the run may still be woken by, oldest first: those since it
-     * started, or since the event it was started on, that it has not had already.
-     */
     ahead: Effect.fnUntraced(function* (runId: string, past: number) {
       return (yield* sql<EventRow>`
         SELECT e.* FROM workflow_runs r

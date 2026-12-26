@@ -1,7 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
-// What happened that a workflow can start on or wait for, and what became of each of those.
 export default Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`
@@ -54,11 +53,9 @@ export default Effect.gen(function* () {
   // An event trigger starts after `log_from` in the event log and has read events to `read_to`.
   yield* sql`ALTER TABLE workflow_triggers ADD COLUMN log_from INTEGER`;
   yield* sql`ALTER TABLE workflow_triggers ADD COLUMN read_to INTEGER`;
-  // The workflows behind a run, and where in the log and the events its waits look from.
   yield* sql`ALTER TABLE workflow_runs ADD COLUMN cause_json TEXT`;
   yield* sql`ALTER TABLE workflow_runs ADD COLUMN log_from INTEGER`;
   yield* sql`ALTER TABLE workflow_runs ADD COLUMN events_from INTEGER`;
-  // The workflows behind a message a workflow sent, written before it is sent.
   yield* sql`
     CREATE TABLE workflow_messages (
       message_id TEXT PRIMARY KEY,

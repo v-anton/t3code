@@ -1,5 +1,3 @@
-// What one orchestration event says happened to a turn, for whoever tells of it: the milestone hub
-// as it happens, and workflows from the stored log.
 import {
   type MilestoneActor,
   type MilestoneInputKind,
@@ -53,16 +51,11 @@ export const envelope = (
   ...(thread.workflowRun === undefined ? {} : { workflowRunId: thread.workflowRun.runId }),
 });
 
-/** A turn that ended, an agent that waits on a person, or a pull request watch that woke. */
 export type TurnMilestone =
   | typeof ThreadRunSettledMilestone.Type
   | typeof ThreadNeedsInputMilestone.Type
   | typeof PullRequestWatchWakeMilestone.Type;
 
-/**
- * The turn milestone `event` tells of, if any: when it happened, which a later write of the same
- * record repeats, and the milestone once its thread is read.
- */
 export const turnMilestone = (
   event: OrchestrationV2DomainEvent,
 ):

@@ -85,16 +85,9 @@ export class Workflows extends Context.Service<
         readonly version?: number;
         /** What a new run is about. A start that finds its run already there leaves it be. */
         readonly subject?: WorkflowStore.ReferenceInput;
-        /** The workflows behind the start, or none: a person, a schedule, a hook. */
         readonly cause?: WorkflowCause | null;
-        /**
-         * The thread whose agent starts it. Its turn is then the cause, and the loop guard may
-         * refuse the start, which the workflow's history shows.
-         */
         readonly fromThread?: string | undefined;
-        /** What a new run is called until its body says. */
         readonly title?: string;
-        /** Where a new run's event waits look from, when that is not now. */
         readonly from?: LookFrom;
       },
     ) => Effect.Effect<{ readonly runId: string }, WorkflowError>;
@@ -113,12 +106,7 @@ export class Workflows extends Context.Service<
         readonly answeredBy?: string | undefined;
         /** The client session that sent it, where one did. A name is shared; this is not. */
         readonly answeredBySession?: string | undefined;
-        /** The workflows behind the signal, or none: a person, a hook. */
         readonly cause?: WorkflowCause | null | undefined;
-        /**
-         * The thread whose agent sends it. Its turn is then the cause, and it never answers a
-         * question or ends a wait the server ends itself, now or once one opens.
-         */
         readonly fromThread?: string | undefined;
       },
     ) => Effect.Effect<"delivered" | "buffered" | "already_delivered", WorkflowInputError>;
@@ -197,7 +185,6 @@ export class Workflows extends Context.Service<
     readonly unfinished: Effect.Effect<
       ReadonlyArray<{ readonly workflow: string; readonly version: number }>
     >;
-    /** The workflows a run can be started of, each at its newest version. */
     readonly registered: Effect.Effect<ReadonlyArray<WorkflowSummary>, WorkflowInputError>;
     /** The hook URLs of the registered workflows. */
     readonly hooks: Effect.Effect<ReadonlyArray<WorkflowHook>, WorkflowInputError>;

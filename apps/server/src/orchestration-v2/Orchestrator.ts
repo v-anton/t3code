@@ -5238,7 +5238,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
   });
 
-  /** Ends the snooze and leaves its note in one commit. There is no message, so nothing runs. */
   const wakePullRequestSnooze = Effect.fn("orchestrationV2.wakePullRequestSnooze")(function* (
     command: OrchestrationV2ServerCommand,
     thread: OrchestrationV2AppThread,
@@ -5311,7 +5310,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ),
         );
       const condition = pullRequestSnoozeOf(thread);
-      // The user or an earlier wake ended this snooze while the host was read.
       if (condition === null || condition.startedAt !== command.startedAt) return;
       const now = yield* DateTime.now;
       const { update } = command;

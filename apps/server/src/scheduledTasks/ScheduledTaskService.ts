@@ -2903,7 +2903,6 @@ export const layer = Layer.effect(
         Effect.withSpan("ScheduledTaskService.triggerWebhook"),
       );
 
-    // Part of triggerWebhook's span, as is what a found hook does with its delivery.
     const findWebhook = Effect.fnUntraced(function* (hookId: string) {
       const taskId = decodeTaskId(hookId);
       if (Option.isNone(taskId)) return Option.none();
@@ -2982,7 +2981,6 @@ export const layer = Layer.effect(
         )
           return yield* Effect.fail("queue_full" as const);
       }).pipe(Effect.mapError((cause) => (cause === "queue_full" ? cause : dedupeError(cause))));
-      /** Stores what `effect` decided, or nothing at all when the delivery is not accepted. */
       const admit = Effect.fnUntraced(function* <A, E>(effect: Effect.Effect<A, E>) {
         const decided = yield* Effect.result(sql.withTransaction(effect));
         if (Result.isSuccess(decided)) return decided.success;

@@ -23,7 +23,6 @@ import { evaluatePullRequestWatch, type PullRequestWatchChange } from "./pullReq
 const PASS_CONFIRM_MS = 60_000;
 const LISTED_NAMES = 5;
 
-/** The note a snooze ends with. A person reads it, so it says what changed and not what to do. */
 export type PullRequestSnoozeWake = Extract<
   Extract<
     OrchestrationV2ServerCommand,
@@ -32,7 +31,6 @@ export type PullRequestSnoozeWake = Extract<
   { readonly wake: unknown }
 >["wake"];
 
-/** The condition of the snooze the thread is in, or null when that snooze ended or was replaced. */
 export function pullRequestSnoozeOf(
   thread: Pick<OrchestrationV2AppThread, "snoozedUntil" | "snoozedAt" | "snoozeCondition">,
 ): ThreadSnoozeCondition | null {
@@ -45,7 +43,6 @@ export function pullRequestSnoozeOf(
     : null;
 }
 
-/** Null when the thread has no pull request to wait for. */
 export function startPullRequestSnooze(
   thread: OrchestrationV2AppThread,
   requestedUntil: DateTime.Utc,
@@ -109,7 +106,6 @@ export function startPullRequestSnooze(
   };
 }
 
-/** Drops the condition of an ended snooze, and ends one with no pull request left to wait for. */
 export function reconcilePullRequestSnooze(
   thread: OrchestrationV2AppThread,
   now: DateTime.Utc,
@@ -249,7 +245,6 @@ export function evaluatePullRequestSnooze(
   };
 }
 
-/** What a merged or closed pull request says to the snooze that waits for it. */
 export function pullRequestSnoozeEnd(
   thread: OrchestrationV2AppThread,
   link: ThreadPullRequestLink,
@@ -273,7 +268,6 @@ export function pullRequestSnoozeEnd(
     : { outcome: "updated", summary: `#${number}: closed`, detail: "Closed without merging." };
 }
 
-/** One note for a thread that wakes for several pull requests at once. */
 export function combinePullRequestSnoozeWakes(
   wakes: readonly [PullRequestSnoozeWake, ...ReadonlyArray<PullRequestSnoozeWake>],
 ): PullRequestSnoozeWake {

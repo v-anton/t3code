@@ -80,7 +80,6 @@ interface Seen {
   readonly clones: ReadonlyArray<SourceControlCloneRepositoryInput>;
   /** Commands dispatched and delegated-task stops, as `<type> <threadId>`. */
   readonly stops: ReadonlyArray<string>;
-  /** The workflows behind each message sent or launched with, as B kept them before it. */
   readonly causes: ReadonlyArray<WorkflowCause | null>;
 }
 const nothingSeen: Seen = {
@@ -507,7 +506,6 @@ const mcpClient = McpSchema.McpServerClient.of({
   getClient: Effect.die("unused"),
 });
 
-/** What the laptop's workflow `watch` leads to, as a turn it asked `thread:laptop-workflow` for. */
 const watchCause: WorkflowCause = {
   root: { environmentId: laptop.environmentId, runId: "watch-1" },
   hops: 1,

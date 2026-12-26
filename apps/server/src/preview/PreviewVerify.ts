@@ -1,5 +1,4 @@
 // oxlint-disable effecttsgo/global-timers -- Playwright calls run outside the Effect runtime.
-// Checks one page that nobody else can reach, for work with no person or agent looking on.
 import { normalizePreviewUrl } from "@t3tools/shared/preview";
 import * as Schema from "effect/Schema";
 import type { Page } from "playwright-core";
@@ -98,7 +97,6 @@ const errorsCheck = (errors: ReadonlyArray<string>, loaded: boolean): PreviewChe
     : { check: "consoleErrors", ok: false, detail: "the page never finished loading" };
 };
 
-/** Whether all of these are on the page at one moment, before `timeoutMs` is over. */
 const shows = (
   page: Page,
   wanted: { readonly text?: string; readonly selector?: string },
@@ -112,10 +110,6 @@ const shows = (
     },
   );
 
-/**
- * Opens the address in `page`, which must be fresh, and checks it. Rejects when the browser fails
- * or the input makes no sense; whatever the page does wrong is in the result.
- */
 export const verifyPage = async (
   page: Page,
   input: PreviewVerifyInput,
@@ -176,7 +170,6 @@ export const verifyPage = async (
     .newCDPSession(page)
     .then((cdp) => ServerBrowserPage.captureViewport(cdp, { format: "png" }))
     .catch(() => undefined);
-  // A page that is stuck gives no picture; one that is gone took its answers with it.
   if (page.isClosed()) throw new Error("The browser closed the page while it was being checked.");
   return {
     result: {

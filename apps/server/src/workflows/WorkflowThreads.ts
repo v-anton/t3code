@@ -1,5 +1,3 @@
-// Threads as a step's own code reaches them: what a turn changed, and the app's commands on a
-// thread, none of which take an agent turn for the step itself.
 import { CommandId, MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   idleCompactionOf,
@@ -79,17 +77,14 @@ export const ThreadSent = Schema.Struct({
 });
 export type ThreadSent = typeof ThreadSent.Type;
 
-/** One call of a step: `key` is the same each time the step's code runs again. */
 export interface StepCall {
   readonly key: string;
-  /** Keeps that the run is behind a message or a thread. Done before either is there. */
   readonly behind: (id: string) => Effect.Effect<void>;
 }
 
 export class WorkflowThreads extends Context.Service<
   WorkflowThreads,
   {
-    /** Without `runId`, of the latest turn that ended. */
     readonly diff: (
       threadId: string,
       runId?: string,
@@ -98,7 +93,6 @@ export class WorkflowThreads extends Context.Service<
       threadId: string,
       call: StepCall,
     ) => Effect.Effect<void, WorkflowThreadError>;
-    /** Gives the new thread's id. */
     readonly fork: (
       threadId: string,
       options: { readonly title?: string; readonly runId?: string } | undefined,
@@ -117,7 +111,6 @@ const missing = () =>
   Effect.fail(
     new WorkflowThreadError({ reason: "Threads are not available to workflows on this engine." }),
   );
-/** For an engine with no threads behind it: every call says so. */
 export const unavailable = WorkflowThreads.of({
   diff: missing,
   unsnooze: missing,
@@ -140,7 +133,6 @@ const failed = (reason: string) => (cause: unknown) =>
 const UNDER_WAY: ReadonlyArray<OrchestrationV2Run["status"]> =
   ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES;
 
-/** Cuts at a line, so what is left still reads as a patch. */
 const cut = (diff: string, room: number) =>
   diff.length <= room ? diff : diff.slice(0, diff.lastIndexOf("\n", room - 1) + 1);
 
@@ -195,10 +187,8 @@ const make = Effect.gen(function* () {
       const { messages } = yield* threads
         .getThreadRecords(threadId, ["messages"], { messageIds: [run.userMessageId] })
         .pipe(read);
-      // The server compacts an idle thread in a turn of its own, in which no agent did anything.
       if (messages.every((message) => idleCompactionOf(message) === undefined)) return run;
     }
-    // Else the turn that will be the first to end.
     return newest.findLast((run) => UNDER_WAY.includes(run.status)) ?? newest[0];
   });
 
@@ -226,7 +216,6 @@ const make = Effect.gen(function* () {
       })
       .pipe(
         Effect.asSome,
-        // What git kept for the turn, or for the one before it, is gone.
         Effect.catchTags({ CheckpointRefUnavailableError: () => Effect.succeedNone }),
         Effect.mapError(failed(`Could not read what turn ${run.id} changed`)),
       );

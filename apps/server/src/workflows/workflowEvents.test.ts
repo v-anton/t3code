@@ -85,7 +85,6 @@ const layerServer = WorkflowThreads.layer.pipe(
   Layer.provideMerge(layerDatabase),
 );
 
-/** The threads of a server whose turns a test ends by hand, and engines that start and stop. */
 const server = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -178,7 +177,6 @@ const server = Effect.gen(function* () {
       yield* Deferred.succeed(waiting, { ending: "completed", detail: "", reply: "" });
     }
   });
-  /** A person's turn in the thread, from its message until its files were kept. */
   const turn = (threadId: ThreadId) =>
     Effect.flatMap(send(threadId, "user"), (run) =>
       end(run, CheckpointId.make(`checkpoint:${run.id}`)),
@@ -197,7 +195,6 @@ const server = Effect.gen(function* () {
     result: (started) => Deferred.await(ends.get(started.turnId)!),
     interrupt: () => Effect.succeed("ended"),
   });
-  /** The engine with these workflows until `use` is done, as one life of the server. */
   const boot = <A, E>(
     registered: ReadonlyArray<WorkflowDefinition>,
     use: (workflows: Workflows.Workflows["Service"]) => Effect.Effect<A, E>,
@@ -221,7 +218,6 @@ const server = Effect.gen(function* () {
         ),
       ),
     );
-  /** What became of each event for each who asked, oldest first, with which run of theirs. */
   const outcomes = Effect.map(
     sql<{ about: string; outcome: string; workflow: string | null; run: number | null }>`
       SELECT COALESCE(e.event_json ->> '$.threadId', e.type) AS about, o.outcome, r.workflow,
@@ -262,7 +258,6 @@ const runsOf = (workflows: Workflows.Workflows["Service"], name: string) =>
   );
 
 const settled = on({ types: ["thread.run_settled"] });
-/** Goes on once told to, so a test can hold its run open. */
 const held = workflow(
   "held",
   { version: 1, payload: Event, triggers: [settled], returns: Schema.Array(Schema.String) },
@@ -278,7 +273,6 @@ it.effect("a burst about one thread is one run after the first, and holds back n
     const { thread, turn, boot, outcomes } = yield* server;
     const busy = yield* thread("busy");
     const quiet = yield* thread("quiet");
-    // Before the workflow was first loaded, so nobody asked for it.
     yield* turn(busy);
     yield* boot(
       [held],
@@ -355,13 +349,11 @@ it.effect("a server killed right after a start goes on with that run and starts 
     yield* turn(busy);
     yield* boot([held], (workflows) => workflows.sweep);
     assert.deepStrictEqual(yield* outcomes, ["busy: started held 1", "busy: pending"]);
-    // With the trigger gone, what it had not started a run on has no one left to start one.
     yield* boot([], () => Effect.void);
     assert.deepStrictEqual(yield* outcomes, ["busy: started held 1", "busy: refused"]);
   }).pipe(Effect.provide(layerServer)),
 );
 
-/** Has an agent take a turn in `to`, or in a thread of its own, whenever one ends in `from`. */
 const relay = (name: string, from: string | undefined, to: string | undefined) =>
   workflow(
     name,
@@ -389,7 +381,6 @@ it.effect("workflows that set each other off stop, and a person starts them agai
     yield* boot(
       [relay("ping", "one", "two"), relay("pong", "two", "one"), relay("own", "other", "other")],
       Effect.fnUntraced(function* (workflows) {
-        /** Lets the engine take the last event, and the agent it starts end its turn there. */
         const goOn = Effect.fnUntraced(function* (name: string, threadId: ThreadId) {
           const before = yield* lastRun(threadId);
           yield* workflows.sweep;
@@ -409,7 +400,6 @@ it.effect("workflows that set each other off stop, and a person starts them agai
         yield* goOn("pong", one);
         yield* workflows.sweep;
 
-        // The agent of a turn `ping` asked for writes in the other thread itself.
         yield* turn(one);
         yield* workflows.sweep;
         const asked = yield* lastRun(two);
@@ -559,7 +549,6 @@ it.effect("events deleted before they were read are told as a gap, and the ones 
         const [gap] = yield* runsOf(workflows, "held");
         assert.strictEqual(gap?.status, "stopped");
         assert.include(gap?.detail, "Events were deleted");
-        // The end of a run is not in the log that was pruned.
         assert.deepStrictEqual(yield* runsOf(workflows, "ends"), []);
       }),
     );
@@ -595,7 +584,6 @@ it.effect("an agent starts no workflow that is behind its turn, until a person w
         const asked = yield* thread("asked");
         yield* begin(yield* send(asked, { agentOf: working }));
         assert.include(yield* refusal(asked), "it would be a loop");
-        // A subagent in the background goes on after the turn that started it.
         yield* end(yield* lastRun(working));
         assert.include(yield* refusal(working), "it would be a loop");
 
@@ -644,7 +632,6 @@ it.effect("a step run again forks once, sends once, and asks again for what was 
           yield* threads.unsnooze("source");
           const forks = [yield* threads.fork("source"), yield* threads.fork("source")];
           const sent = yield* threads.send("source", `Try ${tries.length + 1}`);
-          // Nothing to fork from until the thread's first turn, which comes between the tries.
           const late = yield* Effect.result(threads.fork("unused"));
           tries.push([...forks, sent.runId, late._tag]);
           if (tries.length > 1) return;
@@ -739,7 +726,6 @@ it.effect("what a step sent or forked goes back to its run until a person writes
 
         yield* turn(quiet);
         yield* goOn;
-        // The server's own message, as when a watch wakes the thread before anyone wrote in it.
         yield* end(yield* send(yield* forkOf(quiet), "system"));
         yield* goOn;
         yield* turn(yield* forkOf(quiet));
@@ -771,7 +757,6 @@ it.effect("a diff is of the turn that ended last, and one that is not there says
     const first = yield* send(id, "user");
     assert.deepStrictEqual(yield* all.diff(id), { status: "pending", runId: first.id });
 
-    // The turn's end is written together with the capture that is still to run.
     const done = { ...first, status: "completed", startedAt: now, completedAt: now } as const;
     const updated = (name: string, run: OrchestrationV2Run) => ({
       id: EventId.make(name),

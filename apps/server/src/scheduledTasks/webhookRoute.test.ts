@@ -310,7 +310,6 @@ describe("webhook route", () => {
       expect(yield* send()).toEqual(run);
       expect(yield* send({}, { body: "Hello, World?" })).toEqual(refused);
 
-      // Without the relay's proof a receive time makes nothing stale, and an id claims nothing.
       const { "x-t3-relay-delivery": _proof, ...forged } = yield* relayed("relay-1", 2);
       expect(yield* send(forged)).toEqual(run);
       expect(yield* send(yield* relayed("relay-1", 2))).toEqual([

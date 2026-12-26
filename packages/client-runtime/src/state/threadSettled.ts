@@ -224,7 +224,6 @@ export interface SnoozePreset {
   readonly label: string;
   readonly whenLabel: string;
   readonly snoozedUntil: string;
-  /** Goes into the snooze command with `snoozedUntil`, which is then only the time limit. */
   readonly untilPullRequestChanges?: true;
 }
 
@@ -232,7 +231,6 @@ export interface SnoozePresetOptions {
   readonly presets?: ReadonlyArray<SnoozePresetSetting>;
   readonly formatTime?: (date: Date) => string;
   readonly locale?: string | undefined;
-  /** Whether the thread's environment can wait for a pull request and the thread has an open one. */
   readonly pullRequest?: boolean;
 }
 
@@ -470,7 +468,6 @@ export function snoozeWakeLabel(
   snoozedUntil: string,
   options: {
     readonly now: string;
-    /** The thread's `snoozedUntilPullRequest`: its time is then a limit, not when it wakes. */
     readonly untilPullRequest?: boolean | undefined;
   },
   resolve: M = mSource,

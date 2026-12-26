@@ -357,7 +357,6 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     });
   });
 
-  /** Keeps in the workflow's history that a run was not started, and why. */
   const notStarted: WorkflowPump.NotStarted = Effect.fn("WorkflowEngine.notStarted")(function* (
     definition,
     { threadId, ...run },
@@ -1607,7 +1606,6 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   });
   /** Tell the run that invoked this one, if one did, how it ended. */
   const ended = Effect.fn("WorkflowEngine.ended")(function* (runId: string) {
-    // Its end is an event, and lets the next batch about the same subject start.
     if (pump.wanted()) yield* lookSoon;
     const row = yield* store.run(runId);
     if (row === undefined || row.parent_run_id === null || row.parent_wait === null) return;

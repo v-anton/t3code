@@ -1,4 +1,3 @@
-// Written the way an agent with only the skill would write it.
 const { workflow, agent, skip, on, Event } = T3;
 
 export default [

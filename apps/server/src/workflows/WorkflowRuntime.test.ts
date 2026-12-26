@@ -197,7 +197,6 @@ it.effect(
           'T3.workflow("hooks", { version: 1, payload: T3.WebhookRequest, triggers: [T3.webhook("in"), T3.webhook("in")] }, () => Effect.void);\n',
         );
         assert.include(twoHooks.problems[0]?.message ?? "", 'two hooks named "in"');
-        // Nor one that holds a signing secret, which its problem does not repeat.
         const secret = yield* definitions.save(
           "secret.ts",
           'T3.workflow("secret", { version: 1, payload: T3.WebhookRequest, triggers: [T3.webhook("in", { signature: { header: "x-signature", encoding: "hex", prefix: "", secretName: "Hunter2!" } })] }, () => Effect.void);\n',

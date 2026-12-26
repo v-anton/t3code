@@ -1,4 +1,3 @@
-// The mistake the case is there to catch: the run stands for several turns and reads one.
 const { workflow, agent, skip, on, Event } = T3;
 
 export default [

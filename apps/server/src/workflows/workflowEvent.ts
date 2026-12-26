@@ -1,4 +1,3 @@
-// What happens in T3 Code that a workflow can start on or wait for, and which of it one asks for.
 import { CheckpointId, type ProjectId, RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   MilestoneEnvelope,
@@ -32,7 +31,6 @@ export const WorkflowEvent = Schema.Union([
 export type WorkflowEvent = typeof WorkflowEvent.Type;
 export type WorkflowEventType = WorkflowEvent["type"];
 
-/** The most earlier events a run is handed with its own; older ones are only counted. */
 export const EARLIER_KEPT = 50;
 const together = {
   /** The events before this one that the same run stands for, oldest first. */
@@ -123,7 +121,6 @@ export const on = (filter: EventFilter): EventTrigger & Trigger<Event> => {
   return { kind: "event", id: `on:${JSON.stringify(exact)}`, filter: exact };
 };
 
-/** Whether `filter` takes `event`. `projectRoot` is the folder of the event's project. */
 export const eventMatches = (
   event: WorkflowEvent,
   { types, projectIds, runIds, threadIds, ...rest }: EventFilter,
@@ -144,7 +141,6 @@ export const eventMatches = (
             normalizeProjectPathForComparison(projectRoot)),
     ));
 
-/** What an event wait keeps as its `watch`. */
 export interface EventWatch {
   readonly on: EventFilter;
 }

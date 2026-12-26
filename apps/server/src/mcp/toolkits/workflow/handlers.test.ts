@@ -323,7 +323,6 @@ interface ThreadCall {
   readonly modes?: Parameters<typeof McpToolAccessTestkit.liveThreadShell>[1];
   readonly scope?: Partial<McpInvocationContext.McpInvocationScope>;
 }
-/** The MCP server with both workflow tools, called by the agent of a thread unless `scope` says. */
 const serverFor = Effect.fnUntraced(function* (workflows: Partial<Workflows.Workflows["Service"]>) {
   let modes: ThreadCall["modes"];
   const context = yield* Layer.build(
@@ -412,7 +411,6 @@ it.effect("a thread reads runs in every mode, and starts and signals only in the
     for (const input of [start, start, signal, signal, { ...signal, value: false }]) {
       expect(yield* callAsThread(input)).toMatchObject({ isError: false });
     }
-    // The same call again in one turn is the same start or signal.
     const [first, again, woke, wokeAgain, other] = sent.map(([key]) => key);
     expect([again, wokeAgain]).toEqual([first, woke]);
     expect(other).not.toBe(woke);

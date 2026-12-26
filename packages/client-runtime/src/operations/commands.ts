@@ -135,7 +135,6 @@ export interface ReorderActiveThreadInput extends ThreadCommandInput {
 
 export interface SnoozeThreadInput extends ThreadCommandInput {
   readonly snoozedUntil: string;
-  /** Wakes the thread when its pull request changes; `snoozedUntil` is then the time limit. */
   readonly untilPullRequestChanges?: true | undefined;
 }
 

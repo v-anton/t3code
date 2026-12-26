@@ -196,7 +196,6 @@ const shownRun = (run: WorkflowRun) => ({
   ...(run.parentRunId === null ? {} : { parentRunId: run.parentRunId }),
   startedAt: run.startedAt,
 });
-/** The run's own result, or its start as text when it is large. */
 const shownResult = (result: Schema.Json) => {
   const text = withoutWebhookUrlToken(jsonText(result));
   return text.length <= RESULT_KEPT ? jsonValue(text) : `${graphemePrefix(text, RESULT_KEPT)}…`;

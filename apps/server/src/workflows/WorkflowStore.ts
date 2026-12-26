@@ -47,9 +47,7 @@ export interface SignalSender {
   readonly answeredBy?: string | undefined;
   readonly answeredBySession?: string | undefined;
   readonly answeredAt: string;
-  /** The thread whose agent sent it, which only a wait that is for agents takes. */
   readonly fromThread?: string | undefined;
-  /** The workflows behind the signal, which are then behind the run it wakes. Null for none. */
   readonly cause?: WorkflowCause | null | undefined;
 }
 
@@ -85,11 +83,9 @@ export interface RunSummaryRow {
 }
 export interface RunRow extends RunSummaryRow {
   readonly input_json: string | null;
-  /** The workflows behind the run, as a `WorkflowCause` in JSON; null for a run a person started. */
   readonly cause_json: string | null;
 }
 
-/** What woke a wait, besides the value it is woken with. */
 export interface WokenBy {
   /** Recorded with the claim, so a retry of the signal never claims twice. */
   readonly signalId?: string | undefined;
@@ -274,7 +270,6 @@ export class WorkflowStore extends Context.Service<
   WorkflowStore,
   {
     readonly changes: PubSub.PubSub<string>;
-    /** This server, as the causes of runs and messages name it. */
     readonly environmentId: EnvironmentId;
     readonly runStarted: (run: {
       readonly runId: string;
@@ -286,15 +281,9 @@ export class WorkflowStore extends Context.Service<
       readonly parent?: RunParent | undefined;
       readonly title?: string | undefined;
       readonly cause?: WorkflowCause | null | undefined;
-      /** Where its event waits look from. Without it, from now. */
       readonly from?: LookFrom | undefined;
-      /** Stored with a new run, in one commit. False stores neither. */
       readonly alongside?: Effect.Effect<boolean> | undefined;
     }) => Effect.Effect<void>;
-    /**
-     * Keeps, as a run that ended at once, that one was not started and why, so the workflow's
-     * history says so. Told to nobody else: nothing ran.
-     */
     readonly runNotStarted: (run: {
       readonly runId: string;
       readonly workflow: string;
@@ -305,9 +294,7 @@ export class WorkflowStore extends Context.Service<
       readonly status: "skipped" | "stopped";
       readonly detail: string;
     }) => Effect.Effect<void>;
-    /** What a run's own messages, signals and starts are caused by: what it was, and itself. */
     readonly causedBy: (runId: string) => Effect.Effect<WorkflowCause | null>;
-    /** The run is about to send this message, whose turn is then caused by the run. */
     readonly messageSending: (runId: string, messageId: string) => Effect.Effect<void>;
     readonly runStatus: (
       runId: string,

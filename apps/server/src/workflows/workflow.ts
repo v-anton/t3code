@@ -72,7 +72,6 @@ export class RunContext extends Context.Service<
     readonly inFlight: InFlight;
     /** Have the engine see the agent turn behind the open wait `wait` through, and wake it. */
     readonly watchTurn: (wait: string) => Effect.Effect<void>;
-    /** An event wait opened: its event may have happened already. */
     readonly eventsWanted: Effect.Effect<void>;
     /** Queue the wait `name` for a place in `pool`, which wakes it once it has one. */
     readonly placeAsked: (name: string, pool: string, size: number) => Effect.Effect<void>;
@@ -413,10 +412,8 @@ export const Woke = Schema.Struct({
   withdrawn: Schema.optional(
     Schema.Struct({ by: Schema.String, reason: Schema.NullOr(Schema.String) }),
   ),
-  /** The thread whose agent signalled it. */
   fromThread: Schema.optional(Schema.String),
 });
-/** What a signal wakes a wait with. */
 export const wokenBy = (value: Schema.Json, sender: WorkflowStore.SignalSender | undefined) => ({
   expired: false,
   value,

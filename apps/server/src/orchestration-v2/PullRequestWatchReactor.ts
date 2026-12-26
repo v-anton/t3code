@@ -130,7 +130,6 @@ interface WatchTarget {
   readonly thread: ProjectionStore.ProjectionThreadPullRequests;
   readonly link: ThreadPullRequestLink;
   readonly watch: ThreadPullRequestWatch;
-  /** Set when the thread's snooze waits here instead of its agent. `watch` is then its baseline. */
   readonly snooze?: ThreadSnoozePullRequest;
 }
 
@@ -468,7 +467,6 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     });
   });
 
-  /** Snooze wakes the current pass found, sent as one note per thread. */
   let heldSnoozes: Array<HeldSnoozeWake> = [];
   const holdSnooze = (item: HeldSnoozeWake) => Effect.sync(() => void heldSnoozes.push(item));
   const sendHeldSnoozes = Effect.suspend(() => {

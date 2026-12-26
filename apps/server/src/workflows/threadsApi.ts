@@ -8,7 +8,6 @@ import { type StepCall, WorkflowThreads } from "./WorkflowThreads.ts";
 
 const touched = (threadId: string) => noteReference(threadReference({ threadId }));
 
-/** Makes one call that changes `threadId`, numbered so that the step run again repeats it. */
 const change = Effect.fnUntraced(function* <A, E>(
   what: string,
   threadId: string,

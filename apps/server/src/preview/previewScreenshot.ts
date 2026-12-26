@@ -32,7 +32,6 @@ const screenshotSiteSlug = (rawUrl: string): string => {
   }
 };
 
-/** Keeps a PNG of a page among the browser's files, which are cleaned up as the settings say. */
 export const saveScreenshot = Effect.fn("previewScreenshot.saveScreenshot")(function* (
   pageUrl: string,
   data: Uint8Array,

@@ -1,5 +1,3 @@
-// The one path for a request to a hook URL. A scheduled task's hook and a workflow's differ only in
-// where they are found, where they log, and what they do with a request that was let in.
 import {
   ScheduledTaskWebhookDeliveryId,
   type ScheduledTaskWebhookSignature,
@@ -37,7 +35,6 @@ export type WebhookTriggerResult =
       readonly _tag: "accepted";
       readonly deliveryId: ScheduledTaskWebhookDeliveryId;
       readonly outcome: "accepted" | "duplicate" | "coalesced" | "prompt_too_long" | "filtered";
-      /** The workflow run it started, or for a duplicate the one it had started. */
       readonly runId?: string;
     }
   | { readonly _tag: "not_found" }
@@ -60,11 +57,9 @@ export class WebhookIngressError extends Schema.TaggedError<WebhookIngressError>
   }
 }
 
-/** A request to a known hook with the right token. */
 export interface WebhookDelivery {
   readonly id: ScheduledTaskWebhookDeliveryId;
   readonly request: WebhookTriggerRequest;
-  /** When the relay took it, or now. Never later than now. */
   readonly receivedAt: DateTime.DateTime;
   readonly now: DateTime.DateTime;
   readonly signatureVerified: boolean;
@@ -76,14 +71,11 @@ export interface AdmittedWebhookDelivery extends WebhookDelivery {
    * transaction that stores the outcome, and roll back when it is false: another attempt was first.
    */
   readonly claim: (runId?: string) => Effect.Effect<boolean, WebhookIngressError>;
-  /** Claims it and stores `outcome` in one commit. False, storing nothing, as for `claim`. */
   readonly settle: <E>(
     outcome: Effect.Effect<void, E>,
     runId?: string,
   ) => Effect.Effect<boolean, E | WebhookIngressError>;
-  /** The answer when another attempt was first. */
   readonly duplicate: Effect.Effect<WebhookTriggerResult, WebhookIngressError>;
-  /** Gives back its place in the flood limit, which then counts only requests that were no use. */
   readonly refundFloodSlot: () => void;
 }
 
@@ -92,10 +84,8 @@ export interface WebhookHook<E> {
   readonly token: string;
   readonly enabled: boolean;
   readonly signature: ScheduledTaskWebhookSignature | null;
-  /** Read for each delivery that needs it. Null when none is set, which refuses the delivery. */
   readonly secret: Effect.Effect<string | null, E>;
   readonly maxAgeMinutes: number | null;
-  /** Writes the row of a delivery that was not let in. */
   readonly log: (
     delivery: WebhookDelivery,
     outcome: "rate_limited" | "disabled" | "rejected_signature" | "expired",
@@ -111,7 +101,6 @@ const encodeHeadersJson = Schema.encodeSync(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)),
 );
 
-/** A request as a delivery log may keep it: no credential in a header or the query, a bounded body. */
 export const loggedRequest = (request: WebhookTriggerRequest) => {
   const bodyTruncated = request.body.byteLength > LOGGED_BODY_BYTES;
   return {
@@ -138,7 +127,6 @@ interface Slot {
   readonly at: number;
 }
 
-/** At most `limit` of something in any minute, for each hook. */
 export const perMinute = (limit: number) => {
   const windows = new Map<
     string,
@@ -173,11 +161,6 @@ type PerMinute = ReturnType<typeof perMinute>;
 export class WebhookIngress extends Context.Service<
   WebhookIngress,
   {
-    /**
-     * Checks a request to a hook: policy, hook and token, an earlier attempt, the flood limit, off,
-     * the signature over the raw bytes, age. Only then does the hook's own code see it. The result
-     * is given once its outcome is stored.
-     */
     readonly receive: <E>(
       request: WebhookTriggerRequest,
       find: Effect.Effect<Option.Option<WebhookHook<E>>, E>,
@@ -185,7 +168,6 @@ export class WebhookIngress extends Context.Service<
     /** The runs each hook may start. Here, so that reloading workflows does not reset it. */
     readonly runs: Pick<PerMinute, "take" | "isFull">;
     readonly loggedDuplicates: Pick<PerMinute, "take">;
-    /** Drops the limits kept for a hook that was deleted. */
     readonly forget: (hookId: string) => void;
   }
 >()("t3/scheduledTasks/WebhookIngress") {}
@@ -206,7 +188,6 @@ const make = Effect.gen(function* () {
 
   const failed = <E>(cause: E) => new WebhookIngressError({ cause });
 
-  // The span is the caller's, one for each request.
   const check = Effect.fnUntraced(function* <E>(
     request: WebhookTriggerRequest,
     find: Effect.Effect<Option.Option<WebhookHook<E>>, E>,

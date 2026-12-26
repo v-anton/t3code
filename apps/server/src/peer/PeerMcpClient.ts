@@ -50,7 +50,6 @@ export class PeerMcpClient extends Context.Service<
       readonly questionCursor?: string | undefined;
       /** The thread here the call is made for, sent as `T3-Sender-Thread`. */
       readonly sender?: OrchestrationV2LinkedSender;
-      /** The workflows here that led to the call, sent as `T3-Workflow-Cause`. */
       readonly workflowCause?: WorkflowCause | null | undefined;
       readonly success: S;
     }) => Effect.Effect<S["Type"], OrchestratorMcpFailure>;

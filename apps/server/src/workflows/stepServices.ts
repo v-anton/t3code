@@ -117,7 +117,6 @@ export type StartRun = (
     /** The version the caller was written against. Without it, the newest registered. */
     readonly version?: number;
     readonly subject?: ReferenceInput;
-    /** The workflows behind the start. */
     readonly cause?: WorkflowCause | null;
   },
 ) => Effect.Effect<{ readonly runId: string }, WorkflowError>;
@@ -145,18 +144,15 @@ export class Runs extends Context.Service<
   }
 >()("t3/workflows/stepServices/Runs") {}
 
-/** How the calls of the running step are known, so that its code run again makes the same ones. */
 export class StepCalls extends Context.Service<
   StepCalls,
   {
-    /** The key of the step's next call of this kind: the run, the step, the kind and a number. */
     readonly next: (kind: string) => string;
     /** Keeps that the run is behind this message or thread. For before either is there. */
     readonly behind: (id: string) => Effect.Effect<void>;
   }
 >()("t3/workflows/stepServices/StepCalls") {}
 
-/** What steps reach outside the engine, which an engine without it says when it is called. */
 export type Outside = WorkflowForge | WorkflowThreads | WorkflowPreview;
 export const outside = Effect.gen(function* () {
   const forge = yield* Effect.serviceOption(WorkflowForge);
@@ -199,7 +195,6 @@ export class EngineLink extends Context.Service<
           readonly ended: (runId: string) => Effect.Effect<void>;
           /** Watch the agent turn behind an open wait of `runId` until it ends. */
           readonly watchTurn: (runId: string, wait: string) => Effect.Effect<void>;
-          /** Look for events now, as a run that waits for one has just asked. */
           readonly eventsWanted: Effect.Effect<void>;
           /** Queue the step `name` of `runId` for a place in `pool`; true when it has one now. */
           readonly placeAsked: (place: {

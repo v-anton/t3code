@@ -3109,7 +3109,6 @@ it.effect("does not run an issue trigger again after its skipped run is pruned",
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
-/** A request as the route hands it on. `relayId` is one the relay's proof vouched for. */
 const requestTo = (
   path: string,
   body: string,
@@ -3230,7 +3229,6 @@ it.effect(
         {
           version: 1,
           payload: WebhookRequest,
-          // Another key each time it is read, so only the relay's own id can tell a repeat.
           triggers: [webhook("push", { key: () => `key-${++keys}` })],
         },
         (request) => Effect.succeed(request.body),
@@ -4482,7 +4480,6 @@ it.effect("a forge call in a workflow body reads the server's tables as plain nu
 );
 
 const byAgent = { fromThread: "thread-9" } as const;
-/** A store that says when the wait `name`, as it opened, was done with the signals kept for it. */
 const mailWatchedStore = (name: string) => {
   const looked = Deferred.makeUnsafe<void>();
   return {

@@ -1,5 +1,3 @@
-// What the server keeps for workflows' hooks beside their URLs: the secrets their requests are
-// signed with, and the log of their deliveries. Neither needs a workflow loaded.
 import type { WorkflowHookDelivery, WorkflowHookRequest } from "@t3tools/contracts/workflow";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -57,7 +55,6 @@ const toDelivery = (row: DeliveryRow): WorkflowHookDelivery => ({
 export class WorkflowHooks extends Context.Service<
   WorkflowHooks,
   {
-    /** The signing secret of this name, or null when none is set. Only for checking a signature. */
     readonly secret: (
       name: string,
     ) => Effect.Effect<string | null, ServerSecretStore.SecretStoreError>;
@@ -68,7 +65,6 @@ export class WorkflowHooks extends Context.Service<
     readonly removeSecret: (
       name: string,
     ) => Effect.Effect<void, ServerSecretStore.SecretStoreError>;
-    /** Writes the row of a delivery. An attempt the relay repeats replaces its earlier one. */
     readonly log: (entry: {
       readonly workflow: string;
       readonly hook: string;
@@ -77,7 +73,6 @@ export class WorkflowHooks extends Context.Service<
       readonly runId?: string | undefined;
       readonly error?: string | undefined;
     }) => Effect.Effect<void>;
-    /** Newest first. */
     readonly deliveries: (filter: {
       readonly workflow?: string | undefined;
       readonly hook?: string | undefined;
