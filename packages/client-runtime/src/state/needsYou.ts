@@ -54,7 +54,6 @@ interface EntryFields {
   readonly id: string;
   readonly environmentId: EnvironmentId;
   readonly section: NeedsYouSection;
-  /** The thread's or run's title. */
   readonly title: string;
   /** When it started to wait, or null when the server does not say. */
   readonly since: string | null;
@@ -66,7 +65,6 @@ interface ThreadEntryFields extends EntryFields {
   readonly parent: AskingThreadParent | null;
 }
 
-/** One thing that waits on the user. */
 export type NeedsYouEntry =
   | (ThreadEntryFields & {
       /** A card asks for a secret or a machine link: its body says which. */

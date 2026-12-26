@@ -252,7 +252,6 @@ export interface NeedsYouKeyPress {
   readonly key: string;
   /** `mod` is the platform's command key: Cmd on Apple devices, Ctrl elsewhere. */
   readonly modifier: "none" | "mod" | "other";
-  /** The key is held down. */
   readonly repeat: boolean;
   /** Where the press lands: in a text field, on a control the key would press, or neither. */
   readonly target: "text" | "control" | "queue";

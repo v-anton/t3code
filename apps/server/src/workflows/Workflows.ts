@@ -222,11 +222,12 @@ const refuse = Effect.fn("Workflows.disabled")(function* () {
   });
 });
 
-/** The service with nothing registered and no engine behind it. */
 const nothingToWatch = Stream.concat(
   Stream.make({ workflows: [], runs: [], questions: [] }),
   Stream.never,
 );
+
+/** The service with nothing registered and no engine behind it. */
 export const disabled = Workflows.of({
   start: refuse,
   signal: refuse,
