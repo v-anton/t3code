@@ -193,6 +193,7 @@ describe("orchestrator MCP toolkit", () => {
       const threadRecordReads: Array<{
         readonly threadId: ThreadId;
         readonly fields: ReadonlyArray<string>;
+        readonly turnItemTypes: ReadonlyArray<string> | undefined;
       }> = [];
       const layerThreads = Layer.effect(
         ThreadManagementService.ThreadManagementService,
@@ -200,9 +201,9 @@ describe("orchestrator MCP toolkit", () => {
           ThreadManagementService.ThreadManagementService.of({
             ...service,
             getThreadRecords: (threadId, fields, filter) =>
-              Effect.sync(() => threadRecordReads.push({ threadId, fields })).pipe(
-                Effect.andThen(service.getThreadRecords(threadId, fields, filter)),
-              ),
+              Effect.sync(() =>
+                threadRecordReads.push({ threadId, fields, turnItemTypes: filter?.turnItemTypes }),
+              ).pipe(Effect.andThen(service.getThreadRecords(threadId, fields, filter))),
           }),
         ),
       ).pipe(
@@ -448,11 +449,15 @@ describe("orchestrator MCP toolkit", () => {
         const pendingStatus = yield* decodeDelegateTaskResult(
           pendingStatusCall.structuredContent,
         ).pipe(Effect.orDie);
+        // Cards that wait for the user, and what tells a compaction's run. Never the transcript.
         expect(
           threadRecordReads
             .slice(recordReadCountBefore)
-            .some(({ fields }) => fields.includes("turnItems")),
-        ).toBe(false);
+            .flatMap(({ fields, turnItemTypes }) =>
+              fields.includes("turnItems") ? (turnItemTypes ?? ["every type"]) : [],
+            )
+            .filter((type) => !["secret_request", "link_request", "compaction"].includes(type)),
+        ).toEqual([]);
         expect(pendingStatus).toMatchObject({
           childRunId: delegated.childRunId,
           status: "completed",

@@ -1,8 +1,10 @@
 import { expect, it } from "@effect/vitest";
 import { MessageId, RunId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import * as Schema from "effect/Schema";
 
 import { normalizeAnswerKeys, queueEntry } from "./handlers.ts";
+import { ThreadToolkit } from "./tools.ts";
 
 it("queueEntry cuts queued text at a whole grapheme", () => {
   const runId = RunId.make("run-1");
@@ -40,4 +42,14 @@ it("normalizeAnswerKeys unwraps a quoted key only when it uniquely matches a que
   ] as const) {
     expect(normalizeAnswerKeys(answers, new Set(ids))).toBe(answers);
   }
+});
+
+it("t3_pending_request lists what a newer linked environment asks, less the kinds unknown here", () => {
+  const known = { requestId: "request:known", type: "approval", kind: "command", runId: null };
+  const unknown = { ...known, requestId: "request:unknown", type: "hologram" };
+  const decode = Schema.decodeUnknownSync(ThreadToolkit.tools.t3_pending_request.successSchema);
+  expect(decode({ requestIds: [], userOnly: [unknown, known] })).toEqual({
+    requestIds: [],
+    userOnly: [known],
+  });
 });

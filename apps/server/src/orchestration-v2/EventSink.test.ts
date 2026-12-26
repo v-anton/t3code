@@ -1216,6 +1216,79 @@ it.layer(layerTest)("EventSinkV2 streaming, guards, and atomicity", (it) => {
     }),
   );
 
+  it.effect("a stream's filter keeps what it drops out of the live buffer", () =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const thread = makeThread(ThreadId.make("thread:filtered-buffer"), now);
+      const item = (id: string, type: "assistant_message" | "link_request") =>
+        turnItemUpdatedEvent(
+          `event:filtered-buffer:${id}`,
+          makeTurnItem(
+            thread.id,
+            TurnItemId.make(`item:filtered-buffer:${id}`),
+            now,
+            type === "link_request"
+              ? { type, status: "waiting", reason: "To deploy", linkStatus: "pending" }
+              : {
+                  type,
+                  messageId: MessageId.make(`message:filtered-buffer:${id}`),
+                  text: id,
+                  streaming: true,
+                },
+          ),
+        );
+      const [created] = yield* sink.write({
+        events: [
+          threadCreatedEvent("event:filtered-buffer:created", thread),
+          item("old-text", "assistant_message"),
+          item("old-card", "link_request"),
+        ],
+      });
+      const readStarted = yield* Deferred.make<void>();
+      const releaseRead = yield* Deferred.make<void>();
+      const blockHighWater: Statement.Transformer = (statement) => {
+        const [query] = statement.compile();
+        return query.includes("MAX(sequence)") && query.includes("FROM orchestration_events")
+          ? Deferred.succeed(readStarted, undefined).pipe(
+              Effect.andThen(Deferred.await(releaseRead)),
+              Effect.as(statement),
+            )
+          : Effect.succeed(statement);
+      };
+      const reader = yield* sink
+        .stream({
+          threadId: thread.id,
+          afterSequence: created!.sequence,
+          eventType: "turn-item.updated",
+          filter: (event) =>
+            event.type === "turn-item.updated" && event.payload.type === "link_request",
+          bounded: true,
+        })
+        .pipe(
+          Stream.provideService(Statement.CurrentTransformer, blockHighWater),
+          Stream.take(2),
+          Stream.runCollect,
+          Effect.forkScoped,
+        );
+      yield* Deferred.await(readStarted);
+      yield* sink.write({
+        events: Array.from({ length: LIVE_STREAM_MAX_ITEMS + 1 }, (_, index) =>
+          item(`text-${index}`, "assistant_message"),
+        ),
+      });
+      yield* sink.write({ events: [item("new-card", "link_request")] });
+      yield* Deferred.succeed(releaseRead, undefined);
+      assert.deepEqual(
+        (yield* Fiber.join(reader)).map(({ event }) => event.id),
+        [
+          EventId.make("event:filtered-buffer:old-card"),
+          EventId.make("event:filtered-buffer:new-card"),
+        ],
+      );
+    }),
+  );
+
   it.effect(
     "keeps internal streams subscribed while replay is blocked beyond the RPC buffer cap",
     () =>

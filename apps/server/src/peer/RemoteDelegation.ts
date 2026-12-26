@@ -2,7 +2,6 @@ import {
   CommandId,
   MessageId,
   NodeId,
-  RuntimeRequestId,
   type EnvironmentId,
   type ProjectId,
   type RunId,
@@ -33,6 +32,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -50,6 +50,11 @@ import {
   withoutAgentModePicks,
 } from "../mcp/delegatedTaskModes.ts";
 import { followUpOwnerRun } from "../orchestration-v2/CommandPolicy.ts";
+import {
+  blocksAgent,
+  taskAwaits,
+  userOnlyCursor,
+} from "../orchestration-v2/pendingUserRequests.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -58,12 +63,13 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
-import {
-  REMOTE_QUESTION_MESSAGE_PREFIX,
-  remoteQuestionNotice,
-  remoteQuestionPrefix,
-} from "./remoteQuestion.ts";
 import * as PeerLinks from "./PeerLinks.ts";
+import {
+  parseRemoteNotice,
+  type RemoteRequest,
+  remoteNoticeKey,
+  remoteRequestNotice,
+} from "./remoteRequestNotice.ts";
 
 /** How long one follow of a remote task waits on its thread there before checking again. */
 const FOLLOW_WAIT_MS = 10 * 60 * 1_000;
@@ -86,6 +92,23 @@ export const FollowRetrySchedule = Context.Reference<Schedule.Schedule<unknown>>
 );
 
 type ThreadScope = McpInvocationContext.McpThreadInvocationScope;
+
+/** What a task's thread there waits on its user for, each request under its notice's key. */
+interface HeardRequests {
+  readonly questions: Map<string, RemoteRequest>;
+  /** Undefined for a notice read back after a restart, until the linked environment answers. */
+  readonly userOnly: Map<string, RemoteRequest | undefined>;
+  /** The linked environment's own name for `userOnly`, sent back so only a change answers. */
+  userOnlyCursor: string;
+  /**
+   * Those the parent has no notice of. A held one is left to the blocking wait it ends, and counts
+   * as returned only once read: that wait can end on another request just before this is held.
+   */
+  readonly untold: Map<
+    string,
+    { readonly request: RemoteRequest; readonly state: "new" | "held" | "read" }
+  >;
+}
 
 /** `orchestrator_capabilities` there. Its toolkit imports this module, so it is described here. */
 const RemoteCapabilitiesTool = Tool.make("orchestrator_capabilities", {
@@ -146,6 +169,13 @@ export class RemoteDelegation extends Context.Service<
       task: OrchestrationV2Subagent,
     ) => Effect.Effect<OrchestratorMcpThreadRun["status"] | null>;
     /**
+     * What the task's thread there waits on its user for, as its follower last heard. A request the
+     * follower has yet to hold or send a notice of is left out, as that notice may still come.
+     */
+    readonly pendingRequests: (taskId: NodeId) => Effect.Effect<ReadonlyArray<RemoteRequest>>;
+    /** Emits when `pendingRequests` has news for a blocking wait, at once if any wait already. */
+    readonly requestChanges: (taskId: NodeId) => Stream.Stream<NodeId>;
+    /**
      * Follows every open remote task until it ends, including after a
      * restart, and a finished one again when a Stop here owes it a stop there.
      */
@@ -184,6 +214,7 @@ const make = Effect.gen(function* () {
   // Followers live as long as this service, so shutting down stops them.
   const followers = yield* Scope.Scope;
   const resultLocks = yield* KeyedLock.make<string>();
+  const changedRequests = yield* PubSub.unbounded<NodeId>();
 
   // One follower runs per open task and holds what it read across a wait of
   // up to FOLLOW_WAIT_MS, so it reads its own task, never the parent's whole
@@ -818,66 +849,103 @@ const make = Effect.gen(function* () {
   /** A task's thread there that ended without a reply. */
   const noReply = "(The thread in the linked environment ended without a reply.)";
 
-  const syncQuestions = Effect.fn("RemoteDelegation.syncQuestions")(function* (
+  /** Notes what the thread there asks now, and withdraws the notices of what it asks no more. */
+  const hear = Effect.fn("RemoteDelegation.hear")(function* (
     parentThreadId: ThreadId,
     taskId: NodeId,
-    known: Set<RuntimeRequestId>,
-    pending: readonly RuntimeRequestId[],
+    heard: HeardRequests,
+    known: HeardRequests["userOnly"],
+    pending: ReadonlyArray<RemoteRequest>,
   ) {
-    const prefix = remoteQuestionPrefix(taskId);
-    for (const id of known) {
-      if (pending.includes(id)) continue;
-      const messageId = MessageId.make(`message:${prefix}${id}`);
-      const { runs } = yield* threads.getThreadRecords(parentThreadId, ["runs"], {
-        runForMessageId: messageId,
-      });
+    const asked = new Map(pending.map((request) => [remoteNoticeKey(taskId, request), request]));
+    for (const key of known.keys()) {
+      if (asked.has(key)) continue;
+      const messageId = MessageId.make(`message:${key}`);
+      const { runs } = heard.untold.has(key)
+        ? { runs: [] }
+        : yield* threads.getThreadRecords(parentThreadId, ["runs"], {
+            runForMessageId: messageId,
+          });
       const queued = runs.find((run) => run.status === "queued" && run.userMessageId === messageId);
       if (queued) {
         yield* threads.dispatch({
           type: "queued-run.cancel",
-          commandId: CommandId.make(`cancel:${prefix}${id}`),
+          commandId: CommandId.make(`cancel:${key}`),
           threadId: parentThreadId,
           runId: queued.id,
         });
       }
-      known.delete(id);
+      heard.untold.delete(key);
+      known.delete(key);
     }
-    if (!pending.some((id) => !known.has(id))) return;
-    const { thread, task } = yield* readTask(parentThreadId, taskId);
+    for (const [key, request] of asked) {
+      // A notice read back after a restart is told already, and only lacks what it is about.
+      if (!known.has(key)) heard.untold.set(key, { request, state: "new" });
+      known.set(key, request);
+    }
+  });
+
+  /**
+   * Tells the parent of each request it has no notice of. As for a child here, a blocking
+   * delegate_task wait returns what stops the agent itself, so that is held until the run that
+   * waits has ended without it.
+   */
+  const tellParent = Effect.fn("RemoteDelegation.tellParent")(function* (
+    parentThreadId: ThreadId,
+    taskId: NodeId,
+    heard: HeardRequests,
+  ) {
+    if (heard.untold.size === 0) return;
+    const { thread, subagents, runs } = yield* threads.getThreadRecords(
+      parentThreadId,
+      ["subagents", "runs"],
+      { subagentIds: [taskId], runStatuses: ["preparing", "starting", "running"] },
+    );
+    const task = subagents[0];
     const remote = task?.remoteChild;
-    if (remote === undefined || task?.result !== null) return;
-    for (const id of pending) {
-      if (known.has(id)) continue;
-      if (thread.archivedAt !== null || thread.deletedAt !== null) {
-        known.add(id);
+    if (task === undefined || remote === undefined || !taskAwaits(task)) {
+      heard.untold.clear();
+      return;
+    }
+    const blocking = task.completionWake === "settled_only";
+    const waiting = blocking && runs.some((run) => run.id === task.runId);
+    for (const [key, { request, state }] of heard.untold) {
+      if (waiting && blocksAgent(request)) {
+        if (state === "new") heard.untold.set(key, { request, state: "held" });
         continue;
       }
-      yield* threads.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make(`server:${prefix}${id}`),
-        threadId: parentThreadId,
-        messageId: MessageId.make(`message:${prefix}${id}`),
-        text: remoteQuestionNotice(taskId, remote.environmentId, remote.threadId, id),
-        notification: {
-          source: { kind: "delegated_task", taskIds: [taskId] },
-          ...(task.runId === null ? {} : { sourceRunId: task.runId }),
-          outcome: "updated",
-          summary: "Delegated task has a question",
-          threads: [
-            {
-              environmentId: remote.environmentId,
-              threadId: remote.threadId,
-              ...(remote.title === undefined ? {} : { title: remote.title }),
-            },
-          ],
-        },
-        attachments: [],
-        dispatchMode: { type: "queue_after_active" },
-        createdBy: "agent",
-        creationSource: "server",
-      });
-      known.add(id);
+      const returned = state === "read" && !blocking;
+      if (!returned && thread.archivedAt === null && thread.deletedAt === null) {
+        const { need, text } = remoteRequestNotice(taskId, remote, request);
+        yield* threads.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`server:${key}`),
+          threadId: parentThreadId,
+          messageId: MessageId.make(`message:${key}`),
+          text,
+          notification: {
+            source: { kind: "delegated_task", taskIds: [taskId] },
+            ...(task.runId === null ? {} : { sourceRunId: task.runId }),
+            outcome: "updated",
+            summary: `Delegated task ${need}`,
+            threads: [
+              {
+                environmentId: remote.environmentId,
+                threadId: remote.threadId,
+                ...(remote.title === undefined ? {} : { title: remote.title }),
+              },
+            ],
+          },
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "server",
+        });
+      }
+      heard.untold.delete(key);
     }
+    // Only now: a wait that returned the request first would end the hold before it began.
+    yield* PubSub.publish(changedRequests, taskId);
   });
 
   /**
@@ -889,14 +957,14 @@ const make = Effect.gen(function* () {
   const follow = (
     parentThreadId: ThreadId,
     taskId: NodeId,
-    questions: Set<RuntimeRequestId>,
+    heard: HeardRequests,
   ): Effect.Effect<void> =>
     Effect.suspend(() => {
       let defects = 0;
       const noDefect = Effect.sync(() => {
         defects = 0;
       });
-      return followOnce(parentThreadId, taskId, questions).pipe(
+      return followOnce(parentThreadId, taskId, heard).pipe(
         Effect.tap(noDefect),
         // `false` means it is still running there: follow again straight away.
         Effect.repeat({ while: (done) => !done }),
@@ -933,10 +1001,11 @@ const make = Effect.gen(function* () {
           ),
         ),
         Effect.andThen(() =>
-          syncQuestions(parentThreadId, taskId, questions, []).pipe(
-            failOnDefect,
-            Effect.retry(followRetry),
-          ),
+          Effect.forEach(
+            [heard.questions, heard.userOnly],
+            (known) => hear(parentThreadId, taskId, heard, known, []),
+            { discard: true },
+          ).pipe(failOnDefect, Effect.retry(followRetry)),
         ),
         Effect.ignoreCause({ log: true }),
       );
@@ -950,9 +1019,10 @@ const make = Effect.gen(function* () {
   const followOnce = Effect.fn("RemoteDelegation.followOnce")(function* (
     parentThreadId: ThreadId,
     taskId: NodeId,
-    questions: Set<RuntimeRequestId>,
+    heard: HeardRequests,
   ) {
     const sequence = yield* threads.getThreadEventSequence(parentThreadId);
+    yield* tellParent(parentThreadId, taskId, heard);
     const { thread, task } = yield* readTask(parentThreadId, taskId);
     if (task?.remoteChild === undefined) return true;
     const remote = task.remoteChild;
@@ -994,24 +1064,38 @@ const make = Effect.gen(function* () {
       }
       return true;
     }
-    const endedHere = threads
-      .streamStoredEventsFrom({
-        threadId: parentThreadId,
-        afterSequence: sequence,
-        eventType: "subagent.updated",
-      })
-      .pipe(
-        Stream.filter(
-          (stored) =>
-            stored.event.type === "subagent.updated" &&
-            stored.event.payload.id === taskId &&
-            stored.event.payload.result !== null,
-        ),
-        Stream.runHead,
-        Effect.flatMap((ended) =>
-          Option.isSome(ended) ? Effect.succeed({ endedHere: true } as const) : Effect.never,
-        ),
-      );
+    const hereEvents = { threadId: parentThreadId, afterSequence: sequence };
+    const changedHere = Stream.mergeAll(
+      [
+        threads.streamStoredEventsFrom({
+          ...hereEvents,
+          eventType: "subagent.updated",
+          filter: (event) =>
+            event.type === "subagent.updated" &&
+            event.payload.id === taskId &&
+            event.payload.result !== null,
+        }),
+        // The run that waits for a held request ended without it.
+        ...(heard.untold.size === 0
+          ? []
+          : [
+              threads.streamStoredEventsFrom({
+                ...hereEvents,
+                eventType: "run.updated",
+                filter: (event) =>
+                  event.type === "run.updated" &&
+                  event.payload.id === task.runId &&
+                  ["completed", "failed", "waiting"].includes(event.payload.status),
+              }),
+            ]),
+      ],
+      { concurrency: "unbounded" },
+    ).pipe(
+      Stream.runHead,
+      Effect.flatMap((changed) =>
+        Option.isSome(changed) ? Effect.succeed({ changedHere: true } as const) : Effect.never,
+      ),
+    );
     const pending = task.status === "pending";
     const waited = yield* forwarding
       .waitForThread(
@@ -1027,15 +1111,33 @@ const make = Effect.gen(function* () {
           // An older peer ignores this and reports the run alone.
           untilDelegatedWorkSettled: true,
         },
-        canonicalJsonDigest([...questions].toSorted()),
+        {
+          question: canonicalJsonDigest(
+            [...heard.questions.values()].map((asked) => asked.requestId).toSorted(),
+          ),
+          userOnly: heard.userOnlyCursor,
+        },
       )
-      .pipe(Effect.raceFirst(endedHere));
-    // The next look reads the result and stops it there.
-    if ("endedHere" in waited) return false;
+      .pipe(Effect.raceFirst(changedHere));
+    // The next look reads the result and stops it there, or tells of what was held.
+    if ("changedHere" in waited) return false;
     if (waited.pendingQuestionRequestIds !== undefined) {
-      yield* syncQuestions(parentThreadId, taskId, questions, waited.pendingQuestionRequestIds);
+      const questions = waited.pendingQuestionRequestIds.map(
+        (requestId) => ({ type: "question", requestId }) as const,
+      );
+      yield* hear(parentThreadId, taskId, heard, heard.questions, questions);
     }
-    if (waited.timedOut || waited.pendingQuestionRequestIds !== undefined) {
+    if (waited.pendingUserOnly !== undefined) {
+      const { requests, cursor } = waited.pendingUserOnly;
+      yield* hear(parentThreadId, taskId, heard, heard.userOnly, requests);
+      heard.userOnlyCursor = cursor;
+    }
+    yield* tellParent(parentThreadId, taskId, heard);
+    if (
+      waited.timedOut ||
+      waited.pendingQuestionRequestIds !== undefined ||
+      waited.pendingUserOnly !== undefined
+    ) {
       if (pending && waited.status !== "queued") {
         yield* threads
           .dispatch({
@@ -1141,31 +1243,74 @@ const make = Effect.gen(function* () {
       Effect.map(({ task }) => task?.remoteChild?.stoppedThere === true),
     );
 
-  const following = new Map<
-    NodeId,
-    { again: boolean; readonly questions: Set<RuntimeRequestId> }
-  >();
+  const following = new Map<NodeId, { again: boolean; readonly heard: HeardRequests }>();
+
+  /** What the follower heard and has held or told. */
+  const settledRequests = (heard: HeardRequests | undefined) =>
+    heard === undefined
+      ? []
+      : [...heard.questions, ...heard.userOnly].flatMap(([key, request]) => {
+          const state = heard.untold.get(key)?.state;
+          return request === undefined || state === "new" ? [] : [{ key, request, state }];
+        });
+
+  const pendingRequests: RemoteDelegation["Service"]["pendingRequests"] = (taskId) =>
+    Effect.sync(() => {
+      const heard = following.get(taskId)?.heard;
+      return settledRequests(heard).map(({ key, request, state }) => {
+        if (state === "held") heard?.untold.set(key, { request, state: "read" });
+        return request;
+      });
+    });
+
+  const requestChanges: RemoteDelegation["Service"]["requestChanges"] = (taskId) =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        // Subscribed before the look, so no change falls between the two.
+        const changes = yield* PubSub.subscribe(changedRequests);
+        // Only looked at: a request counts as read once a caller gets it.
+        const pending = settledRequests(following.get(taskId)?.heard);
+        return Stream.concat(
+          Stream.fromIterable(pending.length === 0 ? [] : [taskId]),
+          Stream.fromSubscription(changes).pipe(Stream.filter((changed) => changed === taskId)),
+        );
+      }),
+    );
 
   /**
    * `follow`, at most once per task. Asked again while it runs, say by a
    * Stop here on a task that already has its result, it looks once more
-   * before it ends, so that stop is not missed.
+   * before it ends, so that stop is not missed. `queued` are the notices its
+   * parent still holds from before a restart.
    */
   const followOne = (
     parentThreadId: ThreadId,
     taskId: NodeId,
-    questions = new Set<RuntimeRequestId>(),
+    queued: ReadonlyArray<NonNullable<ReturnType<typeof parseRemoteNotice>>> = [],
   ) =>
     Effect.suspend(() => {
       const running = following.get(taskId);
+      const heard = running?.heard ?? {
+        questions: new Map(),
+        userOnly: new Map(),
+        userOnlyCursor: userOnlyCursor([]),
+        untold: new Map(),
+      };
+      for (const { key, requestId, isQuestion } of queued) {
+        if (isQuestion) heard.questions.set(key, { type: "question", requestId });
+        else if (!heard.userOnly.has(key)) {
+          heard.userOnly.set(key, undefined);
+          // Answered at once, with what these notices are about.
+          heard.userOnlyCursor = "unknown";
+        }
+      }
       if (running !== undefined) {
-        for (const id of questions) running.questions.add(id);
         running.again = true;
         return Effect.void;
       }
-      const state = { again: false, questions: new Set(questions) };
+      const state = { again: false, heard };
       following.set(taskId, state);
-      return follow(parentThreadId, taskId, state.questions).pipe(
+      return follow(parentThreadId, taskId, heard).pipe(
         // Checked and released in one step, so a request between them is never lost.
         Effect.repeat({
           while: () => {
@@ -1296,23 +1441,17 @@ const make = Effect.gen(function* () {
                 runStatuses: ["queued"],
               })
               .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
-            const prefix = REMOTE_QUESTION_MESSAGE_PREFIX;
-            const queued = new Map<string, Set<RuntimeRequestId>>();
-            for (const { userMessageId } of runs) {
-              if (!userMessageId?.startsWith(prefix)) continue;
-              const separator = userMessageId.indexOf(":", prefix.length);
-              if (separator < 0) continue;
-              const key = userMessageId.slice(prefix.length, separator);
-              const id = userMessageId.slice(separator + 1);
-              if (!id.trim()) continue;
-              const ids = queued.get(key) ?? new Set<RuntimeRequestId>();
-              ids.add(RuntimeRequestId.make(id));
-              queued.set(key, ids);
-            }
+            const notices = runs.flatMap(
+              ({ userMessageId }) => parseRemoteNotice(userMessageId ?? "") ?? [],
+            );
             yield* Effect.forEach(
               tasks,
               ({ taskId }) =>
-                followOne(parentThreadId, taskId, queued.get(encodeURIComponent(taskId))),
+                followOne(
+                  parentThreadId,
+                  taskId,
+                  notices.filter((notice) => notice.isFor(taskId)),
+                ),
               { concurrency: "unbounded", discard: true },
             );
           }),
@@ -1324,7 +1463,15 @@ const make = Effect.gen(function* () {
       }).pipe(Effect.ignoreCause({ log: true })),
     );
 
-  return RemoteDelegation.of({ delegate, followUp, cancel, runStatus, start });
+  return RemoteDelegation.of({
+    delegate,
+    followUp,
+    cancel,
+    runStatus,
+    pendingRequests,
+    requestChanges,
+    start,
+  });
 });
 
 /** A defect, logged, as a failure, so a retry covers it. */

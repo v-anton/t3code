@@ -295,6 +295,8 @@ export interface EventSinkV2Shape {
     readonly bounded?: boolean;
     /** Skips streaming progress that background reactors never read. */
     readonly reactor?: ReactorEventStream;
+    /** Drops the rest before it is projected or takes a place in the bounded buffer. */
+    readonly filter?: (event: OrchestrationV2DomainEvent) => boolean;
   }) => Stream.Stream<OrchestrationV2StoredEvent, EventSinkV2Error>;
   readonly latestSequence: (input?: {
     readonly threadId?: ThreadId;
@@ -1599,7 +1601,8 @@ const layerBase: Layer.Layer<
       const matches = (stored: OrchestrationV2StoredEvent) =>
         (input?.threadId === undefined || stored.event.threadId === input.threadId) &&
         (input?.eventType === undefined || stored.event.type === input.eventType) &&
-        (reactor === undefined || reactorEventStreamIncludes(reactor, stored));
+        (reactor === undefined || reactorEventStreamIncludes(reactor, stored)) &&
+        (input?.filter === undefined || input.filter(stored.event));
       const replay = (throughSequence: number) =>
         catchUp({
           afterSequence,
@@ -1650,7 +1653,9 @@ const layerBase: Layer.Layer<
           );
           // Unscoped subscriptions read a channel that already holds exactly what they match.
           const live =
-            input?.threadId === undefined && input?.eventType === undefined
+            input?.threadId === undefined &&
+            input?.eventType === undefined &&
+            input?.filter === undefined
               ? fresh
               : fresh.pipe(Stream.filter(matches));
           return Stream.concat(replay(highWater), live);

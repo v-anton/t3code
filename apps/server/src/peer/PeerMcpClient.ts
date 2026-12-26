@@ -31,6 +31,12 @@ export interface PeerCallLimits {
   readonly interactionMode: ProviderInteractionMode;
 }
 
+/** What a waiting caller knows the thread there waits on its user for, so only a change answers. */
+export interface WaitCursors {
+  readonly question: string;
+  readonly userOnly: string;
+}
+
 /**
  * Calls a linked environment's T3 MCP tools as this environment's outside
  * agent. Each call carries the calling agent's limits in `T3-Mode-Limit`, so
@@ -45,7 +51,7 @@ export class PeerMcpClient extends Context.Service<
       readonly tool: string;
       readonly arguments: Record<string, unknown>;
       readonly limits: PeerCallLimits;
-      readonly questionCursor?: string | undefined;
+      readonly cursors?: WaitCursors | undefined;
       /** The thread here the call is made for, sent as `T3-Sender-Thread`. */
       readonly sender?: OrchestrationV2LinkedSender;
       readonly success: S;
@@ -286,9 +292,12 @@ const make = Effect.gen(function* () {
           {
             ...limitHeader,
             ...senderHeader,
-            ...(input.questionCursor === undefined
+            ...(input.cursors === undefined
               ? {}
-              : { [McpInvocationContext.QUESTION_CURSOR_HEADER]: input.questionCursor }),
+              : {
+                  [McpInvocationContext.QUESTION_CURSOR_HEADER]: input.cursors.question,
+                  [McpInvocationContext.USER_ONLY_CURSOR_HEADER]: input.cursors.userOnly,
+                }),
             ...labelHeader,
             "mcp-session-id": sessionId,
             "mcp-protocol-version": PROTOCOL_VERSION,

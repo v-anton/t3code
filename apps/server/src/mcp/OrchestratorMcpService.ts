@@ -69,13 +69,10 @@ import {
   type OrchestratorMcpThreadTimelineItem,
   type OrchestratorMcpThreadWaitInput,
   type OrchestratorMcpThreadWaitResult,
+  type OrchestratorMcpUserOnlyRequest,
 } from "@t3tools/contracts/orchestratorMcp";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
-import {
-  type ProviderInteractionMode,
-  type RuntimeMode,
-  ProviderRequestKind,
-} from "@t3tools/contracts/providerPolicy";
+import { type ProviderInteractionMode, type RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import {
   type ScheduledTask,
   type ScheduledTaskUpsertInput,
@@ -149,6 +146,14 @@ import {
   delegatedTaskRuns,
   runOutcome,
 } from "../orchestration-v2/RestartBackgroundNote.ts";
+import {
+  blocksAgent,
+  changedUserRequestId,
+  loadPendingUserRequests,
+  namedUserOnlyRequest,
+  pendingUserRequests,
+  taskAwaits,
+} from "../orchestration-v2/pendingUserRequests.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
@@ -206,6 +211,7 @@ const TASK_WAKE_EVENTS = [
   { thread: "child", eventType: "subagent.updated" },
   { thread: "child", eventType: "provider-thread.updated" },
   { thread: "child", eventType: "runtime-request.updated" },
+  { thread: "child", eventType: "turn-item.updated" },
 ] as const;
 const SECRET_REQUEST_POLL_INTERVAL_MS = 500;
 const SECRET_REQUEST_STEER_DELIVERY_WAIT_MS = 500;
@@ -785,51 +791,25 @@ function isTerminalTaskStatus(
   );
 }
 
+/** How a task's result names what its child waits on the user for. */
+function userOnlyFields(requests: ReadonlyArray<OrchestratorMcpUserOnlyRequest>) {
+  const [pendingApproval = null] = requests.flatMap((request) =>
+    request.type === "approval" && request.runId !== null
+      ? [{ requestId: request.requestId, kind: request.kind, runId: request.runId }]
+      : [],
+  );
+  return {
+    pendingApproval,
+    pendingUserOnly: requests,
+  } satisfies Partial<OrchestratorMcpDelegateTaskResult>;
+}
+
 function endsTaskWait(result: OrchestratorMcpDelegateTaskResult): boolean {
   return (
     result.hasPendingQuestion ||
-    result.pendingApproval !== null ||
+    result.pendingUserOnly?.some(blocksAgent) === true ||
     isTerminalTaskStatus(result.status)
   );
-}
-
-const isApprovalRequestKind = Schema.is(ProviderRequestKind);
-
-function pendingTaskApproval(
-  child: Pick<OrchestrationV2ThreadProjection, "runs" | "nodes" | "runtimeRequests">,
-  taskId: NodeId,
-  originalRun: OrchestrationV2Run | undefined,
-) {
-  const taskRunIds = new Set(
-    child.runs
-      .filter(
-        (run) =>
-          !ThreadManagementService.isTerminalRunStatus(run.status) &&
-          (run.delegatedTaskId === taskId ||
-            // Legacy tasks own only their original run, not later turns in the child thread.
-            (run.delegatedTaskId === undefined && run.id === originalRun?.id)),
-      )
-      .map((run) => run.id),
-  );
-  let approval: OrchestratorMcpDelegateTaskResult["pendingApproval"] = null;
-  let oldestCreatedAt = Infinity;
-  for (const request of child.runtimeRequests) {
-    if (
-      request.status !== "pending" ||
-      request.responseCapability.type !== "live" ||
-      !isApprovalRequestKind(request.kind)
-    ) {
-      continue;
-    }
-    const runId = child.nodes.find((node) => node.id === request.nodeId)?.runId;
-    if (runId === undefined || runId === null || !taskRunIds.has(runId)) continue;
-    const createdAt = DateTime.toEpochMillis(request.createdAt);
-    if (createdAt < oldestCreatedAt) {
-      oldestCreatedAt = createdAt;
-      approval = { requestId: request.id, kind: request.kind, runId };
-    }
-  }
-  return approval;
 }
 
 /** Every task `directAppOwnedChildTasks` can return, so callers load only those. */
@@ -2420,9 +2400,15 @@ const make = Effect.gen(function* () {
           "providerTurns",
           "runtimeRequests",
           "nodes",
+          "turnItems",
         ],
         // Progress reads only active or undelivered tasks under the child.
-        { messageRoles: ["user"], omitSettledLeafNodes: true, omitSettledSubagents: true },
+        {
+          messageRoles: ["user"],
+          omitSettledLeafNodes: true,
+          omitSettledSubagents: true,
+          turnItemTypes: ["secret_request", "link_request", "compaction"],
+        },
       )
       .pipe(Effect.mapError(threadManagementFailure));
     const { childRun, progress, followupRuns, taskResultRun } = delegatedTaskWork(
@@ -2544,6 +2530,11 @@ const make = Effect.gen(function* () {
         instanceId: task.providerInstanceId,
         model: task.model,
       };
+    const requests = pendingUserRequests(childControls);
+    const awaiting = { ...task, status };
+    const awaited = requests.filter(
+      (request) => request.taskId === task.id && taskAwaits(awaiting, request),
+    );
     const result = {
       taskId: task.id,
       childThreadId: task.childThreadId,
@@ -2571,18 +2562,14 @@ const make = Effect.gen(function* () {
           ? null
           : latestTerminalResultContextTransferId,
       hasPendingQuestion:
-        !isTerminalTaskStatus(status) &&
+        taskAwaits(awaiting) &&
         (recoveredQuestion ||
-          childControls.runtimeRequests.some(
-            (request) =>
-              request.kind === "user_input" &&
-              request.status === "pending" &&
-              request.responseCapability.type === "live",
-          )),
-      pendingApproval:
-        isTerminalTaskStatus(status) || task.completionDelivery?.state === "disposed"
-          ? null
-          : pendingTaskApproval(childControls, task.id, childRun),
+          requests.some((request) => request.type === "question" && blocksAgent(request))),
+      ...userOnlyFields(
+        awaited.flatMap((request) =>
+          request.type === "question" ? [] : [namedUserOnlyRequest(request)],
+        ),
+      ),
       waitTimedOut,
     } satisfies OrchestratorMcpDelegateTaskResult;
     const response: OrchestratorMcpDelegateTaskResult =
@@ -2685,6 +2672,8 @@ const make = Effect.gen(function* () {
       ),
     );
     if (Option.isSome(waited) && delivered(waited)) return waited.value;
+    // Read after the upgrade, so this result names every request left to the wait. One that comes
+    // later gets a notice.
     return yield* restore(readTask(scope, taskId, Option.isNone(waited), true));
   });
 
@@ -2698,6 +2687,8 @@ const make = Effect.gen(function* () {
     waitTimedOut: boolean,
     acknowledgeTerminal: boolean,
   ): Effect.fn.Return<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure> {
+    // Read before the call to the linked environment: what it asks meanwhile gets its own notice.
+    const pending = yield* remoteDelegation.pendingRequests(task.id);
     const status: OrchestratorMcpDelegateTaskResult["status"] =
       task.result === null
         ? workingTaskStatus(
@@ -2711,6 +2702,7 @@ const make = Effect.gen(function* () {
           ? task.status
           : "completed";
     const terminal = isTerminalTaskStatus(status);
+    const requests = taskAwaits({ ...task, status }) ? pending : [];
     if (
       acknowledgeTerminal &&
       terminal &&
@@ -2770,9 +2762,8 @@ const make = Effect.gen(function* () {
         : null,
       latestTerminalSummary: null,
       latestTerminalResultContextTransferId: null,
-      // Its questions and approvals are answered in the environment it runs in.
-      hasPendingQuestion: false,
-      pendingApproval: null,
+      hasPendingQuestion: requests.some((request) => request.type === "question"),
+      ...userOnlyFields(requests.filter((request) => request.type !== "question")),
       waitTimedOut,
     } satisfies OrchestratorMcpDelegateTaskResult;
   });
@@ -2784,44 +2775,47 @@ const make = Effect.gen(function* () {
           "orchestration_error",
           `Unable to watch delegated task ${taskId}: ${errorMessage(error)}`,
         );
-      // One global cursor before both reads captures later events from either thread.
-      const afterSequence = yield* threadManagement
-        .getThreadEventSequence(scope.thread.threadId)
-        .pipe(Effect.mapError(streamError));
+      const [task] = yield* loadTasks(scope.thread.threadId, [taskId]);
+      const childThreadId = task?.childThreadId ?? null;
+      // Each thread's own cursor, read before the task, captures its later events. The parent's
+      // can be far behind the child's, whose old turn items would then all replay.
+      const cursors = yield* Effect.all({
+        parent: threadManagement.getThreadEventSequence(scope.thread.threadId),
+        child:
+          childThreadId === null
+            ? Effect.succeed(0)
+            : threadManagement.getThreadEventSequence(childThreadId),
+      }).pipe(Effect.mapError(streamError));
       const initial = yield* readTask(scope, taskId, false, true);
       if (endsTaskWait(initial)) {
         return Option.some(initial);
       }
       // One stream per event type, so transcript events never fill a buffer.
-      // A remote task has no child here; its completion lands on the parent.
-      const childThreadId = initial.childThreadId;
-      const wakeEvents =
-        childThreadId === null
-          ? TASK_WAKE_EVENTS.filter(({ thread }) => thread === "parent")
-          : TASK_WAKE_EVENTS;
-      return yield* Stream.mergeAll(
-        wakeEvents.map(({ thread, eventType }) =>
-          threadManagement
-            .streamStoredEventsFrom({
-              threadId:
-                thread === "parent" || childThreadId === null
-                  ? scope.thread.threadId
-                  : childThreadId,
-              afterSequence,
-              eventType,
-            })
-            .pipe(
-              Stream.filter(
-                ({ event }) =>
-                  thread === "child" ||
+      const events = Stream.mergeAll(
+        TASK_WAKE_EVENTS.flatMap(({ thread, eventType }) => {
+          const threadId = thread === "parent" ? scope.thread.threadId : childThreadId;
+          if (threadId === null) return [];
+          return threadManagement.streamStoredEventsFrom({
+            threadId,
+            afterSequence: cursors[thread],
+            eventType,
+            filter: (event) =>
+              event.type === "turn-item.updated"
+                ? changedUserRequestId(event) !== undefined
+                : thread === "child" ||
                   event.type !== "subagent.updated" ||
                   event.payload.id === taskId,
-              ),
-            ),
-        ),
+          });
+        }),
         { concurrency: "unbounded" },
-      ).pipe(
-        Stream.mapError(streamError),
+      ).pipe(Stream.mapError(streamError));
+      // A linked task has no child here. Its completion lands on the parent, and its requests are
+      // known only to its follower.
+      const changes =
+        childThreadId === null
+          ? Stream.merge(events, remoteDelegation.requestChanges(taskId))
+          : events;
+      return yield* changes.pipe(
         Stream.mapEffect(() => readTask(scope, taskId, false, true)),
         Stream.filter(endsTaskWait),
         Stream.runHead,
@@ -4639,6 +4633,7 @@ const make = Effect.gen(function* () {
           threadId: input.threadId,
           ...(input.runId === undefined ? {} : { runId: input.runId }),
           ...(scope.questionCursor !== undefined ? { questionCursor: scope.questionCursor } : {}),
+          ...(scope.userOnlyCursor !== undefined ? { userOnlyCursor: scope.userOnlyCursor } : {}),
           timeoutMs,
           ...(input.untilDelegatedWorkSettled === true ? { untilDelegatedWorkSettled: true } : {}),
           ...(input.untilOutput === true ? { untilOutput: true } : {}),
@@ -4662,27 +4657,19 @@ const make = Effect.gen(function* () {
                 (result.run?.delegatedTaskId !== undefined || task.result === null),
             )
           : undefined;
-      // A child waiting on a question or approval needs an answer, not a wake.
+      // A child stopped on its user needs an answer, not a wake.
       const childRequests = ownedTask
-        ? (yield* threadManagement
-            .getThreadRecords(input.threadId, ["runtimeRequests"], {
-              runtimeRequestStatuses: ["pending"],
-            })
-            .pipe(Effect.mapError(threadManagementFailure))).runtimeRequests
+        ? yield* loadPendingUserRequests(threadManagement.getThreadRecords, input.threadId).pipe(
+            Effect.mapError(threadManagementFailure),
+          )
         : [];
-      let wakesCaller =
-        ownedTask !== undefined &&
-        !childRequests.some(
-          (request) => request.status === "pending" && request.responseCapability.type === "live",
-        );
+      let wakesCaller = ownedTask !== undefined && !childRequests.some(blocksAgent);
       // A question answered by message blocks the task only once a restart cancelled the run that
       // asked it, which can be a later run than the one this wait names.
       if (
         wakesCaller &&
         ownedTask !== undefined &&
-        childRequests.some(
-          (request) => request.status === "pending" && request.kind === "user_input",
-        )
+        childRequests.some((request) => request.type === "question")
       ) {
         const child = yield* threadManagement
           .getThreadRecords(
@@ -4695,7 +4682,7 @@ const make = Effect.gen(function* () {
         wakesCaller =
           taskResultRun === undefined ||
           !(yield* threadManagement
-            .recoveredQuestionPending(input.threadId, taskResultRun, childRequests)
+            .recoveredQuestionPending(input.threadId, taskResultRun)
             .pipe(Effect.mapError(threadManagementFailure)));
       }
       return {
@@ -4705,6 +4692,9 @@ const make = Effect.gen(function* () {
         ...(result.pendingQuestionRequestIds === undefined
           ? {}
           : { pendingQuestionRequestIds: result.pendingQuestionRequestIds }),
+        ...(result.pendingUserOnly === undefined
+          ? {}
+          : { pendingUserOnly: result.pendingUserOnly }),
         timedOut: result.timedOut,
         ...(wakesCaller ? { next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT } : {}),
         ...(result.resultRun === undefined

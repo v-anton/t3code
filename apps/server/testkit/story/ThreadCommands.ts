@@ -7,6 +7,7 @@ import {
   IsoDateTime,
   RuntimeRequestId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
@@ -642,6 +643,48 @@ export const Thread = {
         requestId: RuntimeRequestId.make(requestId),
         ...input,
       }),
+  }),
+
+  /** Shows, saves or closes a card only the user can answer, on the thread's active run. */
+  card: (
+    threadId: ThreadId,
+    id: string,
+    card:
+      | { readonly type: "secret"; readonly status: "pending" | "saved" | "cancelled" }
+      | { readonly type: "link"; readonly status: "pending" | "linked" | "declined" },
+  ): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: `${card.type} card ${card.status} (${id})`,
+    threadId,
+    build: Effect.fn("Story.Thread.card")(function* (ctx, tid) {
+      const { runs, turnItems } = yield* projectionOf(ctx.orchestrator, tid);
+      const askedIn = turnItems.find((item) => item.id === id)?.runId;
+      const run = yield* orFail(
+        askedIn === undefined ? runs.at(-1) : runs.find((candidate) => candidate.id === askedIn),
+        `Thread.card: ${tid} has no run`,
+      );
+      const common = {
+        commandId: ctx.nextCommandId("card"),
+        threadId: tid,
+        runId: run.id,
+        nodeId: yield* orFail(run.rootNodeId ?? undefined, `Thread.card: ${run.id} has no root`),
+        turnItemId: TurnItemId.make(id),
+        reason: "To deploy",
+      };
+      return card.type === "secret"
+        ? {
+            ...common,
+            type: "secret_request.record" as const,
+            label: "Deploy token",
+            secretStatus: card.status,
+          }
+        : {
+            ...common,
+            type: "link_request.record" as const,
+            hint: "Build server",
+            linkStatus: card.status,
+          };
+    }),
   }),
 
   setModel: (threadId: ThreadId, modelSelection: ModelSelection): CommandBuilder => ({
