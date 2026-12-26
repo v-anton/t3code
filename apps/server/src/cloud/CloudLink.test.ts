@@ -29,6 +29,7 @@ import * as CloudLink from "./CloudLink.ts";
 import * as ConnectReachability from "./ConnectReachability.ts";
 import * as ManagedEndpointRuntime from "./ManagedEndpointRuntime.ts";
 import {
+  AGENT_ACTIVITY_ALERTS_SECRET,
   AGENT_ACTIVITY_PENDING_REMOVALS_SECRET,
   CLOUD_ENDPOINT_RUNTIME_CONFIG,
   CLOUD_HOST_REQUEST_SECRET,
@@ -423,9 +424,11 @@ it.effect("clears and cancels pending host enrollment on unlink and skips stale 
           );
         yield* secrets.set(CLOUD_HOST_REQUEST_SECRET, makeRecord("hr_pending_1"));
         yield* secrets.set(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET, encode('["thread-stale"]'));
+        yield* secrets.set(AGENT_ACTIVITY_ALERTS_SECRET, encode("[]"));
         yield* link.unlink();
         assert.isTrue(Option.isNone(yield* secrets.get(CLOUD_HOST_REQUEST_SECRET)));
         assert.isTrue(Option.isNone(yield* secrets.get(AGENT_ACTIVITY_PENDING_REMOVALS_SECRET)));
+        assert.isTrue(Option.isNone(yield* secrets.get(AGENT_ACTIVITY_ALERTS_SECRET)));
         assert.equal(awarenessLinkForgets.length, 1);
         assert.deepEqual(seenUrls, ["https://relay.test/v1/host-requests/hr_pending_1/cancel"]);
 

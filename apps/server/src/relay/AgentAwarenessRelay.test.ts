@@ -2,11 +2,13 @@ import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  AuthSessionId,
   EnvironmentId,
   EventId,
   MessageId,
   NodeId,
   ProjectId,
+  RpcClientId,
   RunId,
   RuntimeRequestId,
   ThreadId,
@@ -19,23 +21,30 @@ import type {
 import type { Project } from "@t3tools/contracts/project";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { RelayAgentActivityState } from "@t3tools/contracts/relay";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
+import * as HostPowerMonitor from "../background/HostPowerMonitor.ts";
 import * as ServerConfig from "../config.ts";
 import * as EnvironmentKeys from "../cloud/environmentKeys.ts";
 import {
+  AGENT_ACTIVITY_ALERTS_SECRET,
   AGENT_ACTIVITY_PENDING_REMOVALS_SECRET,
   PUBLISH_AGENT_ACTIVITY_SECRET,
   RELAY_ENVIRONMENT_CREDENTIAL_SECRET,
@@ -43,6 +52,7 @@ import {
   RELAY_URL_SECRET,
 } from "../cloud/config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as AgentAwarenessRelay from "./AgentAwarenessRelay.ts";
 
 const THREAD_ID = ThreadId.make("relay-thread");
@@ -120,8 +130,21 @@ function waitingChild(
   });
 }
 
-const PublishPayload = Schema.Struct({ state: Schema.NullOr(RelayAgentActivityState) });
+const PublishPayload = Schema.Struct({
+  state: Schema.NullOr(RelayAgentActivityState),
+  proof: Schema.String,
+});
 const decodePublishPayload = Schema.decodeUnknownSync(Schema.fromJsonString(PublishPayload));
+const decodeProofClaims = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Struct({ jti: Schema.String })),
+);
+
+interface Publication {
+  readonly url: string;
+  readonly authorization: string | null;
+  readonly state: RelayAgentActivityState | null;
+  readonly proofId: string;
+}
 
 describe("startup agent activity", () => {
   it("publishes active work and only terminal runs completed after startup", () => {
@@ -164,14 +187,24 @@ describe("startup agent activity", () => {
   });
 });
 
+const layerPresence = (settings: Parameters<typeof ServerSettings.layerTest>[0]) =>
+  BackgroundPolicy.layer.pipe(
+    Layer.provide(Layer.effect(HostPowerMonitor.HostPowerMonitor, HostPowerMonitor.make())),
+    Layer.provideMerge(ServerSettings.layerTest(settings)),
+  );
+
 const makeTestRelay = Effect.fnUntraced(function* (
   options: {
-    readonly respond?: (attempt: number) => Response | Promise<Response>;
+    readonly respond?: (attempt: number, publication: Publication) => Response | Promise<Response>;
     readonly linked?: boolean;
     readonly readShell?: (threadId: ThreadId) => Effect.Effect<OrchestrationV2ThreadShell | null>;
     readonly domainEvents?: Stream.Stream<OrchestrationV2DomainEvent>;
     readonly catchUpThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
     readonly sharedSecrets?: ServerSecretStore.ServerSecretStore["Service"];
+    /** By default the setting is off, so presence changes nothing. */
+    readonly presence?: Layer.Layer<
+      BackgroundPolicy.BackgroundPolicy | ServerSettings.ServerSettingsService
+    >;
   } = {},
 ) {
   const layerPlatform = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
@@ -227,11 +260,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
           ),
     streamReactorEvents: () => options.domainEvents ?? Stream.empty,
   };
-  const publications: Array<{
-    readonly url: string;
-    readonly authorization: string | null;
-    readonly state: RelayAgentActivityState | null;
-  }> = [];
+  const publications: Publication[] = [];
   const fetch: typeof globalThis.fetch = Object.assign(
     (
       input: Parameters<typeof globalThis.fetch>[0],
@@ -244,14 +273,18 @@ const makeTestRelay = Effect.fnUntraced(function* (
       const payload = decodePublishPayload(
         typeof body === "string" ? body : new TextDecoder().decode(body),
       );
-      publications.push({
+      const claims = Buffer.from(payload.proof.split(".")[1] ?? "", "base64url").toString();
+      const publication: Publication = {
         url: String(input),
         authorization: new Headers(init?.headers).get("authorization"),
         state: payload.state,
-      });
+        proofId: decodeProofClaims(claims).jti,
+      };
+      publications.push(publication);
       try {
         return Promise.resolve(
-          options.respond?.(publications.length) ?? Response.json({ ok: true, deliveries: [] }),
+          options.respond?.(publications.length, publication) ??
+            Response.json({ ok: true, deliveries: [] }),
         );
       } catch (error) {
         return Promise.reject(error);
@@ -286,6 +319,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
         Layer.provideMerge(layerSecrets),
         Layer.provide(layerConfig),
         Layer.provide(layerPlatform),
+        Layer.merge(options.presence ?? layerPresence({ holdPhoneAlertsWhileActive: false })),
       ),
     ),
     Effect.provideService(FetchHttpClient.Fetch, fetch),
@@ -1011,6 +1045,28 @@ describe("AgentAwarenessRelay", () => {
   );
 });
 
+/** A linked server's secrets, which outlive one relay the way they outlive a restart. */
+const makeLinkedSecrets = Effect.gen(function* () {
+  const config = yield* Layer.build(
+    ServerConfig.layerTest(process.cwd(), {
+      prefix: "t3code-agent-awareness-restart-test-",
+    }).pipe(Layer.provide(NodeServices.layer)),
+  );
+  const secrets = yield* ServerSecretStore.ServerSecretStore.pipe(
+    Effect.provide(
+      ServerSecretStore.layer.pipe(
+        Layer.provide(Layer.succeedContext(config)),
+        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
+  );
+  yield* secrets.set(PUBLISH_AGENT_ACTIVITY_SECRET, new TextEncoder().encode("true"));
+  yield* secrets.set(RELAY_URL_SECRET, new TextEncoder().encode("https://relay.example.test"));
+  yield* secrets.set(RELAY_ISSUER_SECRET, new TextEncoder().encode("https://relay.example.test"));
+  yield* secrets.set(RELAY_ENVIRONMENT_CREDENTIAL_SECRET, new TextEncoder().encode("credential-1"));
+  return secrets;
+});
+
 it.effect("sends a deleted thread's failed removal after a restart", () =>
   Effect.gen(function* () {
     let relayReachable = true;
@@ -1018,32 +1074,7 @@ it.effect("sends a deleted thread's failed removal after a restart", () =>
       relayReachable
         ? Response.json({ ok: true, deliveries: [] })
         : new Response("unavailable", { status: 503 });
-    const sharedConfigContext = yield* Layer.build(
-      ServerConfig.layerTest(process.cwd(), {
-        prefix: "t3code-agent-awareness-restart-test-",
-      }).pipe(Layer.provide(NodeServices.layer)),
-    );
-    const sharedSecrets = yield* ServerSecretStore.ServerSecretStore.pipe(
-      Effect.provide(
-        ServerSecretStore.layer.pipe(
-          Layer.provide(Layer.succeedContext(sharedConfigContext)),
-          Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-        ),
-      ),
-    );
-    yield* sharedSecrets.set(PUBLISH_AGENT_ACTIVITY_SECRET, new TextEncoder().encode("true"));
-    yield* sharedSecrets.set(
-      RELAY_URL_SECRET,
-      new TextEncoder().encode("https://relay.example.test"),
-    );
-    yield* sharedSecrets.set(
-      RELAY_ISSUER_SECRET,
-      new TextEncoder().encode("https://relay.example.test"),
-    );
-    yield* sharedSecrets.set(
-      RELAY_ENVIRONMENT_CREDENTIAL_SECRET,
-      new TextEncoder().encode("credential-1"),
-    );
+    const sharedSecrets = yield* makeLinkedSecrets;
     // The first server's scope closes like a process exit, dropping its timers.
     yield* Effect.scoped(
       Effect.gen(function* () {
@@ -1199,32 +1230,7 @@ const runTerminalRestartCase = (phase: "completed" | "failed") =>
       relayReachable
         ? Response.json({ ok: true, deliveries: [] })
         : new Response("unavailable", { status: 503 });
-    const sharedConfigContext = yield* Layer.build(
-      ServerConfig.layerTest(process.cwd(), {
-        prefix: `t3code-agent-awareness-${phase}-restart-test-`,
-      }).pipe(Layer.provide(NodeServices.layer)),
-    );
-    const sharedSecrets = yield* ServerSecretStore.ServerSecretStore.pipe(
-      Effect.provide(
-        ServerSecretStore.layer.pipe(
-          Layer.provide(Layer.succeedContext(sharedConfigContext)),
-          Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-        ),
-      ),
-    );
-    yield* sharedSecrets.set(PUBLISH_AGENT_ACTIVITY_SECRET, new TextEncoder().encode("true"));
-    yield* sharedSecrets.set(
-      RELAY_URL_SECRET,
-      new TextEncoder().encode("https://relay.example.test"),
-    );
-    yield* sharedSecrets.set(
-      RELAY_ISSUER_SECRET,
-      new TextEncoder().encode("https://relay.example.test"),
-    );
-    yield* sharedSecrets.set(
-      RELAY_ENVIRONMENT_CREDENTIAL_SECRET,
-      new TextEncoder().encode("credential-1"),
-    );
+    const sharedSecrets = yield* makeLinkedSecrets;
     const completedAt = yield* DateTime.now;
     const terminalShell = shell({
       status: phase,
@@ -1325,3 +1331,380 @@ it.effect("catches up after startup without polling after success", () =>
     assert.equal(publications[1]?.state?.threadId, THREAD_ID);
   }),
 );
+
+// A server that can restart, its owner's computer, and a relay that applies each proof id once.
+const makeHost = Effect.fnUntraced(function* ({
+  hold = true,
+  sideChat = false,
+}: {
+  readonly hold?: boolean | undefined;
+  readonly sideChat?: boolean | undefined;
+} = {}) {
+  const clock = yield* Clock.Clock;
+  const secrets = yield* makeLinkedSecrets;
+  const appliedProofIds = new Set<string>();
+  const publications: Publication[] = [];
+  const alerts: string[] = [];
+  // What goes wrong with the next alerts the server sends.
+  const faults: Array<"answer lost" | "crash" | "503"> = [];
+  let crashed = Deferred.makeUnsafe<void>();
+  let attending = false;
+
+  const respond = (_attempt: number, publication: Publication) => {
+    publications.push(publication);
+    const { state, proofId } = publication;
+    if (appliedProofIds.has(proofId)) {
+      return Response.json(
+        {
+          _tag: "RelayAgentActivityPublishProofInvalidError",
+          code: "agent_activity_publish_proof_invalid",
+          reason: "replayed_nonce",
+          traceId: "trace",
+        },
+        { status: 401 },
+      );
+    }
+    appliedProofIds.add(proofId);
+    if (state === null || state.phase === "running") {
+      return Response.json({ ok: true, deliveries: [] });
+    }
+    const fault = faults.shift();
+    // The relay stores a state before it queues the alert, so it can fail in between.
+    if (fault === "503") return new Response("unavailable", { status: 503 });
+    const isResult = state.phase === "completed" || state.phase === "failed";
+    const ageMs = clock.currentTimeMillisUnsafe() - Date.parse(state.updatedAt);
+    if (!isResult || ageMs <= 120_000) {
+      alerts.push(attending ? `${state.phase} while present` : state.phase);
+    }
+    if (fault === "answer lost") throw new Error("socket closed");
+    if (fault === "crash") {
+      Deferred.doneUnsafe(crashed, Exit.void);
+      return new Promise<Response>(() => {});
+    }
+    return Response.json({ ok: true, deliveries: [] });
+  };
+
+  let current = shell({
+    latestRunId: RunId.make("run"),
+    activeRunId: RunId.make("run"),
+    updatedAt: yield* DateTime.now,
+    lineage: { ...shell().lineage, sideChat },
+  });
+  const boot = Effect.fnUntraced(function* (scope: Scope.Closeable) {
+    const services = yield* Layer.build(layerPresence({ holdPhoneAlertsWhileActive: hold }));
+    const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+    const { relay } = yield* makeTestRelay({
+      respond,
+      sharedSecrets: secrets,
+      presence: Layer.succeedContext(services),
+      readShell: () => Effect.sync(() => current),
+      domainEvents: Stream.fromQueue(events),
+      catchUpThreads: [current],
+    });
+    yield* relay.start();
+    return {
+      scope,
+      events,
+      relay,
+      policy: Context.get(services, BackgroundPolicy.BackgroundPolicy),
+      settings: Context.get(services, ServerSettings.ServerSettingsService),
+    };
+  });
+  const hostScope = yield* Effect.scope;
+  const start = Scope.fork(hostScope).pipe(
+    Effect.flatMap((scope) => boot(scope).pipe(Scope.provide(scope))),
+    Effect.orDie,
+  );
+  let server = yield* start;
+
+  const session = { sessionId: AuthSessionId.make("owner"), owner: true };
+  const report = Effect.fnUntraced(function* (focused: boolean) {
+    attending = focused;
+    yield* server.policy.reportClientActivity(session, RpcClientId.make(1), {
+      clientId: "client",
+      clientKind: "web",
+      visible: true,
+      focused,
+      recentlyInteracted: focused,
+      scopes: [],
+      observedAt: yield* DateTime.now,
+    });
+  });
+  const wait = Effect.fnUntraced(function* (seconds: number) {
+    const step = seconds > 120 ? 10 : 1;
+    for (let elapsed = 0; elapsed < seconds; elapsed += step) {
+      if (attending) yield* report(true);
+      yield* TestClock.adjust(step * 1_000);
+      yield* Effect.race(server.relay.drain, Deferred.await(crashed));
+    }
+  });
+  const change = Effect.fnUntraced(function* (overrides: Partial<OrchestrationV2ThreadShell>) {
+    current = { ...current, updatedAt: yield* DateTime.now, ...overrides };
+    yield* server.relay.publishThread(THREAD_ID);
+  });
+  const finish = (status: "completed" | "failed") =>
+    Effect.flatMap(DateTime.now, (now) =>
+      change({ status, activeRunId: null, latestRunCompletedAt: now }),
+    );
+  const emit = Effect.fnUntraced(function* (event: { readonly type: string }) {
+    yield* Queue.offer(server.events, {
+      id: EventId.make("event"),
+      threadId: THREAD_ID,
+      occurredAt: yield* DateTime.now,
+      payload: current,
+      ...event,
+    } as OrchestrationV2DomainEvent);
+  });
+
+  yield* wait(2);
+  return {
+    publications,
+    alerts,
+    faults,
+    secrets,
+    wait,
+    attend: report(true),
+    leave: report(false),
+    disconnect: Effect.suspend(() => {
+      attending = false;
+      return server.policy.removeRpcClient(session.sessionId, RpcClientId.make(1));
+    }),
+    ask: Effect.flatMap(DateTime.now, (createdAt) =>
+      change({
+        pendingRuntimeRequest: { id: RuntimeRequestId.make("request"), kind: "command", createdAt },
+      }),
+    ),
+    answer: change({ pendingRuntimeRequest: null }),
+    finish: finish("completed"),
+    fail: finish("failed"),
+    visit: emit({ type: "thread.visit-recorded" }),
+    settle: Effect.fnUntraced(function* (by: "owner" | "server") {
+      const now = yield* DateTime.now;
+      // Automatic settlement dates the settle at the thread's last activity.
+      const settledAt = by === "owner" ? now : (current.latestRunCompletedAt ?? null);
+      current = { ...current, settledOverride: "settled", settledAt, updatedAt: now };
+      yield* emit({ type: "thread.settled" });
+    }),
+    turnSettingOff: Effect.suspend(() =>
+      server.settings.updateSettings({ holdPhoneAlertsWhileActive: false }),
+    ).pipe(Effect.orDie),
+    unlink: Effect.suspend(() =>
+      secrets
+        .remove(RELAY_ENVIRONMENT_CREDENTIAL_SECRET)
+        .pipe(Effect.andThen(server.relay.forgetLink), Effect.orDie),
+    ),
+    restart: Effect.gen(function* () {
+      yield* Scope.close(server.scope, Exit.void);
+      attending = false;
+      crashed = Deferred.makeUnsafe();
+      yield* TestClock.adjust("2 seconds");
+      server = yield* start;
+    }),
+  };
+});
+
+type Host = Effect.Success<ReturnType<typeof makeHost>>;
+
+describe("phone alerts while the owner is present", () => {
+  it.effect.each<{
+    readonly name: string;
+    /** Starts with the owner at the computer and a run in progress. */
+    readonly run: (host: Host) => Effect.Effect<unknown, never, Scope.Scope>;
+    readonly alerts: ReadonlyArray<string>;
+    /** Every phase sent to the relay after the first `running`, which a side chat does not send. */
+    readonly sent: ReadonlyArray<string | null>;
+    readonly hold?: false;
+    readonly sideChat?: true;
+  }>([
+    {
+      name: "a request answered at the computer stays silent, and the card is renewed",
+      run: ({ ask, wait, answer, leave }) =>
+        Effect.all([ask, wait(40), answer, wait(5), leave, wait(30)]),
+      alerts: [],
+      sent: ["running"],
+    },
+    {
+      name: "a request left open alerts once, even when it was read",
+      run: ({ ask, wait, visit, leave, attend }) =>
+        Effect.all([
+          ask,
+          wait(5),
+          visit,
+          wait(40),
+          leave,
+          wait(30),
+          attend,
+          wait(20),
+          leave,
+          wait(30),
+        ]),
+      alerts: ["waiting_for_approval"],
+      sent: ["waiting_for_approval"],
+    },
+    {
+      name: "a result left unread for longer than the relay's freshness limit alerts once",
+      run: ({ visit, wait, finish, leave }) =>
+        Effect.all([visit, wait(1), finish, wait(600), leave, wait(30)]),
+      alerts: ["completed"],
+      sent: ["completed"],
+    },
+    {
+      name: "a failure left unread alerts once",
+      run: ({ fail, wait, leave }) => Effect.all([fail, wait(40), leave, wait(30)]),
+      alerts: ["failed"],
+      sent: ["failed"],
+    },
+    {
+      name: "a result read at the computer stays silent and clears the card",
+      run: ({ finish, wait, visit, leave }) =>
+        Effect.all([finish, wait(40), visit, wait(10), leave, wait(30)]),
+      alerts: [],
+      sent: [null],
+    },
+    {
+      name: "a result read during its confirmation stays silent",
+      run: ({ finish, wait, visit, leave }) =>
+        Effect.all([finish, wait(2), visit, wait(10), leave, wait(30)]),
+      alerts: [],
+      sent: [null],
+    },
+    {
+      name: "a result the owner settles during its confirmation stays silent",
+      run: ({ finish, wait, settle, leave }) =>
+        Effect.all([finish, wait(2), settle("owner"), wait(10), leave, wait(30)]),
+      alerts: [],
+      sent: [null],
+    },
+    {
+      name: "a held result that settles by itself still alerts, then clears the card",
+      run: ({ finish, wait, settle, leave }) =>
+        Effect.all([finish, wait(40), settle("server"), wait(10), leave, wait(30)]),
+      alerts: ["completed"],
+      sent: ["completed", null],
+    },
+    {
+      name: "a side chat's unread result alerts once",
+      sideChat: true,
+      run: ({ finish, wait, leave }) => Effect.all([finish, wait(40), leave, wait(30)]),
+      alerts: ["completed"],
+      sent: ["completed"],
+    },
+    {
+      name: "a 3 second disconnect stays silent",
+      run: ({ ask, wait, disconnect, attend, answer }) =>
+        Effect.all([ask, wait(10), disconnect, wait(3), attend, wait(30), answer, wait(5)]),
+      alerts: [],
+      sent: ["running"],
+    },
+    {
+      name: "a computer that disconnects for good alerts once",
+      run: ({ ask, wait, disconnect }) => Effect.all([ask, wait(10), disconnect, wait(60)]),
+      alerts: ["waiting_for_approval"],
+      sent: ["waiting_for_approval"],
+    },
+    {
+      name: "an owner back before a retry is not alerted until they leave again",
+      run: ({ ask, wait, leave, faults, attend }) =>
+        Effect.gen(function* () {
+          faults.push("503");
+          yield* Effect.all([ask, wait(5), leave, wait(10), attend, wait(60), leave, wait(30)]);
+        }),
+      alerts: ["waiting_for_approval"],
+      sent: ["waiting_for_approval", "waiting_for_approval"],
+    },
+    {
+      name: "a restart keeps a held request, and alerts if no client returns",
+      run: ({ ask, wait, restart }) => Effect.all([ask, wait(10), restart, wait(60)]),
+      alerts: ["waiting_for_approval"],
+      sent: ["waiting_for_approval"],
+    },
+    {
+      name: "a restart keeps a held result, and alerts if no client returns",
+      run: ({ finish, wait, restart }) => Effect.all([finish, wait(10), restart, wait(60)]),
+      alerts: ["completed"],
+      sent: ["completed"],
+    },
+    {
+      name: "a client that returns 25 seconds after a restart keeps the phone silent",
+      run: ({ finish, wait, restart, attend, visit }) =>
+        Effect.all([finish, wait(10), restart, wait(25), attend, wait(60), visit, wait(10)]),
+      alerts: [],
+      sent: [null],
+    },
+    {
+      name: "a crash right after a request was sent does not alert again",
+      run: ({ ask, wait, leave, faults, restart }) =>
+        Effect.gen(function* () {
+          faults.push("crash");
+          yield* Effect.all([ask, wait(5), leave, wait(10), restart, wait(60)]);
+        }),
+      alerts: ["waiting_for_approval"],
+      sent: ["waiting_for_approval", "waiting_for_approval"],
+    },
+    {
+      name: "a crash right after a result was sent does not alert again",
+      run: ({ finish, wait, leave, faults, restart }) =>
+        Effect.gen(function* () {
+          faults.push("crash");
+          yield* Effect.all([finish, wait(10), leave, wait(10), restart, wait(60)]);
+        }),
+      alerts: ["completed"],
+      sent: ["completed", "completed"],
+    },
+    {
+      name: "turning the setting off releases what is held",
+      run: ({ ask, wait, turnSettingOff }) => Effect.all([ask, wait(10), turnSettingOff, wait(2)]),
+      alerts: ["waiting_for_approval while present"],
+      sent: ["waiting_for_approval"],
+    },
+    {
+      name: "with the setting off nothing is held",
+      hold: false,
+      run: ({ ask, wait }) => Effect.all([ask, wait(2)]),
+      alerts: ["waiting_for_approval while present"],
+      sent: ["waiting_for_approval"],
+    },
+    {
+      name: "unlinking drops what is held",
+      run: ({ ask, wait, unlink, leave, secrets }) =>
+        Effect.gen(function* () {
+          yield* Effect.all([ask, wait(10), unlink, leave, wait(30)]);
+          assert.isTrue(Option.isNone(yield* secrets.get(AGENT_ACTIVITY_ALERTS_SECRET)));
+        }).pipe(Effect.orDie),
+      alerts: [],
+      sent: [],
+    },
+  ])("$name", ({ run, alerts, sent, hold, sideChat }) =>
+    Effect.gen(function* () {
+      const host = yield* makeHost({ hold, sideChat });
+      yield* host.attend;
+      yield* run(host);
+      assert.deepStrictEqual(host.alerts, alerts);
+      assert.deepStrictEqual(
+        host.publications.map(({ state }) => state?.phase ?? null),
+        sideChat ? sent : ["running", ...sent],
+      );
+    }),
+  );
+
+  it.effect.each([
+    { fault: "answer lost", sameProof: true },
+    { fault: "503", sameProof: false },
+  ] as const)("alerts once when the first send ends in $fault", ({ fault, sameProof }) =>
+    Effect.gen(function* () {
+      for (const waitsFor of ["ask", "finish"] as const) {
+        const host = yield* makeHost();
+        host.faults.push(fault);
+        yield* host.attend;
+        yield* host[waitsFor];
+        yield* host.wait(10);
+        yield* host.leave;
+        yield* host.wait(60);
+        assert.equal(host.alerts.length, 1);
+        const [, first, second] = host.publications;
+        assert.equal(host.publications.length, 3);
+        assert.equal(first?.proofId === second?.proofId, sameProof);
+      }
+    }),
+  );
+});

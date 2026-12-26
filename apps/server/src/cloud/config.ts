@@ -19,6 +19,8 @@ export const RELAY_ISSUER_SECRET = "cloud-relay-issuer";
 export const RELAY_ENVIRONMENT_CREDENTIAL_SECRET = "cloud-relay-environment-credential";
 export const PUBLISH_AGENT_ACTIVITY_SECRET = "cloud-publish-agent-activity";
 export const AGENT_ACTIVITY_PENDING_REMOVALS_SECRET = "cloud-agent-activity-pending-removals";
+/** Phone alerts not yet delivered, and the proof ids that keep a retry from repeating one. */
+export const AGENT_ACTIVITY_ALERTS_SECRET = "cloud-agent-activity-alerts";
 export const HOLD_WEBHOOKS_WHILE_OFFLINE_SECRET = "cloud-hold-webhooks-while-offline";
 export const CLOUD_LINK_REVOKED = "cloud-link-revoked";
 export const CLOUD_HOST_REQUEST_SECRET = "cloud-host-request";
