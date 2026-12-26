@@ -1,4 +1,3 @@
-import * as Function from "effect/Function";
 import { useAtomValue } from "@effect/atom-react";
 import {
   ANOTHER_ADDRESS,
@@ -16,6 +15,7 @@ import {
   linkRequestTargetName,
   rankMachinesByHint,
 } from "@t3tools/client-runtime/link-request";
+import { answerNotSentMessage } from "@t3tools/client-runtime/state/needs-you-copy";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -51,6 +51,7 @@ import { Dialog } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { Radio, RadioGroup } from "../ui/radio-group";
 import { WizardFooter, WizardHeader, WizardPanel, WizardPopup, WizardSteps } from "../ui/wizard";
+import type { RequestAnswerHost } from "./requestAnswerHost";
 import { WorkLogRow } from "./WorkLog";
 
 /** Whether the agent left the machine for the user to pick. */
@@ -66,6 +67,7 @@ export function LinkRequestCard(props: {
   readonly environmentId: EnvironmentId;
   readonly item: LinkRequestItem;
   readonly visibility: OrchestrationV2ProjectedTurnItem["visibility"];
+  readonly host?: RequestAnswerHost;
 }) {
   const { item } = props;
   const messages = useMessages();
@@ -92,14 +94,15 @@ export function LinkRequestCard(props: {
       />
     );
   }
-  return <PendingLinkRequest environmentId={props.environmentId} item={item} />;
+  return <PendingLinkRequest environmentId={props.environmentId} item={item} host={props.host} />;
 }
 
 function PendingLinkRequest(props: {
   readonly environmentId: EnvironmentId;
   readonly item: LinkRequestItem;
+  readonly host: RequestAnswerHost | undefined;
 }) {
-  const { item } = props;
+  const { item, host } = props;
   const gt = useGT();
   const messages = useMessages();
   const [open, setOpen] = useState(false);
@@ -117,19 +120,18 @@ function PendingLinkRequest(props: {
 
   const decline = async () => {
     const input = linkRequestAnswerInput(item, { type: "decline" });
-    if (input === null) return;
+    if (input === null || (host && !host.begin())) return;
     setDeclining(true);
     setError(null);
     const result = await answer({ environmentId: props.environmentId, input }).finally(() =>
       setDeclining(false),
     );
-    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      Function.pipe(
-        squashAtomCommandFailure(result),
-        (failure) => linkRequestFailureMessage(failure, messages),
-        setError,
-      );
-    }
+    if (result._tag === "Success") return host?.settle(null);
+    const failure = isAtomCommandInterrupted(result)
+      ? null
+      : linkRequestFailureMessage(squashAtomCommandFailure(result), messages);
+    setError(failure ?? (host ? answerNotSentMessage(messages) : null));
+    host?.settle(failure ?? answerNotSentMessage(messages));
   };
 
   return (
@@ -160,12 +162,19 @@ function PendingLinkRequest(props: {
             type="button"
             size="xs"
             variant="ghost-muted"
-            disabled={declining}
+            data-answer="decline"
+            disabled={declining || host?.held}
             onClick={() => void decline()}
           >
             <T>Decline</T>
           </Button>
-          <Button type="button" size="xs" disabled={declining} onClick={() => setOpen(true)}>
+          <Button
+            type="button"
+            size="xs"
+            data-answer="allow"
+            disabled={declining || host?.held}
+            onClick={() => setOpen(true)}
+          >
             {picksMachine(item) ? gt`Choose machine…` : gt`Review link…`}
           </Button>
         </div>
@@ -177,6 +186,7 @@ function PendingLinkRequest(props: {
       <LinkRequestDialog
         environmentId={props.environmentId}
         item={item}
+        host={host}
         open={open}
         onOpenChange={setOpen}
       />
@@ -190,10 +200,11 @@ type LinkStep = "machine" | "access";
 function LinkRequestDialog(props: {
   readonly environmentId: EnvironmentId;
   readonly item: LinkRequestItem;
+  readonly host: RequestAnswerHost | undefined;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
 }) {
-  const { item } = props;
+  const { item, host } = props;
   const gt = useGT();
   const messages = useMessages();
   const formId = useId();
@@ -318,6 +329,7 @@ function LinkRequestDialog(props: {
 
   const submit = async () => {
     if (inFlight.current || target.kind === "none") return;
+    if (host && !host.begin()) return setError(answerNotSentMessage(messages));
     inFlight.current = true;
     setBusy(true);
     setError(null);
@@ -326,17 +338,17 @@ function LinkRequestDialog(props: {
       input === null ? null : await answer({ environmentId: props.environmentId, input });
     inFlight.current = false;
     setBusy(false);
-    if (result === null) return;
-    if (result._tag === "Success") {
+    if (result?._tag === "Success") {
       // The card switches to its answered row once the item updates.
       close();
-    } else if (!isAtomCommandInterrupted(result)) {
-      Function.pipe(
-        squashAtomCommandFailure(result),
-        (failure) => linkRequestFailureMessage(failure, messages),
-        setError,
-      );
+      return host?.settle(null);
     }
+    const failure =
+      result === null || isAtomCommandInterrupted(result)
+        ? null
+        : linkRequestFailureMessage(squashAtomCommandFailure(result), messages);
+    if (failure !== null) setError(failure);
+    host?.settle(failure ?? answerNotSentMessage(messages));
   };
 
   // The machine step ends the dialog when the machine is linked here already.

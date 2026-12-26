@@ -76,6 +76,12 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
         const buttonProps = {
           disabled: disabled || isResponding || !canRespond,
           "aria-description": option.warning,
+          // A warning only shows on hover, so no key gives an answer that carries one.
+          "data-answer": option.warning
+            ? undefined
+            : option.decision === "accept"
+              ? "allow"
+              : "decline",
           onClick: () => {
             if (!disabled && !isResponding && canRespond) {
               void onRespondToApproval(requestId, option.decision);

@@ -9,7 +9,7 @@ import type { GuestMessageId } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadGuestShare } from "@t3tools/contracts/guestShare";
-import { msg, T, useGT, plural, part } from "gt-react";
+import { msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { CheckIcon, CopyIcon, UserIcon } from "lucide-react";
 import { useState } from "react";
 import * as Atom from "effect/reactivity/Atom";
@@ -40,6 +40,7 @@ import { buildExpandedImagePreview, type ExpandedImagePreview } from "./Expanded
 import { GuestMessageAttachments } from "./GuestMessageAttachments";
 import { GuestMessageName, guestBubbleClassName } from "./guestMessageStyle";
 import { guestShareDialog } from "./guestShareDialogState";
+import { answerFailure, type RequestAnswerHost } from "./requestAnswerHost";
 
 const NO_THREAD = Atom.make(null);
 const selectGuestShare = (thread: EnvironmentThreadStructure | null) =>
@@ -246,20 +247,34 @@ function GuestShareStatus({ share }: { readonly share: ThreadGuestShare }) {
  * A guest's messages wait at the end of the timeline until the owner sends or dismisses each one.
  * Sent ones then show in the timeline as normal user messages with the guest's name.
  */
-export function GuestPendingMessages({
-  threadRef,
-  onImageExpand,
-  onFileOpen,
-}: {
+export function GuestPendingMessages(props: {
   readonly threadRef: ScopedThreadRef;
   readonly onImageExpand: (preview: ExpandedImagePreview) => void;
   readonly onFileOpen: (attachment: ChatFileAttachment) => void;
 }) {
+  return <GuestMessageList {...props} share={useThreadGuestShare(props.threadRef)} />;
+}
+
+export function GuestMessageList({
+  threadRef,
+  share,
+  onImageExpand,
+  onFileOpen,
+  host,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly share: ThreadGuestShare | null;
+  readonly onImageExpand: (preview: ExpandedImagePreview) => void;
+  readonly onFileOpen: (attachment: ChatFileAttachment) => void;
+  readonly host?: RequestAnswerHost;
+}) {
   const gt = useGT();
-  const share = useThreadGuestShare(threadRef);
+  const m = useMessages();
   const canOperate = useEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope);
   const resolveGuestMessage = useOrchestrationCommand(threadEnvironment.resolveGuestMessage, {
     label: "resolve guest message",
+    // The host shows it beside the message instead.
+    reportFailure: host === undefined,
   });
   const [busyIds, setBusyIds] = useState<ReadonlySet<GuestMessageId>>(new Set());
   const pending = share?.messages.filter((message) => message.status === "pending") ?? [];
@@ -286,8 +301,9 @@ export function GuestPendingMessages({
   };
 
   const resolve = async (guestMessageId: GuestMessageId, decision: "send" | "dismiss") => {
+    if (host?.begin(() => void resolve(guestMessageId, decision)) === false) return;
     setBusyIds((ids) => new Set(ids).add(guestMessageId));
-    await resolveGuestMessage({
+    const result = await resolveGuestMessage({
       environmentId: threadRef.environmentId,
       input: { threadId: threadRef.threadId, guestMessageId, decision },
     });
@@ -296,6 +312,7 @@ export function GuestPendingMessages({
       next.delete(guestMessageId);
       return next;
     });
+    host?.settle(answerFailure(result, m));
   };
 
   return (
@@ -310,7 +327,7 @@ export function GuestPendingMessages({
       )}`}
       aria-live="polite"
     >
-      {pending.map((message) => {
+      {pending.map((message, index) => {
         const busy = busyIds.has(message.id);
         return (
           <li key={message.id} className="flex flex-col items-end gap-1">
@@ -338,7 +355,9 @@ export function GuestPendingMessages({
                 <Button
                   size="xs"
                   variant="ghost-muted"
-                  disabled={busy}
+                  // The host's keys answer the oldest message.
+                  data-answer={index === 0 ? "decline" : undefined}
+                  disabled={busy || host?.held}
                   aria-label={gt`Dismiss message from ${{ guestName }}`}
                   onClick={() => void resolve(message.id, "dismiss")}
                 >
@@ -346,7 +365,8 @@ export function GuestPendingMessages({
                 </Button>
                 <Button
                   size="xs"
-                  disabled={busy}
+                  data-answer={index === 0 ? "allow" : undefined}
+                  disabled={busy || host?.held}
                   aria-label={gt`Send message from ${{ guestName }}`}
                   onClick={() => void resolve(message.id, "send")}
                 >

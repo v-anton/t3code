@@ -280,7 +280,12 @@ function makePendingCustomAnswerSetter(input: {
 export function usePendingThreadRequests(input: {
   readonly environmentId: EnvironmentId;
   readonly activeThreadId: ThreadId | null;
-  readonly serverProjection: Pick<ThreadStructure, "thread"> | null;
+  readonly serverProjection: {
+    readonly thread: {
+      readonly id: ThreadId;
+      readonly modelSelection: ThreadStructure["thread"]["modelSelection"] | undefined;
+    };
+  } | null;
   /** The thread's pending requests, read apart from `serverProjection` so tool calls leave it be. */
   readonly pendingRequests: PendingThreadRequests | null;
   readonly supportsQuestionAttachments: boolean;
@@ -698,6 +703,7 @@ export function usePendingThreadRequests(input: {
     setPendingUserInputAnswersByRequestId,
   });
 
+  /** The result once it sends; undefined where it only moves on, or keeps the answers back. */
   const onAdvanceActivePendingUserInput = () => {
     if (!activePendingUserInput || activePendingUserInput.responseCapability === "not_resumable") {
       return;
@@ -733,7 +739,7 @@ export function usePendingThreadRequests(input: {
         return;
       }
       if (activePendingResolvedAnswers) {
-        void onRespondToUserInput(activePendingUserInput.requestId, activePendingResolvedAnswers);
+        return onRespondToUserInput(activePendingUserInput.requestId, activePendingResolvedAnswers);
       }
       return;
     }

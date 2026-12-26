@@ -1,11 +1,11 @@
 import * as Schema from "effect/Schema";
-import * as Atom from "effect/reactivity/Atom";
-import { RegistryContext, useAtomSet, useAtomValue } from "@effect/atom-react";
+import { RegistryContext, useAtom, useAtomValue } from "@effect/atom-react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { workflowReasonAtom } from "@t3tools/client-runtime/state/workflow-reasons";
 import {
   allWorkflowRunNodes,
   groupWorkflowRuns,
@@ -43,6 +43,7 @@ import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { resolveShortcutCommand } from "../../keybindings";
+import { scrollReading } from "../../lib/scrollReading";
 import { latinLetterKey } from "../../lib/surfaceShortcutKey";
 import { cn, isMacPlatform } from "../../lib/utils";
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
@@ -52,6 +53,7 @@ import { primaryServerKeybindingsAtom, serverEnvironment } from "../../state/ser
 import { useAtomCommand } from "../../state/use-atom-command";
 import { textDirection } from "../../textDirection";
 import ChatMarkdown from "../ChatMarkdown";
+import { KeyHint } from "../KeyHint";
 import { threadShortcutContext } from "../Sidebar.logic";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -91,11 +93,6 @@ import {
 
 const isWorkflowRequestError = Schema.is(WorkflowRequestError);
 
-// Unsent reasons outlive the inbox, which unmounts while its environment reconnects.
-const workflowReasonsAtom = Atom.family((_environmentId: EnvironmentId) =>
-  Atom.make<ReadonlyMap<string, string>>(new Map()).pipe(Atom.keepAlive),
-);
-
 const EVERY_KIND = "*";
 const EVERY_WORKFLOW = "";
 const SKELETON_ROWS = Array.from({ length: 14 }, (_, index) => index);
@@ -104,39 +101,6 @@ const WORKFLOWS_GUIDE_URL = "https://github.com/pingdotgg/t3code/blob/main/docs/
 const isEditable = (target: EventTarget | null) =>
   target instanceof HTMLElement &&
   (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
-
-/**
- * The keys a page scrolls by, applied to what scrolls inside `region`. The views shown there
- * scroll an element of their own, so the focused region passes the keys on. False for other keys.
- */
-function scrollReading(region: HTMLElement, event: KeyboardEvent): boolean {
-  const scroller = [region, ...region.querySelectorAll<HTMLElement>("*")]
-    .filter(
-      (element) =>
-        element.scrollHeight > element.clientHeight + 1 &&
-        /(auto|scroll)/.test(getComputedStyle(element).overflowY),
-    )
-    .reduce<HTMLElement | null>(
-      (largest, element) =>
-        largest === null || element.clientHeight > largest.clientHeight ? element : largest,
-      null,
-    );
-  if (scroller === null) return false;
-  const page = scroller.clientHeight * 0.9;
-  const by: Record<string, number> = {
-    ArrowDown: 40,
-    ArrowUp: -40,
-    PageDown: page,
-    PageUp: -page,
-    " ": event.shiftKey ? -page : page,
-  };
-  const delta = by[event.key];
-  if (event.key === "Home") scroller.scrollTop = 0;
-  else if (event.key === "End") scroller.scrollTop = scroller.scrollHeight;
-  else if (delta !== undefined) scroller.scrollBy({ top: delta });
-  else return false;
-  return true;
-}
 
 const failureText = (result: {
   readonly cause: Parameters<typeof squashAtomCommandFailure>[0]["cause"];
@@ -267,9 +231,8 @@ export function WorkflowInbox({
   const [errors, setErrors] = useState<ReadonlyMap<string, string>>(() => new Map());
   // Read on demand: only the preview shows the draft, so typing re-renders it, not the list.
   const registry = useContext(RegistryContext);
-  const reasonFor = (key: string) =>
-    registry.get(workflowReasonsAtom(environmentId)).get(key)?.trim() ?? "";
-  const setReasons = useAtomSet(workflowReasonsAtom(environmentId));
+  const reasonFor = ({ question }: WorkflowInboxAsk) =>
+    registry.get(workflowReasonAtom(environmentId, question))?.text.trim() ?? "";
   const [armed, setArmed] = useState<{ readonly key: string; readonly choice: string } | null>(
     null,
   );
@@ -683,7 +646,7 @@ export function WorkflowInbox({
   const submit = async (row: WorkflowInboxRow, choice: WorkflowQuestionChoice) => {
     const question = row.ask;
     if (!askOpen(question) || pending.has(question.key) || !canAnswer) return;
-    const reason = reasonFor(question.key);
+    const reason = reasonFor(question);
     if (choice.requireReason && reason === "") {
       setArmed({ key: question.key, choice: choice.value });
       reasonInput.current?.focus();
@@ -711,7 +674,7 @@ export function WorkflowInbox({
     // Kept as Needs you lists it, whichever scope it was answered in.
     const listed = open.find((candidate) => candidate.key === question.key) ?? row;
     setAnswered((current) => setIn(current, question.key, { row: listed, choice: choice.value }));
-    setReasons((current) => setIn(current, question.key, undefined));
+    registry.set(workflowReasonAtom(environmentId, question.question), null);
     // Needs you is worked through, so it moves on; All runs stays on the run, which goes on.
     if (!allRuns) advance(question.key, picksAtAnswer);
   };
@@ -764,7 +727,7 @@ export function WorkflowInbox({
       if (choice === undefined || pending.has(ask.key)) return false;
       event.preventDefault();
       setArmed({ key: ask.key, choice: choice.value });
-      if (choice.requireReason && reasonFor(ask.key) === "") {
+      if (choice.requireReason && reasonFor(ask) === "") {
         reasonInput.current?.focus();
       } else if (toList) {
         focusList();
@@ -1392,9 +1355,6 @@ export function WorkflowInbox({
               viewer={viewer}
               narrow={!wide}
               onBack={() => setReading(false)}
-              onReason={(value) =>
-                setReasons((current) => setIn(current, ask.key, value === "" ? undefined : value))
-              }
               onArm={(choice) => setArmed(choice === null ? null : { key: ask.key, choice })}
               onSubmit={(choice) => void submit(selected, choice)}
               onOpenRun={(opener) => (runLayer ? closeRun() : openRunDetail(opener))}
@@ -1617,7 +1577,6 @@ function InboxPreview({
   viewer,
   narrow,
   onBack,
-  onReason,
   onArm,
   onSubmit,
   onOpenRun,
@@ -1645,7 +1604,6 @@ function InboxPreview({
   readonly viewer: ReactNode;
   readonly narrow: boolean;
   readonly onBack: () => void;
-  readonly onReason: (value: string) => void;
   readonly onArm: (choice: string | null) => void;
   readonly onSubmit: (choice: WorkflowQuestionChoice) => void;
   readonly onOpenRun: (opener: HTMLButtonElement) => void;
@@ -1654,7 +1612,8 @@ function InboxPreview({
   readonly runDetail: ReactNode;
 }) {
   const gt = useGT();
-  const reason = useAtomValue(workflowReasonsAtom(environmentId)).get(ask.key) ?? "";
+  const [typed, setTyped] = useAtom(workflowReasonAtom(environmentId, ask.question));
+  const reason = typed?.text ?? "";
   const [reasonFocused, setReasonFocused] = useState(false);
   const { view } = ask;
   const { run } = row;
@@ -1821,7 +1780,10 @@ function InboxPreview({
               placeholder={gt`Reason (r). Goes with whichever answer you pick.`}
               onFocus={() => setReasonFocused(true)}
               onBlur={() => setReasonFocused(false)}
-              onChange={(event) => onReason(event.currentTarget.value)}
+              onChange={(event) => {
+                const text = event.currentTarget.value;
+                setTyped(text === "" ? null : { for: typed?.for ?? "", text });
+              }}
             />
             <div className="mt-2 flex min-h-5 items-center gap-2 text-xs" aria-live="polite">
               {pending !== null ? (
@@ -2161,23 +2123,6 @@ function QueueClear({
   );
 }
 
-function Hint({
-  keys,
-  children,
-}: {
-  readonly keys: ReadonlyArray<string>;
-  readonly children: ReactNode;
-}) {
-  return (
-    <span className="flex items-center gap-1">
-      {keys.map((key) => (
-        <Kbd key={key}>{key}</Kbd>
-      ))}
-      {children}
-    </span>
-  );
-}
-
 /** The keys that work where focus is now, and only those. */
 function ShortcutLegend({
   area,
@@ -2208,81 +2153,81 @@ function ShortcutLegend({
     >
       {area === "viewer" ? (
         <>
-          <Hint keys={["↑", "↓"]}>
+          <KeyHint keys={["↑", "↓"]}>
             <T>scroll</T>
-          </Hint>
-          <Hint keys={["Tab"]}>
+          </KeyHint>
+          <KeyHint keys={["Tab"]}>
             <T>its controls</T>
-          </Hint>
-          <Hint keys={["J", "K"]}>
+          </KeyHint>
+          <KeyHint keys={["J", "K"]}>
             <T>move</T>
-          </Hint>
-          <Hint keys={["Esc"]}>{backHint}</Hint>
+          </KeyHint>
+          <KeyHint keys={["Esc"]}>{backHint}</KeyHint>
         </>
       ) : area === "viewer-control" || area === "viewer-widget" ? (
         <>
           {area === "viewer-control" ? (
-            <Hint keys={["J", "K"]}>
+            <KeyHint keys={["J", "K"]}>
               <T>move</T>
-            </Hint>
+            </KeyHint>
           ) : null}
-          <Hint keys={["Tab", "⇧ Tab"]}>
+          <KeyHint keys={["Tab", "⇧ Tab"]}>
             <T>move between controls</T>
-          </Hint>
-          {area === "viewer-control" ? <Hint keys={["Esc"]}>{backHint}</Hint> : null}
+          </KeyHint>
+          {area === "viewer-control" ? <KeyHint keys={["Esc"]}>{backHint}</KeyHint> : null}
         </>
       ) : area === "field" || area === "widget" ? (
-        <Hint keys={["Esc"]}>
+        <KeyHint keys={["Esc"]}>
           <T>back to the list</T>
-        </Hint>
+        </KeyHint>
       ) : area === "outside" ? null : area === "control" || area === "page" ? (
         <>
-          <Hint keys={["J", "K"]}>
+          <KeyHint keys={["J", "K"]}>
             <T>move</T>
-          </Hint>
+          </KeyHint>
           {area === "control" ? (
             <>
-              <Hint keys={["Enter"]}>
+              <KeyHint keys={["Enter"]}>
                 <T>press</T>
-              </Hint>
-              <Hint keys={["Esc"]}>
+              </KeyHint>
+              <KeyHint keys={["Esc"]}>
                 <T>back to the list</T>
-              </Hint>
+              </KeyHint>
             </>
           ) : null}
         </>
       ) : (
         <>
-          <Hint keys={["J", "K"]}>
+          <KeyHint keys={["J", "K"]}>
             <T>move</T>
-          </Hint>
+          </KeyHint>
           {deciding ? (
             <>
-              <Hint keys={["1–9"]}>
+              <KeyHint keys={["1–9"]}>
                 <T>pick a choice</T>
-              </Hint>
-              <Hint keys={["Enter"]}>
+              </KeyHint>
+              <KeyHint keys={["Enter"]}>
                 <T>confirm</T>
-              </Hint>
-              <Hint keys={["Esc"]}>
+              </KeyHint>
+              <KeyHint keys={["Esc"]}>
                 <T>cancel</T>
-              </Hint>
+              </KeyHint>
             </>
           ) : null}
           {hasLinks ? (
-            <Hint keys={["L"]}>
+            <KeyHint keys={["L"]}>
               <T>open linked item</T>
-            </Hint>
+            </KeyHint>
           ) : null}
           {deciding ? (
-            <Hint keys={["R"]}>
+            <KeyHint keys={["R"]}>
               <T>reason</T>
-            </Hint>
+            </KeyHint>
           ) : null}
-          <Hint keys={["O"]}>{deciding ? <T>open run</T> : <T>read the run</T>}</Hint>
-          <Hint keys={["/"]}>
+          <KeyHint keys={["O"]}>{deciding ? <T>open run</T> : <T>read the run</T>}</KeyHint>
+          <KeyHint keys={["/"]}>
             <T>filter</T>
-          </Hint>
+          </KeyHint>
         </>
       )}
     </footer>

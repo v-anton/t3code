@@ -4,9 +4,10 @@ import {
   PUSH_HOOKS_APPROVAL_LABEL,
   PUSH_HOOKS_APPROVAL_QUESTION,
 } from "@t3tools/client-runtime/state/thread-requests";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { msg, T, useMessages, type Msg } from "gt-react";
 import { ShieldIcon } from "lucide-react";
-import { memo, use } from "react";
+import { memo, use, type ComponentProps } from "react";
 import { type PendingApproval } from "../../session-logic";
 import { InlineButton } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
@@ -26,7 +27,6 @@ const APPROVAL_PRESENTATION = {
   "mcp-elicitation": { label: msg("App access approval"), detailLabel: msg("App access request") },
 } satisfies Record<PendingApproval["requestKind"], { label: string; detailLabel: string | Msg }>;
 
-/** A pending approval as one card: what is asked, the request itself, then the answers. */
 export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalRow({
   approval,
 }: {
@@ -34,6 +34,33 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
 }) {
   const { respondingRequestIds, canOperateThread, onRespondToApproval, activeThreadEnvironmentId } =
     use(TimelineRowCtx);
+  return (
+    <PendingApprovalCard
+      approval={approval}
+      environmentId={activeThreadEnvironmentId}
+      disabled={!canOperateThread}
+      isResponding={respondingRequestIds.includes(approval.requestId)}
+      onRespondToApproval={onRespondToApproval}
+    />
+  );
+});
+
+/** A pending approval as one card: what is asked, the request itself, then the answers. */
+export function PendingApprovalCard({
+  approval,
+  environmentId,
+  disabled,
+  isResponding,
+  onRespondToApproval,
+}: {
+  approval: PendingApproval;
+  environmentId: EnvironmentId;
+  disabled: boolean;
+  isResponding: boolean;
+  onRespondToApproval:
+    | ComponentProps<typeof ComposerPendingApprovalActions>["onRespondToApproval"]
+    | undefined;
+}) {
   const m = useMessages();
   const presentation = APPROVAL_PRESENTATION[approval.requestKind];
   // T3 Code's own question reads as the app asking: a plain sentence, then what it names.
@@ -102,10 +129,10 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
         onRespondToApproval ? (
           <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
             <ComposerPendingApprovalActions
-              environmentId={activeThreadEnvironmentId}
+              environmentId={environmentId}
               requestId={approval.requestId}
-              disabled={!canOperateThread}
-              isResponding={respondingRequestIds.includes(approval.requestId)}
+              disabled={disabled}
+              isResponding={isResponding}
               canRespond={canRespond}
               options={approval.options}
               onRespondToApproval={onRespondToApproval}
@@ -119,4 +146,4 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
       )}
     </div>
   );
-});
+}

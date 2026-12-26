@@ -1,4 +1,3 @@
-import * as Function from "effect/Function";
 import {
   secretRequestAnswerInput,
   secretRequestDisplay,
@@ -15,6 +14,7 @@ import {
   type SecretRequestReply,
   type SecretRequestSource,
 } from "@t3tools/client-runtime/secret-request";
+import { answerNotSentMessage } from "@t3tools/client-runtime/state/needs-you-copy";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -49,12 +49,14 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group"
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SecretSourceSelect } from "../settings/SecretSourceInput";
+import type { RequestAnswerHost } from "./requestAnswerHost";
 import { WorkLogRow } from "./WorkLog";
 
 export function SecretRequestCard(props: {
   readonly environmentId: EnvironmentId;
   readonly item: SecretRequestItem;
   readonly visibility: OrchestrationV2ProjectedTurnItem["visibility"];
+  readonly host?: RequestAnswerHost;
 }) {
   const { item } = props;
   const messages = useMessages();
@@ -79,7 +81,9 @@ export function SecretRequestCard(props: {
       />
     );
   }
-  return <PendingSecretRequestForm environmentId={props.environmentId} item={item} />;
+  return (
+    <PendingSecretRequestForm environmentId={props.environmentId} item={item} host={props.host} />
+  );
 }
 
 type FillSecret = (value: string) => boolean;
@@ -146,8 +150,9 @@ function useSecretRequestSources(environmentId: EnvironmentId) {
 function PendingSecretRequestForm(props: {
   readonly environmentId: EnvironmentId;
   readonly item: SecretRequestItem;
+  readonly host: RequestAnswerHost | undefined;
 }) {
-  const { item } = props;
+  const { item, host } = props;
   const messages = useMessages();
   const formId = useId();
   const errorId = useId();
@@ -208,6 +213,7 @@ function PendingSecretRequestForm(props: {
   const send = async (reply: SecretRequestReply) => {
     const input = secretRequestAnswerInput(item, reply);
     if (input === null || inFlight.current) return;
+    if (host && !host.begin()) return;
     inFlight.current = true;
     setSubmitting(true);
     setError(null);
@@ -221,16 +227,15 @@ function PendingSecretRequestForm(props: {
     });
     if (result._tag === "Success") {
       setReference("");
+      host?.settle(null);
       return;
     }
     setValues(typed);
-    if (!isAtomCommandInterrupted(result)) {
-      Function.pipe(
-        squashAtomCommandFailure(result),
-        (failure) => secretRequestFailureMessage(failure, messages),
-        setError,
-      );
-    }
+    const failure = isAtomCommandInterrupted(result)
+      ? null
+      : secretRequestFailureMessage(squashAtomCommandFailure(result), messages);
+    setError(failure ?? (host ? answerNotSentMessage(messages) : null));
+    host?.settle(failure ?? answerNotSentMessage(messages));
   };
 
   const onSubmit = (event: FormEvent<HTMLFormElement>) => {
@@ -386,13 +391,18 @@ function PendingSecretRequestForm(props: {
           )}
           {/* One group, so a narrow pane wraps both buttons together. */}
           <div className="ms-auto flex max-w-full flex-wrap items-center justify-end gap-1">
-            <Button type="submit" disabled={submitting || !canSave}>
+            <Button
+              type="submit"
+              data-answer="send"
+              disabled={submitting || !canSave || host?.held}
+            >
               <T>Save securely</T>
             </Button>
             <Button
               type="button"
               variant="ghost-muted"
-              disabled={submitting}
+              data-answer="decline"
+              disabled={submitting || host?.held}
               onClick={() => void send({ type: "decline" })}
             >
               <T>Decline</T>
