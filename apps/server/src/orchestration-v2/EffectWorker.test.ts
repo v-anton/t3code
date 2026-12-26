@@ -13,6 +13,7 @@ import {
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { VcsProcessExitError } from "@t3tools/contracts/vcs";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -90,6 +91,7 @@ function makeExecutorLayer(input: {
     ).pipe(
       Layer.provide(ProviderTurnControlService.layer),
       Layer.provide(McpAppModelContext.layer.pipe(Layer.provide(layerDatabase))),
+      Layer.provide(McpProviderSessions.layer),
       Layer.provide(baseRuntime),
     ),
     Layer.succeed(

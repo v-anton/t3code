@@ -7,6 +7,7 @@ import {
 const KEEP_WORKING =
   "Look into each item and act on it as your task requires. End your turn when you are done, and T3 Code wakes you on the next change.";
 const USER_ANSWERS = " The user can answer it in that task's thread.";
+export const TASK_CANCEL_STOPS_IT = " (task_cancel stops it)";
 
 /** Each direction to use a T3 tool that T3 writes outside the adapters, and what replaces it. */
 const DIRECTIONS: ReadonlyArray<readonly [direction: string | RegExp, instead: string]> = [
@@ -20,6 +21,7 @@ const DIRECTIONS: ReadonlyArray<readonly [direction: string | RegExp, instead: s
   [" unless you call watch_pull_request again:", ":"],
   [/ Use task_status with taskId \S+ to read the result\./g, " Its result is not included here."],
   [", so check them with task_status and start again", ", so start again"],
+  [TASK_CANCEL_STOPS_IT, ""],
   [
     / Read it with t3_pending_request action read, .+? it was answered or dismissed\./g,
     USER_ANSWERS,

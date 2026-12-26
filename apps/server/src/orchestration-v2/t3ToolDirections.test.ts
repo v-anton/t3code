@@ -16,7 +16,7 @@ import {
   stoppedDelegatedTasksNote,
   stoppedPullRequestWatchesNote,
 } from "./RestartBackgroundNote.ts";
-import { withoutT3ToolDirections } from "./t3ToolDirections.ts";
+import { TASK_CANCEL_STOPS_IT, withoutT3ToolDirections } from "./t3ToolDirections.ts";
 
 const url = "https://github.com/acme/app/pull/42";
 const news = (exhausted: boolean) =>
@@ -76,6 +76,11 @@ const WRITTEN: ReadonlyArray<readonly [name: string, text: string, kept: string]
       { id: "task-1", title: "Review", prompt: "Review it" } as unknown as OrchestrationV2Subagent,
     ]),
     "start again what you still need:\n- Review",
+  ],
+  [
+    "remote task that could not be followed",
+    `It may still run there${TASK_CANCEL_STOPS_IT}.`,
+    "It may still run there.",
   ],
   [
     "stopped watches",

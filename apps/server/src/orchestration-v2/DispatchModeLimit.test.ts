@@ -708,6 +708,27 @@ it.layer(layerWithProfiles)("CapabilityLimit", (it) => {
         dispatchMode: queued.dispatchMode,
       });
 
+      // A queued message runs on the provider that the ones before it leave the thread on.
+      for (const [name, first, next] of [
+        ["behind-off", instanceId, offInstanceId],
+        ["behind-on", offInstanceId, instanceId],
+      ] as const) {
+        const behindId = ThreadId.make(`thread:typed-${name}`);
+        const on = (id: ProviderInstanceId) => ({
+          modelSelection: { instanceId: id, model: "gpt-5" },
+        });
+        yield* orchestrator.dispatch(threadCreate(behindId, on(first)));
+        yield* orchestrator.dispatch(sendMessage(behindId, `running-${name}`));
+        const { dispatchMode } = queued;
+        yield* orchestrator.dispatch({
+          ...sendMessage(behindId, `switches-${name}`),
+          ...on(next),
+          dispatchMode,
+        });
+        const last = { ...typed(behindId, `typed-${name}`), dispatchMode };
+        yield* next === offInstanceId ? refusalOf(last) : orchestrator.dispatch(last);
+      }
+
       const stoppedId = ThreadId.make("thread:typed-stopped");
       yield* orchestrator.dispatch(threadCreate(stoppedId));
       yield* orchestrator.dispatch(typed(stoppedId, "typed-stopped"));

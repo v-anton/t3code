@@ -51,6 +51,7 @@ import {
 } from "../mcp/delegatedTaskModes.ts";
 import { followUpOwnerRun } from "../orchestration-v2/CommandPolicy.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import { TASK_CANCEL_STOPS_IT } from "../orchestration-v2/t3ToolDirections.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -928,7 +929,7 @@ const make = Effect.gen(function* () {
               const remote = task?.remoteChild;
               // A task with its result keeps it; completing it again would owe another stop there.
               if (remote === undefined || task?.result !== null) return;
-              const result = `Following the thread ${remote.threadId} in ${remote.label} failed repeatedly, so it may still run there (task_cancel stops it).`;
+              const result = `Following the thread ${remote.threadId} in ${remote.label} failed repeatedly, so it may still run there${TASK_CANCEL_STOPS_IT}.`;
               yield* complete(parentThreadId, taskId, "failed", result, undefined);
             },
             failOnDefect,

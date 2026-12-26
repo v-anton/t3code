@@ -132,6 +132,8 @@ const isOwnBusyTurn = (turnKey: string, own: OwnBusyTurns) =>
   });
 const UNLOAD_THREAD_TIMEOUT_MS = 10 * 1000;
 const T3_TOOLS_SWITCHED = "T3 tools were turned on or off.";
+/** Stands in for the credential a session with T3's tools off never had, so it ends like the others. */
+const NO_T3_CREDENTIAL = "no-t3-credential";
 // Providers can announce a retry and never resume. Longer than any adapter's own stall handling.
 const PROVIDER_RETRY_STALL_TIMEOUT = Duration.minutes(15);
 type ProviderErrorItem = Extract<OrchestrationV2TurnItem, { readonly type: "error" }>;
@@ -1084,7 +1086,11 @@ export const layerWithOptions = (
                 tools,
                 hasPendingWake,
               });
-              return { mcpCredentialId: undefined, issued: false };
+              reserveMcpCredential(threadId, NO_T3_CREDENTIAL);
+              return {
+                mcpCredentialId: NO_T3_CREDENTIAL,
+                issued: existing === undefined || existing.t3 !== undefined,
+              };
             }
             const credential = yield* mcpSessionRegistry.issue({
               threadId,
@@ -1123,7 +1129,8 @@ export const layerWithOptions = (
               Effect.tap(() =>
                 Effect.gen(function* () {
                   const session = yield* mcpSessions.read(threadId);
-                  if (session?.t3?.providerSessionId === mcpCredentialId) {
+                  const held = session?.t3?.providerSessionId ?? NO_T3_CREDENTIAL;
+                  if (session !== undefined && held === mcpCredentialId) {
                     yield* mcpSessions.clear(threadId);
                   }
                 }),
@@ -2490,24 +2497,24 @@ export const layerWithOptions = (
               yield* cancelIdleFiber(attached.idleFiber);
               const prepared = yield* prepareMcpSession(input.threadId, input.providerInstanceId);
               preparedForCleanup = prepared;
-              const { mcpCredentialId } = prepared;
-              const recorded = yield* Ref.modify(sessions, (current) => {
-                const key = sessionKey(input.providerSessionId);
-                const entry = current.get(key);
-                if (entry === undefined || !entry.attachedThreadIds.has(input.threadId)) {
-                  return [false, current] as const;
+              if (prepared.mcpCredentialId !== undefined) {
+                const mcpCredentialId = prepared.mcpCredentialId;
+                const recorded = yield* Ref.modify(sessions, (current) => {
+                  const key = sessionKey(input.providerSessionId);
+                  const entry = current.get(key);
+                  if (entry === undefined || !entry.attachedThreadIds.has(input.threadId)) {
+                    return [false, current] as const;
+                  }
+                  const mcpCredentialIdByThread = new Map(entry.mcpCredentialIdByThread);
+                  mcpCredentialIdByThread.set(input.threadId, mcpCredentialId);
+                  const updated = new Map(current);
+                  updated.set(key, { ...entry, mcpCredentialIdByThread });
+                  return [true, updated] as const;
+                });
+                // Detached while preparing: its detach found no credential to end, so this does.
+                if (!recorded && Option.isSome(mcpGateway)) {
+                  yield* mcpGateway.value.revokeCredential(mcpCredentialId);
                 }
-                const mcpCredentialIdByThread = new Map(entry.mcpCredentialIdByThread);
-                // An earlier attachment can have had T3's tools before they were turned off.
-                if (mcpCredentialId === undefined) mcpCredentialIdByThread.delete(input.threadId);
-                else mcpCredentialIdByThread.set(input.threadId, mcpCredentialId);
-                const updated = new Map(current);
-                updated.set(key, { ...entry, mcpCredentialIdByThread });
-                return [true, updated] as const;
-              });
-              // Detached while preparing: its detach found no credential to end, so this does.
-              if (!recorded && mcpCredentialId !== undefined && Option.isSome(mcpGateway)) {
-                yield* mcpGateway.value.revokeCredential(mcpCredentialId);
               }
               const entry = (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId));
               if (entry !== undefined) {
@@ -4087,7 +4094,7 @@ export const layerWithOptions = (
               const t3ToolsSwitched =
                 existing !== undefined &&
                 existing.attachedThreadIds.has(input.threadId) &&
-                existing.mcpCredentialIdByThread.has(input.threadId) ===
+                (existing.mcpCredentialIdByThread.get(input.threadId) === NO_T3_CREDENTIAL) !==
                   (yield* t3ToolsAreOff(input.threadId, existing.runtime.instanceId));
               if (t3ToolsSwitched && existing?.supportsMultipleProviderThreads === true) {
                 yield* manager.detach({

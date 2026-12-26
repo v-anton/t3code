@@ -2820,7 +2820,11 @@ it.effect.each([
         const refreshed = yield* without.refreshGatewayTools!(created.payload);
         assert.deepEqual(userServers(refreshed!), ["docs", "tickets"]);
         assert.isUndefined(refreshed!.t3);
-        if (before === undefined) return;
+        if (before === undefined) {
+          yield* manager.close(providerSessionId);
+          assert.isUndefined(yield* mcpSessions.read(threadId));
+          return;
+        }
 
         assert.isFalse(yield* isAdmitted(before));
         yield* setOff(false);

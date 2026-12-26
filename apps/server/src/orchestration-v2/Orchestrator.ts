@@ -9491,16 +9491,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: schemaProblem,
       });
     }
-    // A continuation nobody pressed is taken, so the thread shows why its turn could not start.
-    if (
-      command.outputSchema !== undefined ||
-      (command.manualContinuationOfRunId !== undefined && outputSchema !== undefined)
-    ) {
-      yield* refuseOutputWithoutT3Tools(command, command.threadId, {
-        capabilityProfiles: projection.thread.capabilityProfiles,
-        providerInstanceId: modelSelection.instanceId,
-      });
-    }
     const output = outputSchema === undefined ? {} : { outputSchema };
     if (
       (freshContext || command.outputSchema !== undefined) &&
@@ -9922,6 +9912,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : projection.thread.modelSelection;
     }
     yield* ensureGoalCommandSupported(command, command, modelSelection.instanceId);
+    // A continuation nobody pressed is taken, so the thread shows why its turn could not start.
+    if (
+      command.outputSchema !== undefined ||
+      (command.manualContinuationOfRunId !== undefined && outputSchema !== undefined)
+    ) {
+      yield* refuseOutputWithoutT3Tools(command, command.threadId, {
+        capabilityProfiles: projection.thread.capabilityProfiles,
+        providerInstanceId: modelSelection.instanceId,
+      });
+    }
     // A client send resumes a held queue. Answering a question leaves it paused.
     // Provider failure or usage limits re-hold the queue.
     const worktreeSetupUnresolved = worktreeSetupPending(projection);
