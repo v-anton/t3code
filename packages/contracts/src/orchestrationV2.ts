@@ -381,6 +381,73 @@ export const OrchestrationV2ProviderTurnTokenUsage = Schema.Struct({
 export type OrchestrationV2ProviderTurnTokenUsage =
   typeof OrchestrationV2ProviderTurnTokenUsage.Type;
 
+/**
+ * What a merge-back found when it was asked for the fork's file changes. The patch itself is not
+ * stored: `fromRef` and `toRef` are the target's own refs for the fork point and the merged-back
+ * run, and the patch is read between them.
+ */
+export const OrchestrationV2MergeBackChanges = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal("carried"),
+    fromRef: CheckpointRef,
+    toRef: CheckpointRef,
+    /** The first files, up to a size every client can load; `fileCount` counts them all. */
+    files: Schema.Array(
+      Schema.Struct({
+        path: Schema.NonEmptyString,
+        previousPath: Schema.optional(Schema.NonEmptyString),
+        additions: NonNegativeInt,
+        deletions: NonNegativeInt,
+        binary: Schema.optional(Schema.Literal(true)),
+      }),
+    ),
+    fileCount: PositiveInt,
+    /**
+     * Whether the changes would merge into the target's files as saved after its turn `targetTurn`,
+     * 0 for the files before its first turn. Later edits there are not part of the answer.
+     */
+    merge: Schema.Union([
+      Schema.Struct({
+        status: Schema.Literal("clean"),
+        targetTurn: NonNegativeInt,
+      }),
+      Schema.Struct({
+        status: Schema.Literal("conflicts"),
+        targetTurn: NonNegativeInt,
+        /** The first conflicting files. Git can report a conflict without naming one. */
+        paths: Schema.Array(Schema.NonEmptyString),
+        pathCount: NonNegativeInt,
+      }),
+      Schema.Struct({
+        status: Schema.Literal("unknown"),
+        reason: Schema.Literals([
+          "no_target_checkpoint",
+          "git_too_old",
+          "objects_missing",
+          "no_common_ancestor",
+          "no_commits",
+          "timeout",
+          "failed",
+        ]),
+      }),
+    ]),
+  }),
+  /** The fork's turns changed no files. */
+  Schema.Struct({ status: Schema.Literal("unchanged") }),
+  /** Both threads work in one folder, so the target already has the fork's files. */
+  Schema.Struct({ status: Schema.Literal("same_checkout") }),
+  Schema.Struct({
+    status: Schema.Literal("unavailable"),
+    reason: Schema.Literals([
+      "several_repositories",
+      /** The target's repository has no saved files of the fork point or of the merged-back run. */
+      "not_saved",
+      "failed",
+    ]),
+  }),
+]);
+export type OrchestrationV2MergeBackChanges = typeof OrchestrationV2MergeBackChanges.Type;
+
 export const OrchestrationV2ContextTransfer = Schema.Struct({
   id: ContextTransferId,
   type: OrchestrationV2ContextTransferType,
@@ -388,6 +455,8 @@ export const OrchestrationV2ContextTransfer = Schema.Struct({
   targetThreadId: ThreadId,
   sourcePoint: OrchestrationV2ContextSourcePoint,
   basePoint: Schema.NullOr(OrchestrationV2ContextSourcePoint),
+  /** Set on a merge-back that was asked for the fork's file changes. */
+  changes: Schema.optional(OrchestrationV2MergeBackChanges),
   sourceProviderInstanceId: Schema.NullOr(ProviderInstanceId),
   sourceTokenUsage: Schema.optional(OrchestrationV2ProviderTurnTokenUsage),
   targetProviderInstanceId: Schema.NullOr(ProviderInstanceId),
@@ -4210,6 +4279,8 @@ export const OrchestrationV2Command = Schema.Union([
     sourceThreadId: ThreadId,
     targetThreadId: ThreadId,
     sourcePoint: OrchestrationV2ThreadForkSourcePoint,
+    /** Also brings what the fork changed in its files. Send it only to a `mergeBackChanges` server. */
+    includeChanges: Schema.optional(Schema.Boolean),
     createdAt: Schema.optional(Schema.DateTimeUtc),
   }),
   Schema.Struct({
