@@ -114,9 +114,12 @@ describe("Spec: Thread Fork, Side Chats & Merge Back", () => {
       const isolatedStory = Story.make({
         name: "isolated-fork",
         forkPreparations: [
-          { status: "failed", error: "Not enough disk space." },
-          { status: "failed", error: "Still not enough disk space." },
-          { status: "ready", worktreePath, branch: "isolated-fork" },
+          [{ status: "failed", worktree: null, error: "Not enough disk space." }],
+          [{ status: "failed", worktree: null, error: "Still not enough disk space." }],
+          [
+            { status: "preparing", worktree: { worktreePath, branch: "isolated-fork" } },
+            { status: "ready" },
+          ],
         ],
       });
       const parent = Thread.ref("isolated-parent");

@@ -30,6 +30,8 @@ export const FORK_ISOLATION_REFUSALS: Record<OrchestrationV2ForkIsolationRefusal
     "This project is not a Git repository, so a fork cannot get its own worktree.",
   fork_isolation_multiple_repositories:
     "This thread works in several repositories, so a fork cannot get its own worktree yet.",
+  fork_isolation_worktree_layout:
+    "This project lays out its worktrees with its own command, so a fork cannot get its own worktree yet.",
   fork_isolation_submodules:
     "This project contains Git submodules or nested repositories, whose files a fork's own worktree would miss.",
   fork_isolation_no_commits:

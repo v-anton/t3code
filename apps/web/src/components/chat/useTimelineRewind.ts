@@ -11,7 +11,7 @@ import {
 import type { EnvironmentThreadShell, ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import type { ComposerThreadTarget } from "../../composerDraftStore";
 import type { ComposerHandleRef } from "../../composerHandleContext";
-import type { Project, SessionPhase } from "../../types";
+import type { SessionPhase } from "../../types";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, MessageId, ThreadId, RunId } from "@t3tools/contracts/baseSchemas";
@@ -39,7 +39,6 @@ import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
 import { revertThreadToTurnCount, rewindToMessage } from "./chatViewSend";
 import { makeThreadErrorSetter } from "../ChatView.logic";
-import { ensureWorktreeLayoutApproved } from "../../worktreeLayoutApproval";
 import type { ForkMenuOrigin } from "./timelineRowContext";
 
 interface TimelineRewindInput {
@@ -58,9 +57,7 @@ interface TimelineRewindInput {
   readonly isRevertingCheckpoint: boolean;
   readonly supportsConversationRollback: boolean;
   /** What decides where a fork of a thread here can work, besides that thread itself. */
-  readonly forkContext: Omit<Parameters<typeof forkWorkspaceChoices>[0], "source" | "project"> & {
-    readonly project: Project | null;
-  };
+  readonly forkContext: Omit<Parameters<typeof forkWorkspaceChoices>[0], "source">;
   readonly canForkIntoWorktree: boolean;
   readonly activeEnvironmentUnavailable: boolean;
   readonly activeEnvironmentUnavailableLabel: string | null;
@@ -126,18 +123,6 @@ export function useTimelineRewind(input: TimelineRewindInput) {
       else keys.delete(routeThreadKey);
       return { rewindingThreadKeys: keys };
     });
-  };
-  /** A new worktree runs the project's own setup commands, which a person approves first. */
-  const approveWorktree = async () => {
-    const { project } = forkContext;
-    if (!activeThread || project === null) return false;
-    const approval = await ensureWorktreeLayoutApproved({
-      environmentId,
-      projectId: project.id,
-      projectTitle: project.title,
-    });
-    if (approval.status === "blocked") setThreadError(activeThread.id, approval.message);
-    return approval.status === "proceed";
   };
   /** Resolves once this client can open the fork. Interrupted commands fail without an error. */
   const createFork = async (
@@ -282,10 +267,6 @@ export function useTimelineRewind(input: TimelineRewindInput) {
     const sourcePathname = readSourcePathname();
     setThreadError(activeThread.id, null);
     setRewinding(true);
-    if (!(await approveWorktree())) {
-      setRewinding(false);
-      return;
-    }
     const forkRef = scopeThreadRef(environmentId, newThreadId());
     const rewind = await rewindToMessage({
       message,
@@ -306,7 +287,8 @@ export function useTimelineRewind(input: TimelineRewindInput) {
     });
     setRewinding(false);
     if (rewind.error !== null) {
-      setThreadError(activeThread.id, rewind.error);
+      // An interrupted fork has no cause to report.
+      if (rewind.cause !== undefined) setThreadError(activeThread.id, rewind.error);
       return;
     }
     await openForkFrom(sourcePathname, forkRef);
@@ -340,7 +322,6 @@ export function useTimelineRewind(input: TimelineRewindInput) {
             menu.source,
           );
     if (!workspace) return;
-    if (workspace === "isolated" && !(await approveWorktree())) return;
     if (!onChosen()) return;
     const forkRef = scopeThreadRef(environmentId, newThreadId());
     const fork = await createFork(forkRef, {

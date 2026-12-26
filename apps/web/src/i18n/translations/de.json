@@ -3002,6 +3002,7 @@
   "881f5d29c50deec4": "Beide Threads ändern dieselben Dateien",
   "769b7df124bcbdb1": "Dieses Projekt ist kein Git-Repository, daher kann ein Fork keinen eigenen Worktree bekommen.",
   "8aa92aa82c2e8d50": "Dieser Thread arbeitet in mehreren Repositorys, daher kann ein Fork noch keinen eigenen Worktree bekommen.",
+  "6db6372325b7ccb6": "Dieses Projekt richtet seine Worktrees mit einem eigenen Befehl ein, daher kann ein Fork noch keinen eigenen Worktree bekommen.",
   "50ec89cf7084f1af": "Dieses Projekt enthält Git-Submodule oder verschachtelte Repositorys, deren Dateien im eigenen Worktree eines Forks fehlen würden.",
   "70701b168dada369": "Dieses Repository hatte an dieser Stelle noch keine Commits, daher kann ein Fork keinen eigenen Worktree bekommen.",
   "0d7d74487634a6ba": "Die Dateien an dieser Stelle wurden nicht gespeichert, daher kann ein Fork keinen eigenen Worktree mit ihnen bekommen.",

@@ -57,11 +57,11 @@ export interface StoryOptions extends Pick<
   readonly name?: string;
   readonly defaultModel?: ModelSelection;
   readonly settings?: { readonly backgroundCompactionEnabled?: boolean };
-  /** How each attempt to give an isolated fork its worktree ends, in order. */
-  readonly forkPreparations?: ReadonlyArray<ForkPreparation>;
+  /** What each attempt to give an isolated fork its worktree reports, in order. */
+  readonly forkPreparations?: ReadonlyArray<ReadonlyArray<ForkWorkspaceUpdate>>;
 }
 
-type ForkPreparation = Extract<
+type ForkWorkspaceUpdate = Extract<
   OrchestrationV2InternalCommand,
   { readonly type: "thread.fork-workspace.update" }
 >["update"];
@@ -140,16 +140,22 @@ const run = Effect.fn("Story.run")(function* (
         Layer.succeed(ThreadLaunchService.ForkWorkspacePreparation, {
           prepare: ({ threadId, effectId }) =>
             Effect.suspend(() => {
-              const update = unusedForkPreparations.shift();
-              return update === undefined
-                ? Effect.die("the story lists no result for this fork preparation")
-                : orchestrator.dispatch({
+              const updates = unusedForkPreparations.shift();
+              if (updates === undefined) {
+                return Effect.die("the story lists no result for this fork preparation");
+              }
+              return Effect.forEach(
+                updates,
+                (update) =>
+                  orchestrator.dispatch({
                     type: "thread.fork-workspace.update",
                     commandId: CommandId.make(`${effectId}:${update.status}`),
                     threadId,
                     update,
-                  });
-            }).pipe(Effect.asVoid),
+                  }),
+                { discard: true },
+              );
+            }),
         }),
       ),
     ),

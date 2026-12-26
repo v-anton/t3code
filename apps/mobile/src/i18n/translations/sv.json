@@ -4218,6 +4218,7 @@
   "881f5d29c50deec4": "Båda trådarna ändrar samma filer",
   "769b7df124bcbdb1": "Det här projektet är inte ett Git-repo, så en fork kan inte få en egen worktree.",
   "8aa92aa82c2e8d50": "Den här tråden arbetar i flera repon, så en fork kan inte få en egen worktree än.",
+  "6db6372325b7ccb6": "Det här projektet lägger upp sina worktrees med ett eget kommando, så en fork kan inte få en egen worktree än.",
   "50ec89cf7084f1af": "Det här projektet innehåller Git-submoduler eller nästlade repon, vars filer skulle saknas i en forks egen worktree.",
   "70701b168dada369": "Det här repot hade inga commits vid den här punkten, så en fork kan inte få en egen worktree.",
   "0d7d74487634a6ba": "Filerna vid den här punkten sparades inte, så en fork kan inte få en egen worktree med dem.",

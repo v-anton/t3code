@@ -910,11 +910,11 @@ describe("checkpoint ref cleanup", () => {
         const { service, sql, command, repo, addThread, listRefs } =
           yield* checkpointCleanupFixture();
         const source = yield* addThread("source", { deleted: true });
-        const setFork = (deletedAt: string | null, forkWorkspace: object) =>
+        const setFork = (deletedAt: string | null, forkWorkspace?: object) =>
           sql`UPDATE orchestration_v2_projection_threads SET ${sql.update({
             deleted_at: deletedAt,
             payload_json: JSON.stringify({
-              lineage: { parentThreadId: "source" },
+              lineage: { parentThreadId: "source", relationshipToParent: "fork" },
               forkWorkspace,
             }),
           })} WHERE thread_id = 'fork'`;
@@ -935,7 +935,8 @@ describe("checkpoint ref cleanup", () => {
         yield* service.runNow;
         expect(yield* listRefs()).toEqual([forkPoint]);
 
-        yield* setFork("deleted", { status: "ready" });
+        // A fork moved to another checkout no longer says that it was isolated.
+        yield* setFork("deleted");
         yield* service.runNow;
         expect(yield* listRefs()).toEqual([]);
       }).pipe(Effect.provide(Sqlite.layerMemory)),

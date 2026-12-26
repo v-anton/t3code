@@ -185,6 +185,9 @@ const FORK_REFUSALS: Record<OrchestrationV2ForkIsolationRefusalCode, string> = {
   fork_isolation_multiple_repositories: msg(
     "This thread works in several repositories, so a fork cannot get its own worktree yet.",
   ),
+  fork_isolation_worktree_layout: msg(
+    "This project lays out its worktrees with its own command, so a fork cannot get its own worktree yet.",
+  ),
   fork_isolation_submodules: msg(
     "This project contains Git submodules or nested repositories, whose files a fork's own worktree would miss.",
   ),

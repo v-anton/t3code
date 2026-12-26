@@ -22,6 +22,7 @@ import {
 import { threadIssueKeysEqual } from "@t3tools/contracts/issue";
 import { managedRuntimeModeCeilingMessage } from "@t3tools/contracts/managedPolicy";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { T3_PROJECT_FILE_NAME } from "@t3tools/contracts/t3ProjectFile";
 import {
   type OrchestrationV2ThreadLinkMetadata,
   type OrchestrationV2SearchThreadInput,
@@ -156,6 +157,7 @@ import {
   isPullRequestWatchTask,
   pendingBackgroundTurnItems,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -1301,10 +1303,17 @@ const forkWorkspacePending = (thread: Pick<OrchestrationV2AppThread, "forkWorksp
 
 /** Goes ahead of the turn a message starts, so sending again is how a failed worktree is retried. */
 const forkWorkspaceRetry = (
-  thread: Pick<OrchestrationV2AppThread, "id" | "forkWorkspace">,
+  { thread, runs }: Pick<OrchestrationV2ThreadProjection, "thread" | "runs">,
   commandId: CommandId,
-): ReadonlyArray<PendingOrchestrationEffectV2> =>
-  thread.forkWorkspace?.status === "failed" ? [forkWorkspacePreparation(thread.id, commandId)] : [];
+): ReadonlyArray<PendingOrchestrationEffectV2> => {
+  const status = thread.forkWorkspace?.status;
+  // Turns wait for the preparation, so one that failed to start shows it ended without a word.
+  const ended =
+    status === "failed" ||
+    (status === "preparing" &&
+      runs.some((run) => run.status === "failed" && run.startedAt === null));
+  return ended ? [forkWorkspacePreparation(thread.id, commandId)] : [];
+};
 
 const forkWorkspacePreparation = (
   threadId: ThreadId,
@@ -4095,7 +4104,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 : {}),
             },
           })),
-          ...forkWorkspaceRetry(projection.thread, commandId),
+          ...forkWorkspaceRetry(projection, commandId),
           {
             // A restart can return this run to the queue after its previous start effect was cancelled.
             id: `effect:${commandId}:provider-turn.start:${queuedRun.id}:${yield* idAllocator.allocate.event({ threadId, commandId })}`,
@@ -5974,12 +5983,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return yield* reject(`The destination directory is unavailable: ${cwd}`);
       }
       workspaceChanged =
-        command.projectId !== thread.projectId || command.worktreePath !== thread.worktreePath;
+        command.projectId !== thread.projectId ||
+        command.worktreePath !== thread.worktreePath ||
+        // A fork without its worktree has no path yet, so the project folder is a move too.
+        thread.forkWorkspace?.status === "failed";
     } else if (command.type === "thread.metadata.update") {
       workspaceChanged =
         command.worktreePath !== undefined && command.worktreePath !== thread.worktreePath;
       if (
         forkWorkspacePending(thread) &&
+        thread.worktreePath === null &&
         (command.branch !== undefined || command.worktreePath !== undefined) &&
         !(workspaceChanged && thread.forkWorkspace?.status === "failed")
       ) {
@@ -7563,6 +7576,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (!(yield* checkpointStore.isGitRepository(cwd).pipe(mapDispatchError(command)))) {
       return yield* refuseForkIsolation(command, "fork_isolation_not_git");
     }
+    const projectFile = yield* fileSystem.readFileString(path.join(cwd, T3_PROJECT_FILE_NAME)).pipe(
+      Effect.map(parseT3ProjectFile),
+      Effect.orElseSucceed(() => null),
+    );
+    if (projectFile?.worktreeLayout != null) {
+      return yield* refuseForkIsolation(command, "fork_isolation_worktree_layout");
+    }
     const checkpoint = yield* readForkCheckpoint(command, run);
     const forkPoint = yield* checkpointStore
       .readForkPoint({ cwd, checkpointRef: checkpoint.ref })
@@ -7806,20 +7826,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       const now = yield* DateTime.now;
       const { update } = command;
+      const { sourceRef, branch } = forkWorkspace;
+      const worktree = update.status === "ready" ? null : update.worktree;
       const updated: OrchestrationV2AppThread = {
         ...thread,
         ...(update.status === "ready"
-          ? {
-              worktreePath: update.worktreePath,
-              branch: update.branch,
-              forkWorkspace: { status: "ready" },
-            }
+          ? { forkWorkspace: { status: "ready" } }
           : {
-              forkWorkspace: {
-                ...update,
-                sourceRef: forkWorkspace.sourceRef,
-                branch: forkWorkspace.branch,
-              },
+              worktreePath: worktree?.worktreePath ?? null,
+              branch: worktree?.branch ?? null,
+              forkWorkspace:
+                update.status === "preparing"
+                  ? { status: "preparing", sourceRef, branch }
+                  : { status: "failed", sourceRef, branch, error: update.error },
             }),
         updatedAt: now,
       };
@@ -7831,8 +7850,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         occurredAt: now,
         payload: updated,
       });
-      if (update.status !== "ready") return;
-      // A message sent meanwhile recorded the source's folder as the one its turn is captured in.
+      if (worktree === null) return;
+      // A message sent meanwhile recorded the project's folder as the one its turn is captured in.
       for (const scope of checkpointScopes) {
         const run = runs.find((candidate) => candidate.id === scope.runId);
         const cwd = yield* resolveCheckpointCwd(
@@ -7846,7 +7865,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           nodeId: scope.nodeId,
           providerInstanceId: thread.providerInstanceId,
           occurredAt: now,
-          payload: { ...scope, cwd: cwd ?? update.worktreePath },
+          payload: { ...scope, cwd: cwd ?? worktree.worktreePath },
         });
       }
     },
@@ -10999,7 +11018,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (dispatchMode.type !== "defer_start") {
         yield* Ref.update(effects, (existing) => [
           ...existing,
-          ...forkWorkspaceRetry(projection.thread, command.commandId),
+          ...forkWorkspaceRetry(projection, command.commandId),
           pendingEffect,
         ]);
       }
@@ -12122,7 +12141,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     } satisfies PendingOrchestrationEffectV2;
     yield* Ref.update(effects, (existing) => [
       ...existing,
-      ...forkWorkspaceRetry(projection.thread, command.commandId),
+      ...forkWorkspaceRetry(projection, command.commandId),
       pendingEffect,
     ]);
   });

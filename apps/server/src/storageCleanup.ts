@@ -2995,7 +2995,7 @@ const make = Effect.gen(function* () {
       deletedAt: string;
       worktreePath: string | null;
       workspaceRoot: string | null;
-      isolatedFork: number;
+      fork: number;
       scopeId: string | null;
       cwd: string | null;
       repositoryScope: number | null;
@@ -3022,7 +3022,7 @@ const make = Effect.gen(function* () {
         WHERE json_extract(t.payload_json, '$.forkedFrom.type') = 'run'
       )
       SELECT t.thread_id AS "threadId", t.deleted_at AS "deletedAt",
-        json_type(t.payload_json, '$.forkWorkspace') IS NOT NULL AS "isolatedFork",
+        json_extract(t.payload_json, '$.lineage.relationshipToParent') IS 'fork' AS "fork",
         json_extract(t.payload_json, '$.lineage.parentThreadId') AS "parentThreadId",
         json_extract(t.payload_json, '$.worktreePath') AS "worktreePath",
         p.workspace_root AS "workspaceRoot", s.scope_id AS "scopeId",
@@ -3065,10 +3065,10 @@ const make = Effect.gen(function* () {
       // Derive ownership from tombstones, never from absence in this database:
       // another T3 home can own refs in the same Git repository.
       const prefixes = [`refs/t3/checkpoints/${Base64Url.encode(row.threadId)}/turn/`];
-      // An isolated fork owns a ref before its first turn records the scope.
+      // A fork with its own worktree owns a ref before its first turn records the scope.
       const scopeId =
         row.scopeId ??
-        (row.isolatedFork
+        (row.fork
           ? yield* ids.allocate.checkpointScope({
               threadId: row.threadId,
               name: ROOT_CHECKPOINT_SCOPE_NAME,

@@ -3335,6 +3335,7 @@
   "881f5d29c50deec4": "Oba wątki zmieniają te same pliki",
   "769b7df124bcbdb1": "Ten projekt nie jest repozytorium Git, więc fork nie może mieć własnego worktree.",
   "8aa92aa82c2e8d50": "Ten wątek pracuje w kilku repozytoriach, więc fork nie może jeszcze mieć własnego worktree.",
+  "6db6372325b7ccb6": "Ten projekt przygotowuje worktree własnym poleceniem, więc fork nie może jeszcze mieć własnego worktree.",
   "50ec89cf7084f1af": "Ten projekt zawiera submoduły Git lub zagnieżdżone repozytoria, których plików zabrakłoby we własnym worktree forka.",
   "70701b168dada369": "To repozytorium nie miało w tym miejscu żadnych commitów, więc fork nie może mieć własnego worktree.",
   "0d7d74487634a6ba": "Pliki z tego miejsca nie zostały zapisane, więc fork nie może mieć własnego worktree z nimi.",

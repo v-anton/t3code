@@ -312,6 +312,7 @@ export type OrchestrationV2ThreadForkWorkspace = typeof OrchestrationV2ThreadFor
 export const OrchestrationV2ForkIsolationRefusalCode = Schema.Literals([
   "fork_isolation_not_git",
   "fork_isolation_multiple_repositories",
+  "fork_isolation_worktree_layout",
   "fork_isolation_submodules",
   "fork_isolation_no_commits",
   "fork_isolation_checkpoint_unavailable",
@@ -320,7 +321,10 @@ export const OrchestrationV2ForkIsolationRefusalCode = Schema.Literals([
 export type OrchestrationV2ForkIsolationRefusalCode =
   typeof OrchestrationV2ForkIsolationRefusalCode.Type;
 
-/** `sourceRef` is the Git ref of the fork point's files, and `branch` the new worktree's branch. */
+/**
+ * `sourceRef` is the Git ref of the fork point's files, and `branch` the new worktree's branch. The
+ * thread has its worktree path as soon as the files are in it, and is `ready` once turns may start.
+ */
 export const OrchestrationV2ForkWorkspaceState = Schema.Union([
   Schema.Struct({
     status: Schema.Literal("preparing"),
@@ -4264,6 +4268,8 @@ export const OrchestrationV2Command = Schema.Union([
 ]);
 export type OrchestrationV2Command = typeof OrchestrationV2Command.Type;
 
+const ForkWorktree = Schema.Struct({ worktreePath: NonBlankString, branch: GitRefName });
+
 // Excluded from dispatchCommand so only the server can send these.
 const OrchestrationV2InternalCommand = Schema.Union([
   // The server issues this after checking the value against the run's declared schema.
@@ -4460,14 +4466,18 @@ const OrchestrationV2InternalCommand = Schema.Union([
     type: Schema.Literal("thread.fork-workspace.update"),
     commandId: CommandId,
     threadId: ThreadId,
+    /** `worktree` is null until the fork point's files are in it. */
     update: Schema.Union([
-      Schema.Struct({ status: Schema.Literal("preparing") }),
-      Schema.Struct({ status: Schema.Literal("failed"), error: TrimmedNonEmptyString }),
       Schema.Struct({
-        status: Schema.Literal("ready"),
-        worktreePath: NonBlankString,
-        branch: GitRefName,
+        status: Schema.Literal("preparing"),
+        worktree: Schema.NullOr(ForkWorktree),
       }),
+      Schema.Struct({
+        status: Schema.Literal("failed"),
+        worktree: Schema.NullOr(ForkWorktree),
+        error: TrimmedNonEmptyString,
+      }),
+      Schema.Struct({ status: Schema.Literal("ready") }),
     ]),
   }),
   Schema.Struct({

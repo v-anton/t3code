@@ -2914,6 +2914,7 @@
   "881f5d29c50deec4": "Les deux fils modifient les mêmes fichiers",
   "769b7df124bcbdb1": "Ce projet n’est pas un dépôt Git, un fork ne peut donc pas avoir son propre worktree.",
   "8aa92aa82c2e8d50": "Ce fil travaille dans plusieurs dépôts, un fork ne peut donc pas encore avoir son propre worktree.",
+  "6db6372325b7ccb6": "Ce projet met en place ses worktrees avec sa propre commande, un fork ne peut donc pas encore avoir son propre worktree.",
   "50ec89cf7084f1af": "Ce projet contient des sous-modules Git ou des dépôts imbriqués, dont les fichiers manqueraient dans le worktree d’un fork.",
   "70701b168dada369": "Ce dépôt n’avait aucun commit à ce stade, un fork ne peut donc pas avoir son propre worktree.",
   "0d7d74487634a6ba": "Les fichiers à ce stade n’ont pas été enregistrés, un fork ne peut donc pas avoir son propre worktree avec eux.",

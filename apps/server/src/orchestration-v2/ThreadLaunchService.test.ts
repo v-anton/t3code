@@ -13,6 +13,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -681,87 +682,106 @@ it.live(
   () =>
     withGitRepo("launch-killed-fork-", ({ repo, git }) =>
       Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const launches = yield* ThreadLaunch.ThreadLaunchService;
-        const threads = yield* ThreadManagement.ThreadManagementService;
-        const checkpoints = yield* CheckpointStore.CheckpointStore;
-        const ids = yield* IdAllocator.IdAllocatorV2;
-        const now = yield* DateTime.now;
-        const source = yield* launches.launch(
-          launchInput({ command: "launch:fork-source", thread: "thread:fork-source" }),
-        );
-        const scope = CheckpointFixtures.makeCheckpointScope(
-          source.threadId,
-          CheckpointScopeId.make("fork-source"),
-          now,
-          { cwd: repo },
-        );
-        const checkpoint = CheckpointFixtures.makeCheckpoint(source.threadId, scope.id, 0, now);
-        const draft = path.join(repo, "draft.txt");
-        yield* fs.writeFileString(draft, "saved\n");
-        yield* checkpoints.captureCheckpoint({ cwd: repo, checkpointRef: checkpoint.ref });
-        yield* fs.writeFileString(draft, "edited since\n");
-        yield* (yield* EventSink.EventSinkV2).write({
-          events: [
-            CheckpointFixtures.checkpointScopeCreatedEvent("event:scope", scope),
-            CheckpointFixtures.checkpointCapturedEvent("event:checkpoint", checkpoint),
-          ],
+        const setupEntered = yield* Deferred.make<void>();
+        const allowSetup = yield* Deferred.make<void>();
+        const fixture = makeLaunchFixture({
+          workspaceRoot: repo,
+          runSetup: () =>
+            Deferred.succeed(setupEntered, undefined).pipe(
+              Effect.andThen(Deferred.await(allowSetup)),
+              Effect.as({ status: "no-script" as const }),
+            ),
         });
-        const threadId = ThreadId.make("thread:killed-fork");
-        yield* threads.dispatch({
-          type: "thread.fork",
-          commandId: CommandId.make("command:killed-fork"),
-          sourceThreadId: source.threadId,
-          targetThreadId: threadId,
-          sourcePoint: { type: "checkpoint", checkpointId: checkpoint.id },
-          workspace: "isolated",
-          createdBy: "user",
-          creationSource: "web",
-        });
-        const readFork = threads
-          .getThreadProjection(threadId)
-          .pipe(Effect.map(({ thread }) => thread));
-        const { forkWorkspace } = yield* readFork;
-        assert.isTrue(forkWorkspace?.status === "preparing");
-        if (forkWorkspace?.status !== "preparing") return;
+        yield* Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const launches = yield* ThreadLaunch.ThreadLaunchService;
+          const threads = yield* ThreadManagement.ThreadManagementService;
+          const checkpoints = yield* CheckpointStore.CheckpointStore;
+          const ids = yield* IdAllocator.IdAllocatorV2;
+          const now = yield* DateTime.now;
+          const source = yield* launches.launch(
+            launchInput({ command: "launch:fork-source", thread: "thread:fork-source" }),
+          );
+          const scope = CheckpointFixtures.makeCheckpointScope(
+            source.threadId,
+            CheckpointScopeId.make("fork-source"),
+            now,
+            { cwd: repo },
+          );
+          const checkpoint = CheckpointFixtures.makeCheckpoint(source.threadId, scope.id, 0, now);
+          const draft = path.join(repo, "draft.txt");
+          yield* fs.writeFileString(draft, "saved\n");
+          yield* checkpoints.captureCheckpoint({ cwd: repo, checkpointRef: checkpoint.ref });
+          yield* fs.writeFileString(draft, "edited since\n");
+          yield* (yield* EventSink.EventSinkV2).write({
+            events: [
+              CheckpointFixtures.checkpointScopeCreatedEvent("event:scope", scope),
+              CheckpointFixtures.checkpointCapturedEvent("event:checkpoint", checkpoint),
+            ],
+          });
+          const threadId = ThreadId.make("thread:killed-fork");
+          yield* threads.dispatch({
+            type: "thread.fork",
+            commandId: CommandId.make("command:killed-fork"),
+            sourceThreadId: source.threadId,
+            targetThreadId: threadId,
+            sourcePoint: { type: "checkpoint", checkpointId: checkpoint.id },
+            workspace: "isolated",
+            createdBy: "user",
+            creationSource: "web",
+          });
+          const readFork = threads
+            .getThreadProjection(threadId)
+            .pipe(Effect.map(({ thread }) => thread));
+          const { forkWorkspace } = yield* readFork;
+          assert.isTrue(forkWorkspace?.status === "preparing");
+          if (forkWorkspace?.status !== "preparing") return;
 
-        // What a kill during the checkout leaves: the fork's ref, its branch and a locked worktree.
-        const { branch } = forkWorkspace;
-        yield* checkpoints.copyCheckpointRef({
-          cwd: repo,
-          fromCheckpointRef: checkpoint.ref,
-          toCheckpointRef: yield* CheckpointService.forkPointCheckpointRef(
-            yield* ids.allocate.checkpointScope({
-              threadId,
-              name: CheckpointService.ROOT_CHECKPOINT_SCOPE_NAME,
-            }),
-          ),
-        });
-        const execute = (args: ReadonlyArray<string>, cwd = repo) =>
-          git
-            .execute({ operation: "launch-test", cwd, args })
-            .pipe(Effect.map(({ stdout }) => stdout));
-        const abandoned = path.join(path.dirname(repo), "abandoned");
-        yield* execute(["worktree", "add", "-b", branch, abandoned, "main"]);
-        yield* execute(["worktree", "lock", "--reason", `t3-create-${branch}`, abandoned]);
-        yield* fs.writeFileString(path.join(abandoned, "draft.txt"), "half wri");
+          // What a kill during the checkout leaves: the fork's ref, its branch and a locked worktree.
+          const { branch } = forkWorkspace;
+          yield* checkpoints.copyCheckpointRef({
+            cwd: repo,
+            fromCheckpointRef: checkpoint.ref,
+            toCheckpointRef: yield* CheckpointService.forkPointCheckpointRef(
+              yield* ids.allocate.checkpointScope({
+                threadId,
+                name: CheckpointService.ROOT_CHECKPOINT_SCOPE_NAME,
+              }),
+            ),
+          });
+          const execute = (args: ReadonlyArray<string>, cwd = repo) =>
+            git
+              .execute({ operation: "launch-test", cwd, args })
+              .pipe(Effect.map(({ stdout }) => stdout));
+          const abandoned = path.join(path.dirname(repo), "abandoned");
+          yield* execute(["worktree", "add", "-b", branch, abandoned, "main"]);
+          yield* execute(["worktree", "lock", "--reason", `t3-create-${branch}`, abandoned]);
+          yield* fs.writeFileString(path.join(abandoned, "draft.txt"), "half wri");
 
-        yield* launches.prepareFork({ threadId, effectId: "effect:killed-fork", attempt: 2 });
+          const preparation = yield* Effect.forkChild(
+            launches.prepareFork({ threadId, effectId: "effect:killed-fork", attempt: 2 }),
+          );
+          // A turn may start once it is ready, so it must not be while a setup script runs.
+          yield* Deferred.await(setupEntered);
+          assert.equal((yield* readFork).forkWorkspace?.status, "preparing");
+          yield* Deferred.succeed(allowSetup, undefined);
+          yield* Fiber.join(preparation);
 
-        const fork = yield* readFork;
-        assert.deepEqual(fork.forkWorkspace, { status: "ready" });
-        assert.equal(fork.branch, branch);
-        const worktreePath = fork.worktreePath!;
-        assert.equal(yield* fs.readFileString(path.join(worktreePath, "draft.txt")), "saved\n");
-        assert.equal(yield* execute(["status", "--porcelain"], worktreePath), "?? draft.txt\n");
-        assert.equal(yield* fs.readFileString(draft), "edited since\n");
-        assert.deepEqual(
-          (yield* execute(["worktree", "list", "--porcelain"])).match(/(?<=^worktree ).*/gm),
-          [repo, worktreePath],
-        );
-        assert.sameMembers(yield* git.listLocalBranchNames(repo), ["main", branch]);
-      }).pipe(Effect.provide(makeLaunchFixture({ workspaceRoot: repo }).layer)),
+          const fork = yield* readFork;
+          assert.deepEqual(fork.forkWorkspace, { status: "ready" });
+          assert.equal(fork.branch, branch);
+          const worktreePath = fork.worktreePath!;
+          assert.equal(yield* fs.readFileString(path.join(worktreePath, "draft.txt")), "saved\n");
+          assert.equal(yield* execute(["status", "--porcelain"], worktreePath), "?? draft.txt\n");
+          assert.equal(yield* fs.readFileString(draft), "edited since\n");
+          assert.deepEqual(
+            (yield* execute(["worktree", "list", "--porcelain"])).match(/(?<=^worktree ).*/gm),
+            [repo, worktreePath],
+          );
+          assert.sameMembers(yield* git.listLocalBranchNames(repo), ["main", branch]);
+        }).pipe(Effect.provide(fixture.layer));
+      }),
     ),
 );
 

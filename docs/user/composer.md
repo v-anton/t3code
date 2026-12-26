@@ -109,7 +109,7 @@ Select **Fork from this response** under a reply, or send `/fork` to continue fr
 - **New worktree**: The fork gets its own copy of the files as they were at that reply, so neither thread can overwrite the other's work.
 - **Same checkout**: Both threads change the same files.
 
-You can write to the fork while its worktree is being prepared; your message starts when it is ready. If that fails, the thread shows why, and sending a message tries again. Scratch, side chats and projects with several repositories always share the checkout.
+You can write to the fork while its worktree is being prepared; your message starts when it is ready. If that fails, the thread shows why, and sending a message tries again. Scratch, side chats, projects with several repositories and projects with a [custom worktree layout](./multi-repo-projects.md#custom-worktree-layout) always share the checkout.
 
 ## Prompt stash
 

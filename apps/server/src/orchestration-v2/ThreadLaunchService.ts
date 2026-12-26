@@ -21,6 +21,7 @@ import type {
   OrchestrationV2Actor,
   OrchestrationV2CreationSource,
   OrchestrationV2DelegatedFrom,
+  OrchestrationV2InternalCommand,
   OrchestrationV2WorkflowOrigin,
   OrchestrationV2LinkOrigin,
   OrchestrationV2LinkedSender,
@@ -311,10 +312,16 @@ type PrepareForkWorkspace = (input: {
 }) => Effect.Effect<
   void,
   | Orchestrator.OrchestratorV2Error
+  | ThreadManagement.ThreadManagementProviderInstanceDisabledError
   | ProjectService.ProjectOperationError
   | VcsError
   | GitCommandError
 >;
+
+type ForkWorkspaceUpdate = Extract<
+  OrchestrationV2InternalCommand,
+  { readonly type: "thread.fork-workspace.update" }
+>["update"];
 
 /** What the effect worker calls, so that a runtime without launches can still run the rest. */
 export class ForkWorkspacePreparation extends Context.Reference<{
@@ -1171,7 +1178,7 @@ const make = Effect.gen(function* () {
                   type: "thread.fork-workspace.update",
                   commandId,
                   threadId,
-                  update: { status: "ready", worktreePath, branch },
+                  update: { status: "preparing", worktree: { worktreePath, branch } },
                 }
               : {
                   type: "thread.metadata.update",
@@ -2171,7 +2178,7 @@ const make = Effect.gen(function* () {
       .pipe(Effect.map(({ thread }) => thread));
     const thread = yield* readThread;
     const { forkWorkspace } = thread;
-    if (forkWorkspace === undefined) return;
+    if (forkWorkspace === undefined || forkWorkspace.status === "ready") return;
     const input = {
       commandId: CommandId.make(`${effectId}:${attempt}`),
       projectId: thread.projectId,
@@ -2193,26 +2200,17 @@ const make = Effect.gen(function* () {
       ).pipe(Effect.onInterrupt(() => Fiber.interrupt(preparation)));
     });
 
-    if (forkWorkspace.status === "ready") {
-      const { worktreePath, branch } = thread;
-      // Only a restart can find it ready here, with the setup script perhaps cut short.
-      if (attempt === 1 || thread.deletedAt !== null || worktreePath === null || branch === null) {
-        return;
-      }
-      yield* untilReleased((release) =>
-        prepareInBackground(
-          {
-            ...input,
-            workspaceStrategy: { type: "existing_worktree", worktreePath, branch },
-            reusedWorktree: { baseRef: branch },
-          },
-          threadId,
-          null,
-          release,
-        ),
-      );
-      return;
-    }
+    const update = (step: string, change: ForkWorkspaceUpdate) =>
+      threads.dispatch({
+        type: "thread.fork-workspace.update",
+        commandId: CommandId.make(`${input.commandId}:${step}`),
+        threadId,
+        update: change,
+      });
+    const worktreeOf = (current: typeof thread) =>
+      current.worktreePath === null || current.branch === null
+        ? null
+        : { worktreePath: current.worktreePath, branch: current.branch };
 
     const { branch, sourceRef } = forkWorkspace;
     const lockReason = `t3-create-${branch}`;
@@ -2233,17 +2231,31 @@ const make = Effect.gen(function* () {
       yield* git.removeAbandonedWorktree({ cwd, lockReason, branch, startCommit });
     });
     if (thread.deletedAt !== null) return yield* removeLeftovers;
+    const existing = worktreeOf(thread);
+    // Only its setup script failed. As in any new worktree, the next message goes ahead without it.
+    if (forkWorkspace.status === "failed" && existing !== null) {
+      yield* update("ready", { status: "ready" });
+      return;
+    }
 
     const prepared = yield* untilReleased((release) =>
       Effect.gen(function* () {
+        if (existing !== null) {
+          // A restart cut the setup script short.
+          return yield* prepareInBackground(
+            {
+              ...input,
+              workspaceStrategy: { type: "existing_worktree", ...existing },
+              reusedWorktree: { baseRef: existing.branch },
+            },
+            threadId,
+            null,
+            release,
+          );
+        }
         if (cwd === undefined) return yield* Effect.fail("Project no longer exists.");
         if (forkWorkspace.status === "failed") {
-          yield* threads.dispatch({
-            type: "thread.fork-workspace.update",
-            commandId: CommandId.make(`${input.commandId}:preparing`),
-            threadId,
-            update: { status: "preparing" },
-          });
+          yield* update("preparing", { status: "preparing", worktree: null });
         }
         if ((yield* checkpointStore.readForkPoint({ cwd, checkpointRef })) === null) {
           yield* checkpointStore.copyCheckpointRef({
@@ -2268,31 +2280,33 @@ const make = Effect.gen(function* () {
         );
       }),
     );
-    if (Exit.isSuccess(prepared)) return;
-    // The setup script can fail in a worktree the fork already has.
-    if ((yield* readThread).forkWorkspace?.status === "ready") return;
-    yield* removeLeftovers.pipe(
-      Effect.catchCause((cause) =>
-        Effect.logWarning("Failed to remove an abandoned fork worktree", {
-          threadId,
-          branch,
-          cause,
-        }),
-      ),
-    );
-    const cause = Cause.hasInterruptsOnly(prepared.cause)
-      ? "Worktree setup cancelled."
-      : Cause.squash(prepared.cause);
+    if (Exit.isSuccess(prepared)) {
+      yield* update("ready", { status: "ready" });
+      return;
+    }
+    const cancelled = Cause.hasInterruptsOnly(prepared.cause);
+    // A worktree whose setup script failed still has the fork point's files.
+    const recorded = worktreeOf(yield* readThread);
+    const removed =
+      recorded !== null && !cancelled
+        ? false
+        : yield* removeLeftovers.pipe(
+            Effect.as(true),
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Failed to remove an abandoned fork worktree", {
+                threadId,
+                branch,
+                cause,
+              }).pipe(Effect.as(false)),
+            ),
+          );
+    const cause = cancelled ? "Worktree setup cancelled." : Cause.squash(prepared.cause);
     yield* persistPreparationFailure(
       { commandId: input.commandId, threadId, cause },
-      threads.dispatch({
-        type: "thread.fork-workspace.update",
-        commandId: CommandId.make(`${input.commandId}:failed`),
-        threadId,
-        update: {
-          status: "failed",
-          error: graphemePrefix(failureDetail(cause).trim(), WORKTREE_SETUP_ERROR_MAX_LENGTH),
-        },
+      update("failed", {
+        status: "failed",
+        worktree: removed ? null : recorded,
+        error: graphemePrefix(failureDetail(cause).trim(), WORKTREE_SETUP_ERROR_MAX_LENGTH),
       }),
       readThread.pipe(
         Effect.map(
