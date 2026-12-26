@@ -25,6 +25,7 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
   assertStartedProfiles,
   assertQueueUnderProfile,
+  sendsUnderProfile,
   assertTargetUnderProfile,
   dispatchFailure,
   newCommandId,
@@ -191,13 +192,17 @@ const threadGroupsOn = McpInvocationContext.McpInvocationContext.pipe(
 );
 
 /**
- * Archiving a thread, or bringing it back, takes its side chats along. The agent's own thread is
- * archived after its turn, too late to say no.
+ * Archiving a thread, or bringing it back, takes its side chats along, and archiving cancels what
+ * waits in their queues. The agent's own thread is archived after its turn, too late to say no.
  */
-const sideChatsUnderProfile = Effect.fnUntraced(function* (threadId: ThreadId | undefined) {
+const archivesUnderProfile = Effect.fnUntraced(function* (
+  threadId: ThreadId | undefined,
+  action: "archive" | "unarchive",
+) {
   const { profiled } = yield* McpInvocationContext.McpInvocationContext;
   if (profiled === undefined) return {};
   const { projection, ...context } = yield* readThread(threadId, ["contextTransfers"]);
+  if (action === "archive") yield* assertQueueUnderProfile(context, projection.thread.id);
   for (const { type, sourceThreadId, targetThreadId } of projection.contextTransfers) {
     if (type !== "fork" || sourceThreadId !== projection.thread.id) continue;
     const shell = yield* context.threads
@@ -205,6 +210,7 @@ const sideChatsUnderProfile = Effect.fnUntraced(function* (threadId: ThreadId | 
       .pipe(Effect.mapError(unavailable));
     if (shell?.lineage.sideChat === true && shell.deletedAt === null) {
       yield* assertTargetUnderProfile(context, shell);
+      if (action === "archive") yield* assertQueueUnderProfile(context, shell.id);
     }
   }
   return {};
@@ -409,32 +415,35 @@ export const layer = McpToolAccess.toLayer("orchestration", ThreadToolkit, {
         return { requestId, questions: item.questions };
       }),
     ),
-    writesThread((input) =>
-      Effect.gen(function* () {
-        const requestId = yield* required(input.requestId, "requestId");
-        const answers = yield* required(input.answers, "answers");
-        const answeredBy = McpInvocationContext.callerThread(
-          yield* McpInvocationContext.McpInvocationContext,
-        );
-        const { threads, projection, item } = yield* readQuestion({
-          threadId: input.threadId,
-          requestId,
-        });
-        const questionIds = new Set(item.questions.map((question) => question.id));
-        const result = yield* threads
-          .dispatch({
-            type: "runtime-request.respond",
-            threadId: projection.thread.id,
-            commandId: yield* newCommandId(),
+    McpToolAccess.withFacts(
+      writesThread((input) =>
+        Effect.gen(function* () {
+          const requestId = yield* required(input.requestId, "requestId");
+          const answers = yield* required(input.answers, "answers");
+          const answeredBy = McpInvocationContext.callerThread(
+            yield* McpInvocationContext.McpInvocationContext,
+          );
+          const { threads, projection, item } = yield* readQuestion({
+            threadId: input.threadId,
             requestId,
-            answers: normalizeAnswerKeys(answers, questionIds),
-            createdBy: "agent",
-            creationSource: "mcp",
-            ...(answeredBy === undefined ? {} : { answeredBy }),
-          })
-          .pipe(Effect.mapError(dispatchFailure));
-        return { sequence: result.sequence };
-      }),
+          });
+          const questionIds = new Set(item.questions.map((question) => question.id));
+          const result = yield* threads
+            .dispatch({
+              type: "runtime-request.respond",
+              threadId: projection.thread.id,
+              commandId: yield* newCommandId(),
+              requestId,
+              answers: normalizeAnswerKeys(answers, questionIds),
+              createdBy: "agent",
+              creationSource: "mcp",
+              ...(answeredBy === undefined ? {} : { answeredBy }),
+            })
+            .pipe(Effect.mapError(dispatchFailure));
+          return { sequence: result.sequence };
+        }),
+      ),
+      sendsUnderProfile,
     ),
   ),
   t3_submit_output: McpToolAccess.actsAsCaller("own-thread", (input) =>
@@ -567,7 +576,7 @@ export const layer = McpToolAccess.toLayer("orchestration", ThreadToolkit, {
         const { threads, projection, caller } = yield* readThread(input.threadId);
         const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
         const byOwnAgent = caller?.id === projection.thread.id;
-        if (input.action === "archive") yield* sideChatsUnderProfile(input.threadId);
+        if (input.action === "archive") yield* archivesUnderProfile(input.threadId, input.action);
         if (input.action === "settle" || (input.action === "archive" && byOwnAgent)) {
           return yield* threads
             .closeThread({ ...common, action: input.action, byOwnAgent })
@@ -606,7 +615,7 @@ export const layer = McpToolAccess.toLayer("orchestration", ThreadToolkit, {
     ),
     (input) =>
       input.action === "archive" || input.action === "unarchive"
-        ? sideChatsUnderProfile(input.threadId)
+        ? archivesUnderProfile(input.threadId, input.action)
         : Effect.succeed({}),
   ),
   t3_thread_group: writesThread((input) =>

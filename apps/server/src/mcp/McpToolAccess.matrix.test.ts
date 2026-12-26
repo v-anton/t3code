@@ -622,17 +622,22 @@ it.live("a dry run sees what a call's arguments would have refused", () =>
       });
     yield* setProfiles(threadId, [{ preset: "implementer" }]);
     yield* setProfiles(inWorktreeId, [{ preset: "implementer" }]);
-    const sideChatId = ThreadId.make("thread:dry-run-side-chat");
-    yield* threads.dispatch({
-      type: "thread.fork",
-      commandId: CommandId.make("side-chat"),
-      sourceThreadId: inWorktreeId,
-      targetThreadId: sideChatId,
-      sourcePoint: { type: "latest_stable" },
-      sideChat: true,
-      createdBy: "user",
-      creationSource: "web",
-    });
+    const openSideChat = (sourceThreadId: ThreadId) => {
+      const targetThreadId = ThreadId.make(`side-chat:${sourceThreadId}`);
+      return threads
+        .dispatch({
+          type: "thread.fork",
+          commandId: CommandId.make(targetThreadId),
+          sourceThreadId,
+          targetThreadId,
+          sourcePoint: { type: "latest_stable" },
+          sideChat: true,
+          createdBy: "user",
+          creationSource: "web",
+        })
+        .pipe(Effect.as(targetThreadId));
+    };
+    const sideChatId = yield* openSideChat(inWorktreeId);
     const archive = { action: "archive", threadId: inWorktreeId };
     expect(yield* dryRun("t3_thread_organize", archive)).toMatchObject({ verdict: "allowed" });
     yield* setProfiles(sideChatId, []);
@@ -687,15 +692,30 @@ it.live("a dry run sees what a call's arguments would have refused", () =>
       // The user may have widened what the first call made, and the repeat acts on that.
       expect(yield* foretold, tool).toMatchObject({ verdict: "unknown" });
     }
-    const created = { threads: [{}], clientRequestId: "again" };
     yield* seedThread(ThreadId.make(`thread:mcp:${repeating.requestNamespace}:again:0`), []).pipe(
       Effect.provide(services),
     );
-    const createdAgain = yield* repeating.call("t3_tool_check", {
-      tool: "create_threads",
-      arguments: created,
+    yield* threads.dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make(`command:mcp:${repeating.requestNamespace}:delegate-task:again`),
+      threadId: startedId,
+      title: "Delegated once",
     });
-    expect(createdAgain.result?.structuredContent).toMatchObject({ verdict: "unknown" });
+    for (const [tool, args] of [
+      ["create_threads", { threads: [{}] }],
+      ["delegate_task", { task: "Look" }],
+    ] as const) {
+      for (const [clientRequestId, verdict] of [
+        ["again", "unknown"],
+        ["another", "allowed"],
+      ] as const) {
+        const foretold = yield* repeating.call("t3_tool_check", {
+          tool,
+          arguments: { ...args, clientRequestId },
+        });
+        expect(foretold.result?.structuredContent, tool).toMatchObject({ verdict });
+      }
+    }
 
     const plansId = ThreadId.make("thread:dry-run-plans");
     yield* seedThread(plansId, [], { runtimeMode: "auto", interactionMode: "plan" }).pipe(
@@ -834,12 +854,18 @@ it.live("a dry run sees what a call's arguments would have refused", () =>
     yield* setProfiles(threadId, []);
     yield* waitsElsewhere(threadId);
     const waiting = { queuedRunId: `run:waiting:${threadId}` };
-    const refusedForQueue = Effect.fnUntraced(function* (tool: string, args: Arguments) {
+    const refusedForQueue = Effect.fnUntraced(function* (
+      tool: string,
+      args: Arguments,
+      waitsIn = threadId,
+    ) {
       expect(yield* dryRun(tool, args), encodeJson(args)).toMatchObject({
         verdict: "denied",
         decidedBy: "tool_profile",
       });
-      expect(textOf(yield* call(tool, args)), encodeJson(args)).toContain("waiting in thread");
+      expect(textOf(yield* call(tool, args)), encodeJson(args)).toContain(
+        `A message waiting in thread ${waitsIn} is for`,
+      );
     });
     yield* refusedForQueue("t3_queue", { ...waiting, action: "edit", text: "Edited" });
     yield* refusedForQueue("t3_queue", { ...waiting, action: "cancel" });
@@ -856,18 +882,26 @@ it.live("a dry run sees what a call's arguments would have refused", () =>
     for (const [tool, args] of [
       ["t3_thread_send", { threadId, message: "Look" }],
       ["t3_thread_send_attachments", { attachments: [image] }],
+      ["t3_pending_request", { action: "respond", requestId: "request:none", answers: {} }],
     ] as const) {
       expect(yield* dryRun(tool, args), tool).toMatchObject({ verdict: "unknown" });
     }
     yield* limitCodex({ preset: "implementer" });
+    yield* refusedForQueue("t3_worktree_handoff", { branch: "feat/look" });
     const taskThreadId = ThreadId.make("thread:dry-run-task");
     yield* seedThread(taskThreadId, []).pipe(Effect.provide(services));
     yield* seedTask(threadId, taskThreadId).pipe(Effect.provide(services));
     const cancel = { taskId: `node:${taskThreadId}` };
     expect(yield* dryRun("task_cancel", cancel)).toMatchObject({ verdict: "allowed" });
+    const archiveTask = { action: "archive", threadId: taskThreadId };
+    const taskSideChatId = yield* openSideChat(taskThreadId);
+    expect(yield* dryRun("t3_thread_organize", archiveTask)).toMatchObject({ verdict: "allowed" });
+    yield* waitsElsewhere(taskSideChatId);
+    yield* refusedForQueue("t3_thread_organize", archiveTask, taskSideChatId);
     yield* waitsElsewhere(taskThreadId);
+    yield* refusedForQueue("t3_thread_organize", archiveTask, taskThreadId);
     yield* seedRun(taskThreadId).pipe(Effect.provide(services));
-    yield* refusedForQueue("task_cancel", cancel);
+    yield* refusedForQueue("task_cancel", cancel, taskThreadId);
     const { runs: taskRuns } = yield* threads.getThreadRecords(taskThreadId, ["runs"]);
     expect(taskRuns.map(({ status }) => status).toSorted()).toEqual(["queued", "running"]);
     yield* limitCodex({ preset: "reviewer" });

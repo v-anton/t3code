@@ -38,7 +38,7 @@ const editsScheduledTask = Effect.fnUntraced(function* (scheduledTaskId: Schedul
 });
 
 const firstRequest = Effect.fnUntraced(function* (
-  tool: "create_threads" | "schedule_task",
+  tool: Parameters<OrchestratorMcpService.OrchestratorMcpService["Service"]["repeatsRequest"]>[1],
   clientRequestId: string | undefined,
 ) {
   if (clientRequestId === undefined) return {};
@@ -68,6 +68,7 @@ const handlers = {
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        yield* firstRequest("delegate_task", input.clientRequestId);
         yield* service.assertStartable(scope, input);
         if (PeerForwarding.remoteTarget(scope, input.target?.environmentId) === undefined)
           return {};
