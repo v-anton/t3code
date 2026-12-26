@@ -1443,10 +1443,12 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
     needsYouChords: Array<HardwareKeyChord>,
     onCommand: Callback<(command: String, press: HardwareKeyPress?) -> Unit>?,
   ) {
-    enabledHardwareCommands = enabledCommands.toSet()
-    hardwareChords = needsYouChords.toList()
-    hardwareCommandCallback = onCommand
-    mainHandler.post { updateKeySink() }
+    mainHandler.post {
+      enabledHardwareCommands = enabledCommands.toSet()
+      hardwareChords = needsYouChords.toList()
+      hardwareCommandCallback = onCommand
+      updateKeySink()
+    }
   }
 
   // A live region needs a view that shows the message.
