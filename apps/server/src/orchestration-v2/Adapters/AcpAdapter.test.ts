@@ -1050,6 +1050,7 @@ describe("AcpAdapter", () => {
         assert.notInclude(firstDef.prompt, "## T3 Code browser");
         assert.include(firstDef.prompt, "T3 Code orchestration");
         assert.include(firstDef.prompt, "<runtime_info>");
+        assert.include(firstDef.prompt, "<pull_request_linking>");
         assert.equal(firstDef.configWriteCount, 0);
 
         const secondDef = yield* runTurn("Second default request.");

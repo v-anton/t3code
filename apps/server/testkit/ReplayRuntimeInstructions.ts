@@ -3,6 +3,9 @@ import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 
+/** No replay attaches T3's own server, and an agent without it is told nothing about its tools. */
+const HAS_T3_TOOLS = false;
+
 export function materializeReplayTranscriptRuntimeInstructions(
   transcript: ProviderReplayTranscript,
   runtime: { readonly driver: ProviderDriverKind; readonly model: string },
@@ -31,6 +34,7 @@ export function materializeReplayTranscriptRuntimeInstructions(
       harness,
       model: sessionModels.get(sessionId) ?? runtime.model,
       reasoningEffort: sessionEfforts.get(sessionId),
+      pullRequestLinking: HAS_T3_TOOLS,
     });
   // Like the adapter: notes go out until a prompt carrying that text succeeds, and a new runtime
   // or compaction resets that. Not mirrored, as no recording has them: Copilot compaction events,
@@ -268,6 +272,7 @@ export function materializeReplayTranscriptRuntimeInstructions(
                 isRecord(effortParam) && typeof effortParam.value === "string"
                   ? effortParam.value
                   : undefined,
+              pullRequestLinking: HAS_T3_TOOLS,
             });
             const recorded = frame.message.endsWith(expected);
             const resend = !recorded && deliveredNotes.get(cursorSessionKey) !== expected;

@@ -872,14 +872,18 @@ describe("CursorAdapter", () => {
   it.effect("tells a conversation that ran without T3 tools about them once it has them", () =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("cursor-t3-off-thread");
-      const told: Array<boolean> = [];
+      const told: Array<ReadonlyArray<string>> = [];
       const { harness, thread } = yield* openCursorHarness({
         threadId,
         onSend: ({ input, agentId, runId }) =>
           Effect.sync(() => {
             const text = typeof input.message === "string" ? input.message : input.message.text;
             if (text.includes("Open the app."))
-              told.push(text.includes("## T3 Code orchestration"));
+              told.push(
+                ["## T3 Code orchestration", "<pull_request_linking>"].filter((section) =>
+                  text.includes(section),
+                ),
+              );
             return {
               agentId,
               runId,
@@ -899,7 +903,12 @@ describe("CursorAdapter", () => {
       yield* seedMcpSession(threadId);
       yield* turnAfterRestart;
       yield* turnAfterRestart;
-      assert.deepEqual(told, [false, false, true, false]);
+      assert.deepEqual(told, [
+        [],
+        [],
+        ["## T3 Code orchestration", "<pull_request_linking>"],
+        ["<pull_request_linking>"],
+      ]);
     }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
   );
 
