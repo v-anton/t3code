@@ -2,22 +2,19 @@ import { RegistryContext, useAtomSet, useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { NeedsYouEntry } from "@t3tools/client-runtime/state/needs-you";
 import { createNeedsYouAnswers } from "@t3tools/client-runtime/state/needs-you-answers";
-import { needsYouRelation } from "@t3tools/client-runtime/state/needs-you-copy";
+import { needsYouKeyHints, needsYouRelation } from "@t3tools/client-runtime/state/needs-you-copy";
 import {
   createNeedsYouSessionAtom,
   type NeedsYouEvent,
+  type NeedsYouFocusStatus,
   type NeedsYouSession,
   needsYouFocusStatus,
   needsYouKeyAction,
-  needsYouNotResumable,
   needsYouOpenCards,
   needsYouRows,
 } from "@t3tools/client-runtime/state/needs-you-session";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
 import { Link, useNavigate, useRouter, useSearch } from "@tanstack/react-router";
-import * as Option from "effect/Option";
-import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { part, plural, T, useGT, useMessages } from "gt-react";
 import { ArrowLeftIcon, InboxIcon } from "lucide-react";
 import { useContext, useEffect, useEffectEvent, useRef, useState, type Ref } from "react";
@@ -430,7 +427,7 @@ export function NeedsYouPage() {
                 {kept.map(requestOf)}
                 {focused.kind === "card" ? null : requestOf(focused)}
               </div>
-              <QueueKeys entry={focused} open={status === "open"} />
+              <QueueKeys entry={focused} status={status} />
             </section>
           )}
         </div>
@@ -541,73 +538,35 @@ function NeedsYouQueue({
 }
 
 /** The keys that work on the request shown, and only those. */
-function QueueKeys({ entry, open }: { readonly entry: NeedsYouEntry; readonly open: boolean }) {
+function QueueKeys({
+  entry,
+  status,
+}: {
+  readonly entry: NeedsYouEntry;
+  readonly status: NeedsYouFocusStatus | null;
+}) {
   const gt = useGT();
-  const { kind } = entry;
-  const result = useAtomValue(needsYou.bodyAtom(entry));
-  const body = Option.getOrNull(AsyncResult.value(result));
-  const canAnswer = useCanAnswer(entry);
-  // While the request is on its way its keys show already, so they do not flash at every move.
-  const answers =
-    open &&
-    canAnswer &&
-    !needsYouNotResumable(body) &&
-    !(AsyncResult.isFailure(result) && body === null);
-  const asks = kind === "question" || kind === "workflow-question";
-  const picks =
-    asks &&
-    (body?.kind !== "question" ||
-      body.question.questions.some((question) => question.options.length > 0));
-  const offers = (decision: ProviderApprovalDecision) =>
-    body?.kind !== "approval" ||
-    body.approval.options === undefined ||
-    body.approval.options.some((option) => option.decision === decision && !option.warning);
-  const allow =
-    kind === "approval" && offers("accept")
-      ? gt`approve`
-      : kind === "workflow-paused" && !entry.run.retired
-        ? gt`resume`
-        : kind === "guest"
-          ? gt`send the first message`
-          : body?.kind === "link"
-            ? gt`choose the access`
-            : null;
-  const decline =
-    (kind === "approval" && offers("decline")) || kind === "card"
-      ? gt`decline`
-      : kind === "workflow-paused"
-        ? gt`cancel the run`
-        : kind === "guest"
-          ? gt`dismiss it`
-          : null;
+  const m = useMessages();
+  const hints = needsYouKeyHints(
+    entry,
+    {
+      status,
+      body: useAtomValue(needsYou.bodyAtom(entry)),
+      canAnswer: useCanAnswer(entry),
+      sendKeys: isMacPlatform(navigator.platform) ? "⌘ Enter" : "Ctrl Enter",
+    },
+    m,
+  );
   return (
     <footer
       aria-label={gt`Keyboard shortcuts`}
       className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-t px-4 py-1.5 text-xs text-muted-foreground pointer-coarse:hidden"
     >
-      <KeyHint keys={["J", "K"]}>
-        <T>move</T>
-      </KeyHint>
-      {answers ? (
-        <>
-          {picks ? (
-            <KeyHint keys={["1–9"]}>
-              <T context="verb, choose an answer">pick</T>
-            </KeyHint>
-          ) : null}
-          {allow === null ? null : <KeyHint keys={["A"]}>{allow}</KeyHint>}
-          {decline === null ? null : <KeyHint keys={["D"]}>{decline}</KeyHint>}
-          {asks || body?.kind === "secret" ? (
-            <KeyHint keys={[isMacPlatform(navigator.platform) ? "⌘ Enter" : "Ctrl Enter"]}>
-              <T context="verb, send the answer">send</T>
-            </KeyHint>
-          ) : null}
-        </>
-      ) : null}
-      <KeyHint keys={["Enter"]}>{"runId" in entry ? <T>open run</T> : <T>open thread</T>}</KeyHint>
-      <KeyHint keys={["Esc"]}>
-        <T context="verb, go back">back</T>
-      </KeyHint>
+      {hints.map(({ keys, does }) => (
+        <KeyHint key={keys.join()} keys={keys}>
+          {does}
+        </KeyHint>
+      ))}
     </footer>
   );
 }
