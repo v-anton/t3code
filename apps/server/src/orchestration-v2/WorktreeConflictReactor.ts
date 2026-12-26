@@ -245,7 +245,8 @@ const make = Effect.gen(function* () {
   const watches = yield* FiberMap.make<string, void, never>();
 
   // Written by the one pass that runs at a time; a check only replaces its own pair's answer.
-  const checkouts = new Map<string, Checkout>();
+  // By folder; null is no repository.
+  const checkouts = new Map<string, Checkout | null>();
   const branches = new Map<string, Branch>();
   const pairs = new Map<string, Pair>();
   let worktrees: ReadonlyMap<string, Worktree> = new Map();
@@ -257,15 +258,18 @@ const make = Effect.gen(function* () {
     fileSystem.exists(target).pipe(Effect.orElseSucceed(() => false));
   const isCheckout = (root: string) => exists(path.join(root, ".git"));
 
-  const findCheckout = Effect.fnUntraced(function* (cwd: string) {
+  const findCheckout = Effect.fnUntraced(function* ({ cwd, ref }: ProjectionStore.LiveCheckout) {
     const known = checkouts.get(cwd);
-    if (known !== undefined && (yield* exists(cwd)) && (yield* isCheckout(known.root))) {
-      return known;
-    }
+    if (known && (yield* isCheckout(known.root))) return known;
+    // Only a repository has snapshots, so a folder without one is not looked at again.
+    if (known === null && ref === null) return null;
     checkouts.delete(cwd);
     if (!(yield* exists(cwd))) return null;
     const handle = yield* registry.detect({ cwd }).pipe(Effect.orElseSucceed(() => null));
-    if (handle === null || handle.repository.metadataPath === null) return null;
+    if (handle === null || handle.repository.metadataPath === null) {
+      checkouts.set(cwd, null);
+      return null;
+    }
     const realPath = (target: string) =>
       fileSystem.realPath(target).pipe(Effect.orElseSucceed(() => target));
     const checkout: Checkout = {
@@ -514,7 +518,7 @@ const make = Effect.gen(function* () {
       const located = yield* Effect.forEach(
         live.checkouts,
         (folder) =>
-          findCheckout(folder.cwd).pipe(
+          findCheckout(folder).pipe(
             Effect.map((checkout) => (checkout === null ? [] : [{ folder, checkout }])),
           ),
         { concurrency: 8 },
