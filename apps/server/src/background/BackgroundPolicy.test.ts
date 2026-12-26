@@ -267,19 +267,19 @@ describe("BackgroundPolicy", () => {
   it.effect("the owner turns absent 10 seconds after leaving, however they leave", () =>
     Effect.gen(function* () {
       const policy = yield* BackgroundPolicy.BackgroundPolicy;
-      const changes = yield* Queue.unbounded<boolean>();
-      yield* policy.streamOwnerPresent.pipe(
-        Stream.runForEach((present) => Queue.offer(changes, present)),
+      const departures = yield* Queue.unbounded<void>();
+      yield* policy.streamOwnerLeft.pipe(
+        Stream.runForEach(() => Queue.offer(departures, undefined)),
         Effect.forkScoped,
       );
       const report = (overrides: Partial<ClientActivityReportInput> = {}) =>
         policy.reportClientActivity(owner, rpcClientId, makeReport(overrides));
       const expectAbsentIn = Effect.fnUntraced(function* (seconds: number) {
-        assert.equal(yield* Queue.take(changes), true);
         yield* TestClock.adjust((seconds - 1) * 1_000);
         assert.equal(yield* policy.ownerPresent, true);
+        assert.equal(yield* Queue.size(departures), 0);
         yield* TestClock.adjust(1_000);
-        assert.equal(yield* Queue.take(changes), false);
+        yield* Queue.take(departures);
         assert.equal(yield* policy.ownerPresent, false);
       });
 
@@ -302,28 +302,42 @@ describe("BackgroundPolicy", () => {
     }).pipe(Effect.scoped, Effect.provide(layerFor(nominalHostPower))),
   );
 
-  // Node timers can fire a millisecond before the wall clock gets there.
-  it.effect("the owner's absence is announced when a timer fires early", () =>
+  it.effect.each<{
+    readonly name: string;
+    /** What the server's clock and timers do from the moment the owner leaves. */
+    readonly host: { clockJumpMs?: number; timersEarlyMs?: number };
+  }>([
+    { name: "a timer fires early", host: { timersEarlyMs: 1 } },
+    { name: "the host sleeps past the deadline", host: { clockJumpMs: 60_000 } },
+    { name: "the host's clock is set back an hour", host: { clockJumpMs: -3_600_000 } },
+  ])("the owner's absence is announced when $name", ({ host }) =>
     Effect.gen(function* () {
       const policy = yield* BackgroundPolicy.BackgroundPolicy;
       const clock = yield* Clock.Clock;
-      const announced: Array<readonly [present: boolean, ownerPresent: boolean]> = [];
-      yield* policy.streamOwnerPresent.pipe(
-        Stream.runForEach((present) =>
-          Effect.map(policy.ownerPresent, (now) => announced.push([present, now])),
+      let { clockJumpMs, timersEarlyMs }: typeof host = {};
+      const presentAtTick = yield* Queue.unbounded<boolean>();
+      yield* policy.streamOwnerLeft.pipe(
+        Stream.runForEach(() =>
+          Effect.flatMap(policy.ownerPresent, (present) => Queue.offer(presentAtTick, present)),
         ),
         Effect.provideService(Clock.Clock, {
           ...clock,
+          currentTimeMillis: Effect.map(clock.currentTimeMillis, (now) => now + (clockJumpMs ?? 0)),
           sleep: (duration) =>
-            clock.sleep(Duration.millis(Math.max(1, Duration.toMillis(duration) - 1))),
+            clock.sleep(
+              Duration.millis(Math.max(1, Duration.toMillis(duration) - (timersEarlyMs ?? 0))),
+            ),
         }),
         Effect.forkScoped,
       );
       yield* TestClock.adjust("31 seconds");
-      assert.deepStrictEqual(announced, [
-        [true, true],
-        [false, false],
-      ]);
+      assert.equal(yield* Queue.take(presentAtTick), false);
+
+      yield* policy.reportClientActivity(owner, rpcClientId, makeReport());
+      ({ clockJumpMs, timersEarlyMs } = host);
+      yield* policy.reportClientActivity(owner, rpcClientId, makeReport({ focused: false }));
+      yield* TestClock.adjust("11 seconds");
+      assert.equal(yield* Queue.take(presentAtTick), false);
     }).pipe(Effect.scoped, Effect.provide(layerFor(nominalHostPower))),
   );
 });

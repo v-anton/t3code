@@ -1402,7 +1402,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       );
       yield* forkParked(
         Stream.merge(
-          backgroundPolicy.streamOwnerPresent.pipe(Stream.filter((present) => !present)),
+          backgroundPolicy.streamOwnerLeft,
           serverSettings.streamChanges.pipe(
             Stream.filter((settings) => !settings.holdPhoneAlertsWhileActive),
           ),

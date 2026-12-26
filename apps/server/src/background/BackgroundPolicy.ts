@@ -42,8 +42,8 @@ export class BackgroundPolicy extends Context.Service<
     readonly shouldRunHostWork: Effect.Effect<boolean>;
     /** The owner uses web or desktop now, or stopped too recently to call them away. */
     readonly ownerPresent: Effect.Effect<boolean>;
-    /** `ownerPresent` now and on every change, including a lease that runs out unrenewed. */
-    readonly streamOwnerPresent: Stream.Stream<boolean>;
+    /** Ticks each time `ownerPresent` may have turned false. Ask it again: a tick can be moot. */
+    readonly streamOwnerLeft: Stream.Stream<void>;
     /** Epoch milliseconds of the owner's last known input on web or desktop, 0 when unknown. */
     readonly ownerLastInputAt: Effect.Effect<number>;
   }
@@ -56,6 +56,7 @@ const MAX_CLIENT_ACTIVITY_LEASES_PER_RPC_CLIENT = 16;
 const OWNER_ABSENCE_GRACE_MS = 10_000;
 // Clients reconnect with backoff after a server start, so the first absence takes longer to tell.
 const OWNER_RECONNECT_GRACE_MS = 30_000;
+const MAX_OWNER_PRESENT_MS = MAX_LEASE_TTL_MS + OWNER_ABSENCE_GRACE_MS;
 
 function scopeKey(scope: BackgroundScope): string {
   switch (scope.type) {
@@ -144,10 +145,16 @@ function isOwnerAttending(lease: ClientActivityLease, now: DateTime.Utc): boolea
   );
 }
 
-// A timer can fire a millisecond before the clock gets there, and `ownerPresent` reads the clock.
-const sleepUntil = (epochMs: number): Effect.Effect<void> =>
-  Effect.flatMap(Clock.currentTimeMillis, (now) =>
-    now < epochMs ? Effect.andThen(Effect.sleep(epochMs - now), sleepUntil(epochMs)) : Effect.void,
+// A deadline too far ahead is from before the host's clock was set back, so it has passed.
+const isPresentUntil = (untilMs: number, nowMs: number) =>
+  nowMs < untilMs && untilMs - nowMs <= MAX_OWNER_PRESENT_MS;
+
+// A timer can fire a millisecond before the clock gets there, so this reads the clock again.
+const sleepWhilePresent = (untilMs: number): Effect.Effect<void> =>
+  Effect.flatMap(Clock.currentTimeMillis, (nowMs) =>
+    isPresentUntil(untilMs, nowMs)
+      ? Effect.andThen(Effect.sleep(untilMs - nowMs), sleepWhilePresent(untilMs))
+      : Effect.void,
   );
 
 interface LeaseState {
@@ -387,18 +394,13 @@ export const make = Effect.fn("background.policy.make")(function* () {
   const ownerPresent = Effect.zipWith(
     SubscriptionRef.get(stateRef),
     Clock.currentTimeMillis,
-    (state, now) => now < state.ownerPresentUntil,
+    (state, now) => isPresentUntil(state.ownerPresentUntil, now),
   );
 
-  const streamOwnerPresent = SubscriptionRef.changes(stateRef).pipe(
+  const streamOwnerLeft = SubscriptionRef.changes(stateRef).pipe(
     Stream.map((state) => state.ownerPresentUntil),
     Stream.changes,
-    Stream.switchMap((until) =>
-      Stream.fromEffect(ownerPresent).pipe(
-        Stream.concat(Stream.fromEffect(Effect.as(sleepUntil(until), false))),
-      ),
-    ),
-    Stream.changes,
+    Stream.switchMap((untilMs) => Stream.fromEffect(sleepWhilePresent(untilMs))),
   );
 
   const ownerLastInputAt = Effect.map(
@@ -430,7 +432,7 @@ export const make = Effect.fn("background.policy.make")(function* () {
     shouldRunOpportunisticWork,
     shouldRunHostWork,
     ownerPresent,
-    streamOwnerPresent,
+    streamOwnerLeft,
     ownerLastInputAt,
   });
 });

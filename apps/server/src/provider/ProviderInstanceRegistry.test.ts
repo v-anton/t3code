@@ -93,7 +93,7 @@ const layerBackgroundPolicyAlwaysRun = Layer.succeed(
     shouldRunOpportunisticWork: Effect.succeed(true),
     shouldRunHostWork: Effect.succeed(true),
     ownerPresent: Effect.succeed(false),
-    streamOwnerPresent: Stream.make(false),
+    streamOwnerLeft: Stream.empty,
     ownerLastInputAt: Effect.succeed(0),
   }),
 );
