@@ -334,11 +334,19 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
                 sourceThreadId: projection.thread.id,
                 targetThreadId,
                 sourcePoint,
+                ...(input.includeChanges === true ? { includeChanges: true } : {}),
                 createdBy: "agent",
                 creationSource: "mcp",
               })
               .pipe(Effect.mapError(dispatchFailure));
-            return { sequence: result.sequence, targetThreadId };
+            const changes = result.storedEvents.flatMap(({ event }) =>
+              event.type === "context-transfer.created" ? (event.payload.changes ?? []) : [],
+            )[0];
+            return {
+              sequence: result.sequence,
+              targetThreadId,
+              ...(changes === undefined ? {} : { changes }),
+            };
           }
           const targetThreadId = ThreadId.make(`${commandId}:fork`);
           const title = firstLineTitle(input.title);
