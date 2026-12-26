@@ -175,16 +175,16 @@ function finish(session: NeedsYouSession, id: string, now: number): NeedsYouSess
   return session.focused?.id === id ? moveOn(done, id, now) : done;
 }
 
-/** Whether the list shows an entry as it was when it was answered. */
-const showsAnswered = (entry: NeedsYouEntry, sent: NeedsYouEntry) =>
-  entry.since === sent.since &&
-  (entry.kind !== "guest" || sent.kind !== "guest" || entry.count === sent.count);
+/** One id can ask again, such as a run that pauses twice. This tells the two apart. */
+const asksTheSame = (entry: NeedsYouEntry, before: NeedsYouEntry) =>
+  entry.since === before.since &&
+  (entry.kind !== "guest" || before.kind !== "guest" || entry.count === before.count);
 
 function answered(session: NeedsYouSession, sent: NeedsYouEntry, now: number): NeedsYouSession {
   const landed = { ...session, sending: without(session.sending, sent.id) };
   const entry = session.listed.find((candidate) => candidate.id === sent.id);
   if (entry === undefined) return finish(landed, sent.id, now);
-  const shown = showsAnswered(entry, sent);
+  const shown = asksTheSame(entry, sent);
   const kept = shown
     ? { ...landed, answered: new Map(session.answered).set(sent.id, sent) }
     : landed;
@@ -212,24 +212,29 @@ function listed(
     focused,
     answered: keeping(session.answered, (id, sent) => {
       const entry = byId.get(id);
-      return entry !== undefined && showsAnswered(entry, sent);
+      return entry !== undefined && asksTheSame(entry, sent);
     }),
   };
-  // One id can ask again, such as a run that pauses twice. `since` tells the two apart.
-  const before = new Map(needsYouRows(session).map((entry) => [entry.id, entry.since]));
-  const after = new Map(needsYouRows(moved).map((entry) => [entry.id, entry.since]));
-  const asksTheSame = (id: string) => after.has(id) && after.get(id) === before.get(id);
+  const before = new Map(needsYouRows(session).map((entry) => [entry.id, entry]));
+  const same = new Set<string>();
+  for (const entry of needsYouRows(moved)) {
+    const shown = before.get(entry.id);
+    // An older server dates no guest message, so one that comes back is another one.
+    const returned = byId.has(entry.id) && !isListed(session, entry.id);
+    const undated = entry.kind === "guest" && entry.since === null;
+    if (shown && asksTheSame(entry, shown) && !(returned && undated)) same.add(entry.id);
+  }
   const next = {
     ...moved,
-    errors: keeping(session.errors, asksTheSame),
-    typed: keeping(session.typed, asksTheSame),
+    errors: keeping(session.errors, (id) => same.has(id)),
+    typed: keeping(session.typed, (id) => same.has(id)),
   };
   if (focused === null) return openLinked(next, loading, now);
   const waits = byId.has(focused.id);
   if (!waits && session.answered.has(focused.id)) return finish(next, focused.id, now);
   // Gone, back on the list, or another thing to read: a press meant for what was there must not
   // answer or leave.
-  return waits === isListed(session, focused.id) && asksTheSame(focused.id)
+  return waits === isListed(session, focused.id) && same.has(focused.id)
     ? next
     : { ...next, answersFrom: now + SETTLE_MS };
 }

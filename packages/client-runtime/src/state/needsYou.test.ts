@@ -805,6 +805,20 @@ describe("the queue's focus and answers", () => {
     const other = { ...body, threadId: ThreadId.make("other") };
     expect(needsYouTakesAnswer(undated, other, 1_500)).toBe(false);
 
+    // Nor can it say that another device handled one, or that this is a message sent since.
+    const undone = apply(open(guest(2, null), b), sending("guest"), failed("guest", 900));
+    for (const events of [
+      [list(2_000, b, guest(1, null))],
+      [list(1_000, b), list(2_000, b, guest(2, null))],
+    ]) {
+      const again = apply(undone, ...events);
+      expect([again.focused?.id, again.errors.size, again.answersFrom]).toEqual([
+        "guest",
+        0,
+        2_500,
+      ]);
+    }
+
     // Focus does not go where an answer landed and the list is about to say so.
     const settling = apply(
       open(guest(1), b),
