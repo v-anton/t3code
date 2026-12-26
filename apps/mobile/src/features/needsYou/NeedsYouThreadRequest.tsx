@@ -157,7 +157,7 @@ export function NeedsYouQuestion(props: {
         onSelectOption={requests.onSelectUserInputOption}
         onChangeCustomAnswer={(id, questionId, text) => {
           requests.onChangeUserInputCustomAnswer(id, questionId, text);
-          if (text === "") onTyped(pendingUserInputText({ ...drafts, [questionId]: {} }));
+          if (text.trim() === "") onTyped(pendingUserInputText({ ...drafts, [questionId]: {} }));
         }}
       />
       <Button

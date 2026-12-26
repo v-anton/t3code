@@ -197,13 +197,13 @@ export function NeedsYouQuestion({
           rows={3}
           value={progress.customAnswer}
           dir={textDirection(progress.customAnswer) ?? "auto"}
-          readOnly={requests.activePendingIsResponding || !canOperate}
+          readOnly={host.status === "sending" || !canOperate}
           aria-label={gt`Your answer to ${{ question: active.header }}`}
           placeholder={active.options.length === 0 ? gt`Your answer` : gt`Or type your own answer`}
           onChange={(event) => {
             const text = event.currentTarget.value;
             requests.onChangeActivePendingUserInputCustomAnswer(active.id, text);
-            if (text === "") onTyped(pendingUserInputText({ ...drafts, [active.id]: {} }));
+            if (text.trim() === "") onTyped(pendingUserInputText({ ...drafts, [active.id]: {} }));
           }}
         />
       )}
