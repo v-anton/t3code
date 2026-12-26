@@ -16,6 +16,7 @@ import {
   RunId,
   RuntimeRequestId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import { GitCommandError } from "@t3tools/contracts/git";
@@ -64,12 +65,14 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
+import { makeTurnItem, turnItemUpdatedEvent } from "../../testkit/PersistenceFixtures.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
+import * as DelegatedTaskRequestReactor from "../orchestration-v2/DelegatedTaskRequestReactor.ts";
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
@@ -1686,6 +1689,8 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
     "child run completion",
     "child question",
     "child approval",
+    "child background agent's approval",
+    "child secret card",
     "Node fetch's 300 s idle timeout",
   ] as const)("a task wait still returns on %s", (wake) =>
     Effect.gen(function* () {
@@ -1698,9 +1703,13 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       const eventType =
         wake === "child run completion"
           ? "run.updated"
-          : wake === "child question" || wake === "child approval"
-            ? "runtime-request.updated"
-            : "subagent.updated";
+          : wake === "child secret card"
+            ? "turn-item.updated"
+            : wake === "child question" || wake.endsWith("approval")
+              ? "runtime-request.updated"
+              : "subagent.updated";
+      // The child works on while its parent sits in a tool call, so their positions drift apart.
+      const positionOf = (threadId: ThreadId) => (threadId === childThreadId ? 400 : 20);
       const terminal = wake.endsWith("completion");
       let ready = false;
       const task = () =>
@@ -1737,9 +1746,24 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           },
           createdAt: DateTime.makeUnsafe(0),
         });
+      const secretCard = () =>
+        makeTurnItem(
+          childThreadId,
+          TurnItemId.make("turn-item:mcp-wait-card"),
+          DateTime.makeUnsafe(0),
+          {
+            type: "secret_request",
+            status: "waiting",
+            runId: childRunId,
+            nodeId: childRootId,
+            label: "Deploy token",
+            reason: "To deploy",
+            secretStatus: "pending",
+          },
+        );
       const child = () =>
         makeThreadProjection(childThreadId, {
-          thread: { title: "Child" },
+          thread: { title: "Child", forkedFrom: { type: "node", nodeId: taskId } },
           runs: [childRun()],
           subagents:
             wake === "nested child completion"
@@ -1755,10 +1779,13 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             makeExecutionNode({
               id: childRootId,
               threadId: childThreadId,
-              runId: childRunId,
+              // A background agent asks outside its parent's run.
+              runId: wake === "child background agent's approval" ? null : childRunId,
             }),
           ],
-          runtimeRequests: ready && !terminal ? [pendingRequest()] : [],
+          runtimeRequests:
+            ready && eventType === "runtime-request.updated" ? [pendingRequest()] : [],
+          turnItems: ready && eventType === "turn-item.updated" ? [secretCard()] : [],
         });
       yield* Effect.gen(function* () {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
@@ -1791,18 +1818,23 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
         const wakeEvent: OrchestrationV2StoredEvent =
           eventType === "run.updated"
             ? runUpdatedEvent(3, childRun())
-            : eventType === "runtime-request.updated"
-              ? runtimeRequestUpdatedEvent(3, eventThreadId, pendingRequest())
-              : subagentUpdatedEvent(
-                  3,
-                  wake === "parent completion"
-                    ? task()
-                    : makeSubagent({
-                        id: nestedId,
-                        threadId: eventThreadId,
-                        status: "completed",
-                      }),
-                );
+            : eventType === "turn-item.updated"
+              ? {
+                  ...runUpdatedEvent(3, childRun()),
+                  event: turnItemUpdatedEvent("event:mcp-wait-card", secretCard()),
+                }
+              : eventType === "runtime-request.updated"
+                ? runtimeRequestUpdatedEvent(3, eventThreadId, pendingRequest())
+                : subagentUpdatedEvent(
+                    3,
+                    wake === "parent completion"
+                      ? task()
+                      : makeSubagent({
+                          id: nestedId,
+                          threadId: eventThreadId,
+                          status: "completed",
+                        }),
+                  );
         yield* Queue.offer(events, wakeEvent);
         const result = yield* Fiber.join(waiting);
         assert.isFalse(result.waitTimedOut);
@@ -1812,7 +1844,17 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
         } else {
           assert.equal(result.status, "running");
           if (wake === "child question") assert.isTrue(result.hasPendingQuestion);
-          else {
+          else if (wake === "child secret card") {
+            assert.deepEqual(result.pendingUserOnly, [
+              {
+                requestId: RuntimeRequestId.make("turn-item:mcp-wait-card"),
+                type: "card",
+                kind: "secret",
+                label: "Deploy token",
+                runId: childRunId,
+              },
+            ]);
+          } else {
             assert.deepEqual(result.pendingApproval, {
               requestId: "request:mcp-wait-answer",
               kind: "command",
@@ -1841,13 +1883,16 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                   Effect.sync(() =>
                     threadId === parentThreadId ? parentProjection([task()]) : child(),
                   ),
-                getThreadEventSequence: () => Effect.succeed(0),
+                getThreadEventSequence: (threadId) => Effect.succeed(positionOf(threadId)),
                 delegatedTaskResultPending: () => Effect.succeed(false),
                 streamStoredEventsFrom: (input) =>
-                  input?.threadId === eventThreadId && input.eventType === eventType
+                  input?.threadId === eventThreadId &&
+                  input.eventType === eventType &&
+                  input.afterSequence === positionOf(eventThreadId)
                     ? Stream.fromEffect(Deferred.succeed(subscribed, undefined)).pipe(
                         Stream.drain,
                         Stream.concat(Stream.fromQueue(events)),
+                        Stream.filter(({ event }) => input.filter?.(event) ?? true),
                       )
                     : Stream.never,
                 dispatch: () =>
@@ -3351,6 +3396,127 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       }),
   );
 
+  const startParent = Effect.fnUntraced(function* (
+    orchestrator: Orchestrator.OrchestratorV2["Service"],
+    options: NonNullable<ModelSelection["options"]> = [],
+  ) {
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: CommandId.make("parent:create"),
+      threadId: parentThreadId,
+      projectId,
+      title: "MCP parent",
+      modelSelection: { instanceId: codexInstanceId, model: "gpt-5.4", options },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+    });
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: CommandId.make("parent:start"),
+      threadId: parentThreadId,
+      messageId: MessageId.make("parent:message"),
+      text: "Delegate a review and wait for it.",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+    });
+  });
+
+  it.effect(
+    "a blocking wait returns every approval its child waits on, and no notice repeats one",
+    () =>
+      Effect.gen(function* () {
+        const driver = ProviderDriverKind.make("codex");
+        const waiting = yield* Deferred.make<void>();
+        const seenByReactor = yield* Deferred.make<void>();
+        const layerTest = DelegatedTaskRequestReactor.layer.pipe(
+          Layer.provideMerge(
+            layerIsolatedMcpEnvironment({
+              name: "mcp-wait-approvals",
+              adapters: [makeStubAdapter(codexInstanceId, driver)],
+              settings: {
+                providerInstances: { [codexInstanceId]: { driver: "codex", enabled: true } },
+              },
+              providers: [
+                providerSnapshot({ instanceId: codexInstanceId, driver, model: "gpt-5.4" }),
+              ],
+              wrapThreads: (threads) =>
+                ThreadManagementService.ThreadManagementService.of({
+                  ...threads,
+                  streamStoredEventsFrom: (input) =>
+                    Stream.unwrap(
+                      Deferred.succeed(waiting, undefined).pipe(
+                        Effect.as(threads.streamStoredEventsFrom(input)),
+                      ),
+                    ),
+                  // The wait ends only after the reactor left both approvals to it.
+                  dispatch: (command) =>
+                    command.type === "delegated_task.wake-policy"
+                      ? Deferred.await(seenByReactor).pipe(
+                          Effect.andThen(threads.dispatch(command)),
+                        )
+                      : threads.dispatch(command),
+                }),
+            }),
+          ),
+        );
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const reactor = yield* DelegatedTaskRequestReactor.DelegatedTaskRequestReactor;
+          const eventSink = yield* EventSink.EventSinkV2;
+          yield* startParent(orchestrator);
+          const call = yield* service
+            .delegateTask(scope, { task: "Publish the package.", mode: "wait" })
+            .pipe(Effect.forkChild);
+          yield* Deferred.await(waiting);
+          const { runs, subagents } = yield* orchestrator.getThreadProjection(parentThreadId);
+          const child = subagents[0]!.childThreadId!;
+          const childRun = (yield* orchestrator.getThreadProjection(child)).runs[0]!;
+          const asked = ["request:npm-publish", "request:git-push"].map((id) => ({
+            type: "approval" as const,
+            requestId: RuntimeRequestId.make(id),
+            kind: "command" as const,
+            runId: childRun.id,
+          }));
+          const approvals = asked.map(
+            ({ requestId, kind }, index) =>
+              runtimeRequestUpdatedEvent(
+                index,
+                child,
+                makeRuntimeRequest({
+                  id: requestId,
+                  nodeId: childRun.rootNodeId!,
+                  kind,
+                  createdAt: DateTime.makeUnsafe(index),
+                }),
+              ).event,
+          );
+          yield* eventSink.write({ events: approvals });
+          yield* Effect.forEach(approvals, reactor.handle);
+          yield* Deferred.succeed(seenByReactor, undefined);
+
+          const result = yield* Fiber.join(call);
+          assert.equal(result.pendingApproval?.requestId, asked[0]?.requestId);
+          assert.deepEqual(result.pendingUserOnly, asked);
+
+          const parentEnded = runUpdatedEvent(0, { ...runs[0]!, status: "completed" }).event;
+          yield* eventSink.write({ events: [parentEnded] });
+          yield* reactor.handle(parentEnded);
+          const { messages } = yield* orchestrator.getThreadProjection(parentThreadId);
+          assert.deepEqual(
+            messages.filter((message) => message.notification !== undefined),
+            [],
+          );
+        }).pipe(Effect.provide(layerTest));
+      }),
+  );
+
   it.effect.each(["local", "remote"] as const)(
     "a blocking %s delegation cancelled mid-wait wakes its parent like an async task",
     (placement) =>
@@ -3409,31 +3575,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
         yield* Effect.gen(function* () {
           const orchestrator = yield* Orchestrator.OrchestratorV2;
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-          yield* orchestrator.dispatch({
-            type: "thread.create",
-            createdBy: "user",
-            creationSource: "web",
-            commandId: CommandId.make("parent:create"),
-            threadId: parentThreadId,
-            projectId,
-            title: "MCP parent",
-            modelSelection: { instanceId: codexInstanceId, model: "gpt-5.4", options },
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            branch: null,
-            worktreePath: null,
-          });
-          yield* orchestrator.dispatch({
-            type: "message.dispatch",
-            createdBy: "user",
-            creationSource: "web",
-            commandId: CommandId.make("parent:start"),
-            threadId: parentThreadId,
-            messageId: MessageId.make("parent:message"),
-            text: "Delegate a review and wait for it.",
-            attachments: [],
-            dispatchMode: { type: "start_immediately" },
-          });
+          yield* startParent(orchestrator, options);
           const call = yield* service
             .delegateTask(scope, {
               task: "Review the change.",

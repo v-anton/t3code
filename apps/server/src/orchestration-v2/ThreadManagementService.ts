@@ -43,6 +43,7 @@ import {
   OrchestrationV2StopWorkflowError,
   OrchestrationV2ForceStopThreadError,
 } from "@t3tools/contracts/orchestrationV2";
+import type { OrchestratorMcpThreadWaitResult } from "@t3tools/contracts/orchestratorMcp";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import type {
@@ -56,6 +57,7 @@ import {
   delegatedTaskProgress,
   delegatedTaskReportRuns,
 } from "@t3tools/provider-core/server/subagentProjection";
+import { turnItemCanChangeUserWait } from "@t3tools/shared/agentAwareness";
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { latestUnheldRun, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { threadTranscriptHeader } from "@t3tools/shared/threadTranscript";
@@ -84,6 +86,11 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as HistoryReads from "../diagnostics/HistoryReads.ts";
 import { projectedRowEncodedBytes } from "./threadHistoryPaging.ts";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
+import {
+  loadPendingUserRequests,
+  namedUserOnlyRequest,
+  userOnlyCursor,
+} from "./pendingUserRequests.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { DispatchModeLimit, exceededDispatchModeLimit } from "./DispatchModeLimit.ts";
@@ -238,7 +245,10 @@ export interface ThreadManagementSendResult {
 }
 
 export interface ThreadManagementWaitInput {
+  /** Return once the live questions of this wait's work differ from the ids this digest names. */
   readonly questionCursor?: string;
+  /** The same for what only the user can answer, whose cursor the last answer gave. */
+  readonly userOnlyCursor?: string;
   readonly projectId: ProjectId;
   readonly threadId: ThreadId;
   readonly runId?: RunId;
@@ -260,6 +270,7 @@ export interface ThreadManagementWaitInput {
 
 export interface ThreadManagementWaitResult {
   readonly pendingQuestionRequestIds?: ReadonlyArray<RuntimeRequestId>;
+  readonly pendingUserOnly?: OrchestratorMcpThreadWaitResult["pendingUserOnly"];
   readonly threadId: ThreadId;
   readonly run: OrchestrationV2Run | null;
   readonly timedOut: boolean;
@@ -1667,34 +1678,30 @@ const make = Effect.gen(function* () {
         runs: records.runs,
       };
     });
-    const blockingQuestions = Effect.fnUntraced(function* (
-      runs: ReadonlyArray<OrchestrationV2Run>,
-    ) {
-      const active = runs.filter(
-        (run) => !isTerminalRunStatus(run.status) && run.status !== "queued",
+    /** What `runs` wait on the user for, where it differs from what the caller already knows. */
+    const changedRequests = Effect.fnUntraced(function* (runs: ReadonlyArray<OrchestrationV2Run>) {
+      if (input.questionCursor === undefined && input.userOnlyCursor === undefined) return {};
+      const requests = (yield* loadPendingUserRequests(
+        (threadId, fields, filter) =>
+          getProjectThreadRecords({ projectId: input.projectId, threadId }, fields, filter),
+        input.threadId,
+      )).filter((request) => runs.some((run) => run.id === request.runId));
+      const questions = requests
+        .flatMap((request) => (request.type === "question" && request.live ? [request.id] : []))
+        .toSorted();
+      const userOnly = requests.flatMap((request) =>
+        request.type === "question" ? [] : [namedUserOnlyRequest(request)],
       );
-      if (active.length === 0) return [];
-      const { runtimeRequests } = yield* getProjectThreadRecords(input, ["runtimeRequests"], {
-        runtimeRequestStatuses: ["pending"],
-      });
-      const questions = runtimeRequests.filter(
-        (request) => request.kind === "user_input" && request.responseCapability.type === "live",
-      );
-      const ids: RuntimeRequestId[] = [];
-      if (questions.length > 0) {
-        const { nodes } = yield* getProjectThreadRecords(input, ["nodes"], {
-          nodeIds: questions.map((question) => question.nodeId),
-        });
-        const activeNodes = new Set(
-          nodes
-            .filter((node) => active.some((run) => run.id === node.runId))
-            .map((node) => node.id),
-        );
-        for (const question of questions) {
-          if (activeNodes.has(question.nodeId)) ids.push(question.id);
-        }
-      }
-      return ids.toSorted();
+      const cursor = userOnlyCursor(userOnly);
+      return {
+        ...(input.questionCursor === undefined ||
+        canonicalJsonDigest(questions) === input.questionCursor
+          ? {}
+          : { pendingQuestionRequestIds: questions }),
+        ...(input.userOnlyCursor === undefined || cursor === input.userOnlyCursor
+          ? {}
+          : { pendingUserOnly: { cursor, requests: userOnly } }),
+      };
     });
     const evaluate = Effect.fn("orchestrationV2.threadManagement.evaluate")(function* (
       runs: ReadonlyArray<OrchestrationV2Run>,
@@ -1705,17 +1712,13 @@ const make = Effect.gen(function* () {
         current.settled && untilDelegatedWorkSettled
           ? yield* delegatedWorkResult(current.run)
           : undefined;
-      if (input.questionCursor !== undefined && !current.held) {
-        const pendingQuestionRequestIds = yield* blockingQuestions(
-          delegated?.runs ?? [current.run],
-        );
-        if (canonicalJsonDigest(pendingQuestionRequestIds) !== input.questionCursor) {
-          return { ...current, settled: true, resultRun: undefined, pendingQuestionRequestIds };
-        }
-      }
-      if (!delegated) return { ...current, resultRun: undefined };
+      const changed = current.held ? {} : yield* changedRequests(delegated?.runs ?? [current.run]);
+      if (Object.keys(changed).length > 0)
+        return { ...current, settled: true, resultRun: undefined, changed };
+      if (!delegated) return { ...current, resultRun: undefined, changed };
       return {
         ...current,
+        changed,
         settled: delegated.resultRun !== undefined,
         resultRun: delegated.resultRun,
       };
@@ -1724,9 +1727,7 @@ const make = Effect.gen(function* () {
       threadId: input.threadId,
       run: current.run,
       timedOut: !current.settled,
-      ...("pendingQuestionRequestIds" in current
-        ? { pendingQuestionRequestIds: current.pendingQuestionRequestIds }
-        : {}),
+      ...current.changed,
       ...(current.resultRun === undefined ? {} : { resultRun: current.resultRun }),
     });
     const initial = yield* evaluate(runs);
@@ -1763,9 +1764,12 @@ const make = Effect.gen(function* () {
           [
             "run.updated",
             "thread.deleted",
-            ...(input.questionCursor === undefined && !untilDelegatedWorkSettled
+            ...(input.questionCursor === undefined &&
+            input.userOnlyCursor === undefined &&
+            !untilDelegatedWorkSettled
               ? []
               : (["runtime-request.updated"] as const)),
+            ...(input.userOnlyCursor === undefined ? [] : (["turn-item.updated"] as const)),
             ...(input.untilOutput === true ? (["run.output-submitted"] as const) : []),
             // What delegated work reads besides runs: tasks and their
             // deliveries, and a provider thread's background tasks.
@@ -1778,6 +1782,8 @@ const make = Effect.gen(function* () {
             threadId: input.threadId,
             afterSequence,
             eventType,
+            filter: (event) =>
+              event.type !== "turn-item.updated" || turnItemCanChangeUserWait(event.payload),
           }),
         ),
         { concurrency: "unbounded" },

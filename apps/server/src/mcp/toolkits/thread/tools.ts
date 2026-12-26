@@ -1,4 +1,5 @@
 import {
+  ForwardCompatibleArray,
   ScheduledTaskId,
   TrimmedNonEmptyString,
   RuntimeRequestId,
@@ -20,6 +21,7 @@ import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   OrchestratorMcpModelSelection,
+  OrchestratorMcpUserOnlyRequest,
   clampedPositiveInt,
 } from "@t3tools/contracts/orchestratorMcp";
 import {
@@ -162,7 +164,7 @@ const question = Schema.Struct({
 const PendingRequestTool = Tool.make("t3_pending_request", {
   ...commandTool,
   description:
-    "Pending user questions in a thread. Omit `threadId` for this thread. list: their ids; approvals are not listed. read: one by `requestId`. respond: answer one with `answers`; this cannot approve a permission request.",
+    "What a thread asks its user. Omit `threadId` for this thread. list: question ids; `userOnly` has approvals and cards. read: one by `requestId`. respond: answer a question with `answers`; you cannot answer the rest.",
   parameters: Schema.Struct({
     action: Schema.Literals(["list", "read", "respond"]),
     environmentId: OrchestratorMcpEnvironmentTarget,
@@ -171,8 +173,17 @@ const PendingRequestTool = Tool.make("t3_pending_request", {
     answers: Schema.optional(ProviderUserInputAnswers),
   }),
   success: Schema.Union([
-    Schema.Struct({ requestIds: Schema.Array(RuntimeRequestId) }),
+    Schema.Struct({
+      requestIds: Schema.Array(RuntimeRequestId),
+      // Omitted by a linked environment too old to list them.
+      userOnly: Schema.optional(ForwardCompatibleArray(OrchestratorMcpUserOnlyRequest)),
+    }),
     Schema.Struct({ requestId: RuntimeRequestId, questions: Schema.Array(question) }),
+    Schema.Struct({
+      request: OrchestratorMcpUserOnlyRequest,
+      prompt: Schema.optional(Schema.String),
+      reason: Schema.optional(Schema.String),
+    }),
     OrchestrationV2DispatchCommandResult,
   ]),
 })

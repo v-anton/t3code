@@ -121,7 +121,7 @@ import * as ThreadLaunchService from "./ThreadLaunchService.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
-import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts";
+import * as DelegatedTaskRequestReactor from "./DelegatedTaskRequestReactor.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 
@@ -2219,9 +2219,9 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         };
       });
       // Started as server.ts starts it, so its wakes come from its own event stream.
-      yield* DelegatedTaskQuestionReactor.DelegatedTaskQuestionReactor.pipe(
+      yield* DelegatedTaskRequestReactor.DelegatedTaskRequestReactor.pipe(
         Effect.flatMap((reactor) => reactor.start()),
-        Effect.provide(DelegatedTaskQuestionReactor.layer),
+        Effect.provide(DelegatedTaskRequestReactor.layer),
       );
       const busyThreadId = ThreadId.make("runtime-question-wake-busy");
       const busy = yield* delegate(busyThreadId);

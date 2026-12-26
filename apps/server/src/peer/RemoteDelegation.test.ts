@@ -34,6 +34,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as ChildProcess from "effect/process/ChildProcess";
@@ -872,8 +873,10 @@ const makeLaptop = (
   >,
   /** The laptop's links from before a restart, which keep their sessions there. */
   kept?: Context.Context<Layer.Success<ReturnType<typeof layerLinkingEnvironment>>>,
-  /** Runs as each follow attempt here starts, on its follower's fiber. */
-  beforeFollow: Effect.Effect<void, Orchestrator.OrchestratorV2Error> = Effect.void,
+  /** What the followers here read and dispatch through. */
+  wrapThreads: (
+    real: ThreadManagement.ThreadManagementService["Service"],
+  ) => ThreadManagement.ThreadManagementService["Service"] = (real) => real,
 ) =>
   Effect.gen(function* () {
     const linking = kept ?? (yield* layerLinkingEnvironment(laptop).pipe(Layer.build));
@@ -928,14 +931,7 @@ const makeLaptop = (
           Layer.provide(
             Layer.effect(
               ThreadManagement.ThreadManagementService,
-              Effect.gen(function* () {
-                const threads = yield* ThreadManagement.ThreadManagementService;
-                return {
-                  ...threads,
-                  getThreadEventSequence: (threadId: ThreadId) =>
-                    beforeFollow.pipe(Effect.andThen(threads.getThreadEventSequence(threadId))),
-                };
-              }),
+              Effect.map(ThreadManagement.ThreadManagementService, wrapThreads),
             ),
           ),
           Layer.provideMerge(PeerForwarding.layer),
@@ -1119,7 +1115,10 @@ const seedParent = (
     });
   });
 
-const delegateToBox = (laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>) =>
+const delegateToBox = (
+  laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
+  mode: "async" | "wait" = "async",
+) =>
   laptopEnv
     .call("delegate_task", {
       task: "Run the full suite on the box.",
@@ -1128,7 +1127,7 @@ const delegateToBox = (laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>)
         providerInstanceId: instanceId,
         model: "gpt-5.4",
       },
-      mode: "async",
+      mode,
       clientRequestId: "suite-on-box",
     })
     .pipe(
@@ -2046,12 +2045,16 @@ it.effect("a follower that keeps hitting defects fails the task and wakes the pa
       const retries = yield* steppedRetries;
       const attempts = yield* Ref.make(0);
       // The defect carries internal detail that the task's result must not.
-      const beforeFollow = Ref.update(attempts, (count) => count + 1).pipe(
-        Effect.andThen(Effect.die(new Error("A follow attempt hit a bug: defect-detail-4f1c9e"))),
-      );
-      const a = yield* makeLaptop(database, offers, undefined, beforeFollow).pipe(
-        Effect.provideService(RemoteDelegation.FollowRetrySchedule, retries.schedule),
-      );
+      const a = yield* makeLaptop(database, offers, undefined, (threads) => ({
+        ...threads,
+        // The first read of each follow attempt.
+        getThreadEventSequence: () =>
+          Ref.update(attempts, (count) => count + 1).pipe(
+            Effect.andThen(
+              Effect.die(new Error("A follow attempt hit a bug: defect-detail-4f1c9e")),
+            ),
+          ),
+      })).pipe(Effect.provideService(RemoteDelegation.FollowRetrySchedule, retries.schedule));
       yield* linkTo(a.links, b, "full-access");
       yield* seedParent(a);
       yield* Queue.take(retries.failed).pipe(
@@ -2409,6 +2412,521 @@ it.effect("a linked question wakes its parent once and an answer withdraws the q
         1,
       );
       expect(parent.subagents.find((task) => task.id === started)?.result).toBeNull();
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+type Laptop = Effect.Success<ReturnType<typeof makeLaptop>>;
+
+/** The box runs its launch as a real thread in `on`'s orchestration, for a test to block. */
+const launchForReal = Effect.fnUntraced(function* (thread: BoxThread, on: Laptop) {
+  yield* Ref.set(thread.runless, true);
+  yield* Ref.set(
+    thread.afterLaunch,
+    Effect.gen(function* () {
+      const threadId = (yield* Ref.get(thread.launched))!;
+      yield* on.orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("command:create:box-asks"),
+        createdBy: "user",
+        creationSource: "web",
+        threadId,
+        projectId: boxProject,
+        title: "Publish from the box",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      yield* on.orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("command:send:box-asks"),
+        createdBy: "agent",
+        creationSource: "mcp",
+        threadId,
+        messageId: MessageId.make("message:box-asks"),
+        text: "Publish the package.",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+      });
+      yield* Ref.set(thread.real, on.threads);
+    }).pipe(Effect.orDie),
+  );
+});
+
+const approvalEvent = (run: OrchestrationV2Run, id: string, now: DateTime.Utc) =>
+  ({
+    id: EventId.make(`event:${id}`),
+    threadId: run.threadId,
+    runId: run.id,
+    occurredAt: now,
+    type: "runtime-request.updated",
+    payload: {
+      id: RuntimeRequestId.make(id),
+      nodeId: run.rootNodeId!,
+      providerTurnId: null,
+      nativeRequestRef: null,
+      kind: "command",
+      status: "pending",
+      responseCapability: {
+        type: "live",
+        providerSessionId: ProviderSessionId.make("session:box"),
+      },
+      createdAt: now,
+      resolvedAt: null,
+    },
+  }) as const;
+
+/** As the box records a card today: a link card carries a hint, never a label. */
+const linkCardEvent = (run: OrchestrationV2Run, id: string, now: DateTime.Utc) =>
+  ({
+    id: EventId.make(`event:${id}`),
+    threadId: run.threadId,
+    runId: run.id,
+    occurredAt: now,
+    type: "turn-item.updated",
+    payload: {
+      id: TurnItemId.make(id),
+      threadId: run.threadId,
+      runId: run.id,
+      nodeId: run.rootNodeId,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 102,
+      status: "waiting",
+      title: null,
+      startedAt: now,
+      completedAt: null,
+      updatedAt: now,
+      type: "link_request",
+      hint: "Build server",
+      reason: "To publish",
+      linkStatus: "pending",
+    },
+  }) as const;
+
+const runEnded = (run: OrchestrationV2Run, now: DateTime.Utc) =>
+  ({
+    id: EventId.make(`event:ended:${run.id}`),
+    type: "run.updated",
+    threadId: run.threadId,
+    runId: run.id,
+    occurredAt: now,
+    payload: { ...run, status: "completed", completedAt: now },
+  }) as const;
+
+/** The notices on the parent here about requests of its tasks, each with its run's status. */
+const noticesOn = (on: Laptop) =>
+  on.orchestrator.getThreadProjection(parentThreadId).pipe(
+    Effect.map((parent) =>
+      parent.messages.flatMap((message) =>
+        message.notification?.outcome === "updated"
+          ? [
+              {
+                text: message.text,
+                summary: message.notification.summary,
+                status: parent.runs.find((run) => run.userMessageId === message.id)?.status,
+              },
+            ]
+          : [],
+      ),
+    ),
+  );
+
+/** The parent's notices, once `until` holds for them. */
+const noticesOnce = (
+  on: Laptop,
+  until: (seen: Effect.Success<ReturnType<typeof noticesOn>>) => boolean,
+) =>
+  Stream.mergeAll(
+    (["run.updated", "run.created"] as const).map((eventType) =>
+      on.orchestrator.streamStoredEventsFrom({
+        threadId: parentThreadId,
+        afterSequence: 0,
+        eventType,
+      }),
+    ),
+    { concurrency: "unbounded" },
+  ).pipe(
+    Stream.mapEffect(() => noticesOn(on)),
+    Stream.filter(until),
+    Stream.runHead,
+    Effect.map(Option.getOrThrow),
+  );
+
+const linkNotice = "Delegated task asks you to link an environment";
+const stillAsksToLink = "still asks the user to link an environment";
+
+it.effect("a blocking wait on a linked task returns its requests, and no notice repeats one", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { thread, a } = yield* setupDelegation({ startRemote: true });
+      const now = yield* DateTime.now;
+      yield* launchForReal(thread, a);
+      const waiting = yield* delegateToBox(a, "wait").pipe(Effect.forkScoped);
+      yield* a.orchestrator
+        .streamStoredEventsFrom({
+          threadId: parentThreadId,
+          afterSequence: 0,
+          eventType: "subagent.updated",
+        })
+        .pipe(Stream.runHead);
+      const threadId = (yield* Ref.get(thread.launched))!;
+      const run = (yield* a.orchestrator.getThreadProjection(threadId)).runs[0]!;
+      const asked = ["request:npm-publish", "request:git-push"];
+      yield* a.sink.write({
+        events: asked.map((id, index) =>
+          approvalEvent(run, id, DateTime.add(now, { milliseconds: index })),
+        ),
+      });
+
+      const heard = yield* Effect.raceFirst(
+        Fiber.join(waiting),
+        noticesOnce(a, (seen) => seen.length > 0),
+      );
+      expect(heard).toMatchObject({
+        status: "running",
+        waitTimedOut: false,
+        pendingApproval: { requestId: asked[0], kind: "command", runId: run.id },
+        pendingUserOnly: asked.map((requestId) => ({
+          requestId,
+          type: "approval",
+          kind: "command",
+          runId: run.id,
+        })),
+      });
+
+      // The follower looks at what it held back once the parent's turn ends, and before it can
+      // tell of the next request, so that one's notice shows the first two were never sent.
+      const parentRun = (yield* a.orchestrator.getThreadProjection(parentThreadId)).runs[0]!;
+      yield* a.sink.write({ events: [runEnded(parentRun, now)] });
+      yield* a.sink.write({ events: [linkCardEvent(run, "item:link", now)] });
+      const notices = yield* noticesOnce(a, (seen) =>
+        seen.some(({ text }) => text.includes("item:link")),
+      );
+      expect(notices.map(({ summary }) => summary)).toEqual([linkNotice]);
+
+      // An idle parent read that notice, so the result does not repeat it.
+      yield* a.sink.write({ events: [runEnded(run, now)] });
+      const { taskId } = heard as { readonly taskId: NodeId };
+      const ended = yield* taskResult(a, taskId);
+      expect(ended?.status).toBe("completed");
+      expect(ended?.result).not.toContain(stillAsksToLink);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a linked request heard as a blocking wait ends is told, not lost or told twice", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const deciding = yield* Deferred.make<void>();
+      const decide = yield* Deferred.make<void>();
+      const a = yield* makeLaptop(database, offers, undefined, (threads) => ({
+        ...threads,
+        // Holds the follower between its read of whether a wait is on and what it does about it.
+        getThreadRecords: (threadId, fields, filter) =>
+          threads
+            .getThreadRecords(threadId, fields, filter)
+            .pipe(
+              Effect.tap(() =>
+                filter?.subagentIds !== undefined && filter.runStatuses !== undefined
+                  ? Deferred.succeed(deciding, undefined).pipe(
+                      Effect.andThen(Deferred.await(decide)),
+                    )
+                  : Effect.void,
+              ),
+            ),
+      }));
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+      yield* launchForReal(thread, a);
+      const { taskId } = yield* a.remote.delegate(
+        { ...parentScope, thread: parentScope.thread! },
+        {
+          task: "Run the full suite on the box.",
+          target: {
+            environmentId: box.environmentId,
+            providerInstanceId: instanceId,
+            model: "gpt-5.4",
+          },
+          mode: "wait",
+        },
+      );
+      const threadId = (yield* Ref.get(thread.launched))!;
+      const run = (yield* a.orchestrator.getThreadProjection(threadId)).runs[0]!;
+      const now = yield* DateTime.now;
+      yield* a.sink.write({ events: [approvalEvent(run, "request:npm-publish", now)] });
+      yield* Deferred.await(deciding);
+
+      // The wait ends here, as awaitTask ends it, and its last read has nothing to return yet.
+      yield* a.orchestrator.dispatch({
+        type: "delegated_task.wake-policy",
+        commandId: CommandId.make("command:wait-over"),
+        parentThreadId,
+        taskId,
+        completionWake: "always",
+      });
+      expect(yield* a.remote.pendingRequests(taskId)).toEqual([]);
+
+      yield* Deferred.succeed(decide, undefined);
+      const told = yield* noticesOnce(a, (seen) => seen.length > 0);
+      expect(told.map(({ summary }) => summary)).toEqual(["Delegated task needs your approval"]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a request held for a wait that a restart cut short is told once its run ends", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
+      const now = yield* DateTime.now;
+      const heard = (on: Laptop, taskId: NodeId) =>
+        on.remote.requestChanges(taskId).pipe(Stream.runHead);
+      const taskId = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const before = yield* makeLaptop(database, offers, linking);
+          yield* before.remote.start();
+          yield* linkTo(before.links, b, "full-access");
+          yield* seedParent(before);
+          yield* launchForReal(thread, before);
+          const task = yield* before.remote.delegate(
+            { ...parentScope, thread: parentScope.thread! },
+            {
+              task: "Run the full suite on the box.",
+              target: {
+                environmentId: box.environmentId,
+                providerInstanceId: instanceId,
+                model: "gpt-5.4",
+              },
+              mode: "wait",
+            },
+          );
+          const threadId = (yield* Ref.get(thread.launched))!;
+          const run = (yield* before.orchestrator.getThreadProjection(threadId)).runs[0]!;
+          yield* before.sink.write({ events: [approvalEvent(run, "request:npm-publish", now)] });
+          yield* heard(before, task.taskId);
+          expect(yield* noticesOn(before)).toEqual([]);
+          return task.taskId;
+        }),
+      );
+
+      const after = yield* makeLaptop(database, offers, linking);
+      yield* Ref.set(thread.real, after.threads);
+      yield* after.remote.start();
+      yield* heard(after, taskId);
+      expect(yield* noticesOn(after)).toEqual([]);
+      const parentRun = (yield* after.orchestrator.getThreadProjection(parentThreadId)).runs[0]!;
+      yield* after.sink.write({ events: [runEnded(parentRun, now)] });
+      const told = yield* noticesOnce(after, (seen) => seen.length > 0);
+      expect(told.map(({ summary }) => summary)).toEqual(["Delegated task needs your approval"]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect.each([
+  // It ignores the cursor for what only the user can answer, and never names such a request.
+  { peer: "an older box", waits: 1 },
+  // It names one, of a kind this version does not know, whose cursor must still be kept.
+  { peer: "a newer box", waits: 2 },
+])("$peer whose approval cannot be told of is not asked again and again", ({ peer, waits }) =>
+  Effect.gen(function* () {
+    const nativeFetch = yield* FetchHttpClient.Fetch;
+    const cursors: Array<string | null> = [];
+    const fetch: typeof globalThis.fetch = (input, init) => {
+      const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : "";
+      if (!body.includes('"t3_thread_wait"')) return nativeFetch(input, init);
+      const headers = new Headers(init?.headers);
+      cursors.push(headers.get(McpInvocationContext.USER_ONLY_CURSOR_HEADER));
+      if (peer === "an older box") {
+        headers.delete(McpInvocationContext.USER_ONLY_CURSOR_HEADER);
+        return nativeFetch(input, { ...init, headers });
+      }
+      return nativeFetch(input, init).then((response) =>
+        response
+          .text()
+          .then(
+            (text) => new Response(text.replace(/(kind\\?":\\?")command/g, "$1hologram"), response),
+          ),
+      );
+    };
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, a } = yield* setupDelegation({ startRemote: true });
+        const now = yield* DateTime.now;
+        yield* launchForReal(thread, a);
+        const { taskId, remoteChild } = yield* delegateToBox(a);
+        const run = (yield* a.orchestrator.getThreadProjection(remoteChild.threadId)).runs[0]!;
+        yield* a.sink.write({ events: [approvalEvent(run, "request:npm-publish", now)] });
+        yield* a.sink.write({ events: [runEnded(run, now)] });
+        expect(yield* taskResult(a, taskId)).toMatchObject({ status: "completed" });
+        expect(yield* noticesOn(a)).toEqual([]);
+        expect(cursors).toHaveLength(waits);
+        expect(new Set(cursors).size).toBe(waits);
+      }),
+    ).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
+  }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a linked approval and cards each wake the parent once, across a restart", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
+      const now = yield* DateTime.now;
+      /** Waits until the parent's notices stand as `expected`. */
+      const wakes = (on: Laptop, expected: Record<string, string>) =>
+        noticesOnce(
+          on,
+          (seen) =>
+            seen.length === Object.keys(expected).length &&
+            seen.every(({ summary, status }) => expected[summary] === status),
+        );
+      const statusOf = (on: Laptop, taskId: NodeId) =>
+        on.call("task_status", { taskId }).pipe(Effect.map((read) => read.structuredContent));
+      const approval = {
+        id: "request:npm-publish",
+        summary: "Delegated task needs your approval",
+      };
+      const secret = { id: "item:npm-token", summary: "Delegated task needs a secret from you" };
+      const link = { id: "item:link", summary: linkNotice };
+      const secretAsked = {
+        requestId: secret.id,
+        type: "card",
+        kind: "secret",
+        label: "npm token",
+      };
+      const linkAsked = { requestId: link.id, type: "card", kind: "link", label: "Build server" };
+
+      const { taskId, there, close } = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const before = yield* makeLaptop(database, offers, linking);
+          yield* linkTo(before.links, b, "full-access");
+          yield* seedParent(before);
+          yield* launchForReal(thread, before);
+          const delegated = yield* delegateToBox(before);
+          const threadId = delegated.remoteChild.threadId;
+          const run = (yield* before.orchestrator.getThreadProjection(threadId)).runs[0]!;
+          const request = approvalEvent(run, approval.id, now);
+          const linkCard = linkCardEvent(run, link.id, now);
+          const { hint: _, linkStatus: __, ...card } = linkCard.payload;
+          const secretCard = {
+            ...linkCard,
+            id: EventId.make("event:secret"),
+            payload: {
+              ...card,
+              id: TurnItemId.make(secret.id),
+              ordinal: 101,
+              type: "secret_request",
+              label: "npm token",
+              url: "https://npm.example/tokens?invite=private-code",
+              secretStatus: "pending",
+            },
+          } as const;
+          yield* before.sink.write({ events: [request, secretCard, linkCard] });
+          const asked = yield* wakes(before, {
+            [approval.summary]: "queued",
+            [secret.summary]: "queued",
+            [link.summary]: "queued",
+          });
+          for (const { id, summary } of [approval, secret, link]) {
+            const wake = asked.find((candidate) => candidate.summary === summary);
+            expect(wake?.text).toContain(
+              JSON.stringify({ environmentId: box.environmentId, threadId, requestId: id }),
+            );
+            expect(wake?.text).toContain("Only the user can answer it, in that task's thread.");
+            expect(wake?.text).not.toContain("private-code");
+          }
+          // A notice is out just before the follower notes that it is.
+          yield* before.remote.requestChanges(delegated.taskId).pipe(
+            Stream.mapEffect(() => before.remote.pendingRequests(delegated.taskId)),
+            Stream.filter((pending) => pending.length === 3),
+            Stream.runHead,
+          );
+          expect(yield* statusOf(before, delegated.taskId)).toMatchObject({
+            hasPendingQuestion: false,
+            pendingApproval: { requestId: approval.id, kind: "command", runId: run.id },
+            pendingUserOnly: [{ requestId: approval.id }, secretAsked, linkAsked],
+          });
+          return {
+            taskId: delegated.taskId,
+            there: run,
+            close: {
+              approval: {
+                ...request,
+                id: EventId.make("event:approved"),
+                payload: { ...request.payload, status: "resolved", resolvedAt: now },
+              },
+              secret: {
+                ...secretCard,
+                id: EventId.make("event:secret-given"),
+                payload: {
+                  ...secretCard.payload,
+                  status: "completed",
+                  secretStatus: "saved",
+                  completedAt: now,
+                },
+              },
+            } as const,
+          };
+        }),
+      );
+
+      // The user approves while the laptop is down, so its queued notice has to go after the restart.
+      const after = yield* makeLaptop(database, offers, linking);
+      yield* after.sink.write({ events: [close.approval] });
+      yield* Ref.set(thread.real, after.threads);
+      yield* after.remote.start();
+      yield* wakes(after, {
+        [approval.summary]: "cancelled",
+        [secret.summary]: "queued",
+        [link.summary]: "queued",
+      });
+      expect(yield* statusOf(after, taskId)).toMatchObject({
+        pendingApproval: null,
+        pendingUserOnly: [secretAsked, linkAsked],
+      });
+      yield* after.sink.write({ events: [close.secret] });
+      yield* wakes(after, {
+        [approval.summary]: "cancelled",
+        [secret.summary]: "cancelled",
+        [link.summary]: "queued",
+      });
+      expect(yield* statusOf(after, taskId)).toMatchObject({
+        pendingApproval: null,
+        pendingUserOnly: [linkAsked],
+      });
+
+      // The link card still asks once its task is done. The parent never read the notice, so the
+      // task's result says it instead.
+      yield* after.sink.write({ events: [runEnded(there, now)] });
+      const ended = yield* taskResult(after, taskId);
+      expect(ended?.status).toBe("completed");
+      expect(ended?.result).toContain(stillAsksToLink);
+      yield* wakes(after, {
+        [approval.summary]: "cancelled",
+        [secret.summary]: "cancelled",
+        [link.summary]: "cancelled",
+      });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

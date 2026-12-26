@@ -13,7 +13,7 @@ import * as NodeZlib from "node:zlib";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, NodeId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as SecretRequest from "@t3tools/contracts/secretRequest";
 import { ComposerContextRecord } from "@t3tools/contracts/composerContext";
 import { DeviceOperationError, DeviceSummary } from "@t3tools/contracts/device";
@@ -28,6 +28,7 @@ import {
   orchestratorMcpReadOnlySubagentSend,
   orchestratorMcpThreadReadOnly,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
+  OrchestratorMcpUserOnlyRequest,
 } from "@t3tools/contracts/orchestratorMcp";
 import {
   PreviewAutomationError,
@@ -55,7 +56,8 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 import { SourceControlRateLimitPausedError } from "../../packages/source-control-core/src/server/SourceControlRateLimit.ts";
-import { remoteQuestionNotice } from "../../apps/server/src/peer/remoteQuestion.ts";
+import { requestNotice } from "../../apps/server/src/orchestration-v2/pendingUserRequests.ts";
+import { remoteRequestNotice } from "../../apps/server/src/peer/remoteRequestNotice.ts";
 import { taskPrompt } from "../../apps/server/src/mcp/delegatedTaskModes.ts";
 import * as McpInvocationContext from "../../apps/server/src/mcp/McpInvocationContext.ts";
 import { advertisedJsonSchema } from "../../apps/server/src/mcp/advertisedJsonSchema.ts";
@@ -423,12 +425,19 @@ export const McpToolUseCase = Schema.Struct({
     delegateRole: Schema.optional(OrchestratorMcpTaskRole),
     context: Schema.optional(Schema.String),
     precedingScheduledResponse: Schema.optional(Schema.String),
-    remoteQuestion: Schema.optional(
+    /**
+     * What a delegated task waits on its user for. T3's notice about it is the prompt. With
+     * `environmentId` the task runs in that linked environment.
+     */
+    taskRequest: Schema.optional(
       Schema.Struct({
-        taskId: Schema.String,
-        environmentId: Schema.String,
-        threadId: Schema.String,
-        requestId: Schema.String,
+        taskId: NodeId,
+        environmentId: Schema.optional(EnvironmentId),
+        threadId: ThreadId,
+        request: Schema.Union([
+          Schema.Struct({ type: Schema.Literal("question"), requestId: RuntimeRequestId }),
+          OrchestratorMcpUserOnlyRequest,
+        ]),
       }),
     ),
     priorTurns: Schema.optional(
@@ -473,6 +482,19 @@ export const McpToolUseCase = Schema.Struct({
   notes: Schema.optional(Schema.String),
 });
 export type McpToolUseCase = typeof McpToolUseCase.Type;
+
+/** The turn's prompt: the case's own, or T3's notice about its `taskRequest`. */
+const casePrompt = ({ prompt, setup: { taskRequest } }: McpToolUseCase) => {
+  if (taskRequest === undefined) return prompt;
+  const { taskId, environmentId, threadId, request } = taskRequest;
+  return environmentId === undefined
+    ? requestNotice(
+        taskId,
+        request.type === "question" ? { type: "question", live: true } : request,
+        `threadId ${threadId}, and requestId ${request.requestId}`,
+      ).text
+    : remoteRequestNotice(taskId, { environmentId, threadId }, request).text;
+};
 const AnyBlock = Schema.StructWithRest(
   Schema.Struct({ type: Schema.String, text: Schema.optional(Schema.String) }),
   Rest,
@@ -3750,18 +3772,9 @@ const main = Effect.gen(function* () {
           return { ...turn, toolCalls };
         }),
       );
-      const question = testCase.setup.remoteQuestion;
       return {
         ...testCase,
-        prompt:
-          question === undefined
-            ? testCase.prompt
-            : remoteQuestionNotice(
-                question.taskId,
-                question.environmentId,
-                question.threadId,
-                question.requestId,
-              ),
+        prompt: casePrompt(testCase),
         expect: flags.arm === "raw" ? (testCase.expectRaw ?? testCase.expect) : testCase.expect,
         setup: {
           ...testCase.setup,

@@ -1,8 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
-import { EnvironmentId, RunId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as ProjectionStore from "../src/orchestration-v2/ProjectionStore.ts";
-import { Provider, Story, Thread } from "../testkit/story/Story.ts";
+import { Provider, type Steps, Story, Thread } from "../testkit/story/Story.ts";
 
 const remoteChild = {
   environmentId: EnvironmentId.make("box"),
@@ -343,6 +344,157 @@ describe("Spec: Delegated Completion Delivery", () => {
 /**
  * High-consequence regression guards migrated from DelegatedCompletionDelivery & RestartContinuation.
  */
+describe("Spec: Delegated Tasks Waiting On The User", () => {
+  // A provider whose steering stops tools keeps a busy parent's notice in the queue.
+  const story = Story.make({
+    name: "delegated-user-wait",
+    providers: {
+      codex: { driver: "codex", capabilities: { turns: { activeSteeringInterruptsTools: true } } },
+    },
+  });
+
+  const noticeStatuses = (
+    parent: ThreadId,
+    id: string,
+    statuses: Array<OrchestrationV2Run["status"]>,
+  ) =>
+    Story.projection(parent, (p) => {
+      const notices = p.messages.filter(
+        (message) => message.notification?.outcome === "updated" && message.text.includes(id),
+      );
+      assert.deepEqual(
+        notices.map((message) => p.runs.find((run) => run.userMessageId === message.id)?.status),
+        statuses,
+      );
+    });
+
+  const approve = (child: ThreadId, id: string) => [
+    Story.when(Thread.respond(child, id, { decision: "accept" })),
+    Story.call(Provider.respondToRuntimeRequest, { decision: "accept" }),
+    Story.succeed(Provider.respondToRuntimeRequest),
+  ];
+
+  it.effect.each<{
+    readonly request: string;
+    readonly ask: (child: ThreadId, id: string) => Steps;
+    readonly answer: (child: ThreadId, id: string) => Steps;
+  }>([
+    {
+      request: "an approval",
+      ask: (child, id) => Story.emit(Provider.approvalRequest(child, { id })),
+      answer: approve,
+    },
+    {
+      request: "a secret card",
+      ask: (child, id) => Story.when(Thread.card(child, id, { type: "secret", status: "pending" })),
+      answer: (child, id) =>
+        Story.when(Thread.card(child, id, { type: "secret", status: "saved" })),
+    },
+  ])(
+    "tells the parent once that a child waits on the user for $request and withdraws an answered notice",
+    ({ ask, answer }) => {
+      const parent = Thread.ref("user-wait-parent");
+      const child = Thread.ref("user-wait-child");
+      return story(
+        Story.runningTurn(parent, "delegate a deploy"),
+        Story.when(Thread.delegate(parent, "deploy", { as: child, completionWake: "always" })),
+        Story.turnStarts(child, /deploy/),
+        Story.emit(Provider.turnCompleted(parent)),
+
+        // An idle parent is woken.
+        ask(child, "idle-request"),
+        noticeStatuses(parent, "idle-request", ["running"]),
+        Story.turnStarts(parent, /idle-request/),
+
+        // A busy parent's notice queues, and goes once the user has answered.
+        ask(child, "busy-request"),
+        noticeStatuses(parent, "busy-request", ["queued"]),
+        answer(child, "busy-request"),
+        noticeStatuses(parent, "busy-request", ["cancelled"]),
+      );
+    },
+  );
+
+  it.effect("tells the child, not the root, that a nested task waits for the user", () => {
+    const root = Thread.ref("user-wait-root");
+    const child = Thread.ref("user-wait-middle");
+    const grandchild = Thread.ref("user-wait-nested");
+    return story(
+      Story.runningTurn(root, "coordinate the release"),
+      Story.when(Thread.delegate(root, "release", { as: child, completionWake: "always" })),
+      Story.turnStarts(child, /release/),
+      Story.when(Thread.delegate(child, "deploy", { as: grandchild, completionWake: "always" })),
+      Story.turnStarts(grandchild, /deploy/),
+
+      Story.emit(Provider.approvalRequest(grandchild, { id: "nested-request" })),
+      noticeStatuses(child, "nested-request", ["queued"]),
+      noticeStatuses(root, "nested-request", []),
+
+      ...approve(grandchild, "nested-request"),
+      noticeStatuses(child, "nested-request", ["cancelled"]),
+    );
+  });
+
+  it.effect(
+    "keeps a link card's notice after its task ends, until the user answers the card",
+    () => {
+      const parent = Thread.ref("user-wait-parent");
+      const child = Thread.ref("user-wait-child");
+      return story(
+        Story.runningTurn(parent, "delegate a deploy"),
+        // The child does not stop on this card, so a blocking delegate_task wait never returns it.
+        Story.when(
+          Thread.delegate(parent, "deploy", { as: child, completionWake: "settled_only" }),
+        ),
+        Story.turnStarts(child, /deploy/),
+        Story.when(Thread.card(child, "link-the-vps", { type: "link", status: "pending" })),
+        noticeStatuses(parent, "link-the-vps", ["queued"]),
+        Story.emit(Provider.turnCompleted(child)),
+        Story.runs(child, ["completed"]),
+        noticeStatuses(parent, "link-the-vps", ["queued"]),
+        Story.when(Thread.card(child, "link-the-vps", { type: "link", status: "linked" })),
+        noticeStatuses(parent, "link-the-vps", ["cancelled"]),
+      );
+    },
+  );
+
+  it.effect.each<{
+    readonly ending: string;
+    readonly end: (parent: ThreadId, child: ThreadId) => Steps;
+  }>([
+    {
+      ending: "its parent disposed",
+      end: (parent, child) => [
+        Story.when(Thread.disposeDelegated(parent, child)),
+        Story.when(Thread.card(child, "link-the-box", { type: "link", status: "pending" })),
+        noticeStatuses(parent, "link-the-box", []),
+      ],
+    },
+    {
+      ending: "that was interrupted",
+      end: (_, child) => [
+        Story.when(Thread.interrupt(child)),
+        Story.call(Provider.interruptTurn, { threadId: child }),
+        Story.succeed(Provider.interruptTurn),
+        Story.emit(Provider.turnInterrupted(child)),
+        Story.runs(child, ["interrupted"]),
+      ],
+    },
+  ])("tells the parent nothing more of a task $ending, also not of a link card", ({ end }) => {
+    const parent = Thread.ref("user-wait-parent");
+    const child = Thread.ref("user-wait-child");
+    return story(
+      Story.runningTurn(parent, "delegate a deploy"),
+      Story.when(Thread.delegate(parent, "deploy", { as: child, completionWake: "always" })),
+      Story.turnStarts(child, /deploy/),
+      Story.when(Thread.card(child, "link-the-vps", { type: "link", status: "pending" })),
+      noticeStatuses(parent, "link-the-vps", ["queued"]),
+      end(parent, child),
+      noticeStatuses(parent, "link-the-vps", ["cancelled"]),
+    );
+  });
+});
+
 describe("Regressions: Delegated Completion & Restart Recovery", () => {
   const autoContinueStory = Story.make({
     name: "delegated-restart-regressions-on",

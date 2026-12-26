@@ -22,6 +22,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../../src/persistence/Sqlite.ts";
 import * as PreviewAgentActivity from "../../src/preview/PreviewAgentActivity.ts";
+import * as DelegatedTaskRequestReactor from "../../src/orchestration-v2/DelegatedTaskRequestReactor.ts";
 import * as EffectWorker from "../../src/orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../../src/orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../src/orchestration-v2/Orchestrator.ts";
@@ -134,6 +135,12 @@ const run = Effect.fn("Story.run")(function* (
   );
   const sql = Context.get(runtime, SqlClient.SqlClient);
   const previewActivity = Context.get(runtime, PreviewAgentActivity.PreviewAgentActivity);
+  yield* DelegatedTaskRequestReactor.DelegatedTaskRequestReactor.pipe(
+    Effect.flatMap((reactor) => reactor.start()),
+    Effect.provide(DelegatedTaskRequestReactor.layer),
+    Effect.provide(runtime),
+    Effect.provideService(Quiescence.Quiescence, quiescence.tracker),
+  );
 
   const recorded: Array<OrchestrationV2StoredEvent> = [];
   let recordedSignal = Deferred.makeUnsafe<void>();

@@ -171,7 +171,7 @@ import * as Stream from "effect/Stream";
 
 import * as ProjectStore from "./ProjectStore.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
-import { remoteQuestionMessagePrefix } from "../peer/remoteQuestion.ts";
+import { parseRemoteNotice } from "../peer/remoteRequestNotice.ts";
 import {
   isCheckpointRestoreIsolated,
   SHARED_WORKSPACE_RESTORE_MESSAGE,
@@ -245,6 +245,7 @@ import {
   runtimeModeCeilingRefusal,
   threadsStartingWork,
 } from "./DispatchModeLimit.ts";
+import { loadPendingUserRequests, requestNoticeId, taskAwaits } from "./pendingUserRequests.ts";
 import {
   applyToProjection,
   emptyProjection,
@@ -733,6 +734,8 @@ export interface OrchestratorV2Shape {
     readonly afterSequence?: number;
     readonly throughSequence?: number;
     readonly eventType?: OrchestrationV2DomainEvent["type"];
+    /** Drops the rest before it is projected or takes a place in the bounded buffer. */
+    readonly filter?: (event: OrchestrationV2DomainEvent) => boolean;
   }) => Stream.Stream<OrchestrationV2StoredEvent, OrchestratorV2Error>;
   readonly streamDomainEvents: Stream.Stream<OrchestrationV2DomainEvent, OrchestratorV2Error>;
   /** Unbounded like `streamDomainEvents`, replaying from `afterSequence` first. */
@@ -2963,7 +2966,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ]);
   });
 
-  const isStaleQuestionWake = Effect.fn("Orchestrator.isStaleQuestionWake")(function* (
+  const isStaleRequestWake = Effect.fn("Orchestrator.isStaleRequestWake")(function* (
     projection: Pick<OrchestrationV2ThreadProjection, "thread" | "subagents">,
     messageId: MessageId,
     notification: OrchestrationV2ThreadProjection["messages"][number]["notification"],
@@ -2979,28 +2982,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         .getThreadRecords(threadId, ["subagents"], { subagentIds: source.taskIds })
         .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause }))))
         .subagents[0];
-    // An unknown task gives no evidence the question is obsolete.
+    // An unknown task gives no evidence the request is obsolete.
     if (task === undefined) return false;
     const childThreadId = task.childThreadId;
-    if (["completed", "failed", "cancelled", "interrupted"].includes(task.status)) return true;
     // The linked task's follower withdraws its wake when the request closes there.
-    if (childThreadId === null) return task.remoteChild === undefined;
-    const child = yield* projectionStore
-      .getThreadRecords(childThreadId, ["runtimeRequests"], { runtimeRequestStatuses: ["pending"] })
-      .pipe(
-        Effect.mapError(
-          (cause) => new OrchestratorProjectionError({ threadId: childThreadId, cause }),
-        ),
-      );
-    return !child.runtimeRequests.some(
-      (request) =>
-        request.kind === "user_input" &&
-        request.status === "pending" &&
-        messageId === `message:delegated-task-question:${threadId}:${request.id}`,
+    if (childThreadId === null) return task.remoteChild === undefined || !taskAwaits(task);
+    const requests = yield* loadPendingUserRequests(
+      projectionStore.getThreadRecords,
+      childThreadId,
+    ).pipe(
+      Effect.mapError(
+        (cause) => new OrchestratorProjectionError({ threadId: childThreadId, cause }),
+      ),
+    );
+    return !requests.some(
+      (request) => requestNoticeId(threadId, request.id) === messageId && taskAwaits(task, request),
     );
   });
 
-  const cancelStaleQuestionWakes = Effect.fn("Orchestrator.cancelStaleQuestionWakes")(function* (
+  const cancelStaleRequestWakes = Effect.fn("Orchestrator.cancelStaleRequestWakes")(function* (
     projection: OrchestrationV2ThreadProjection,
   ) {
     const events = yield* Ref.make<Array<OrchestrationV2DomainEvent>>([]);
@@ -3009,11 +3009,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const message = projection.messages.find((candidate) => candidate.id === run.userMessageId);
       if (
         message === undefined ||
-        !(yield* isStaleQuestionWake(projection, message.id, message.notification).pipe(
+        !(yield* isStaleRequestWake(projection, message.id, message.notification).pipe(
           // A child thread read must not fail the parent's unrelated next queued run.
           Effect.catchTags({
             OrchestratorProjectionError: (cause) =>
-              Effect.logWarning("Failed to check a queued task question wake", {
+              Effect.logWarning("Failed to check a queued task request wake", {
                 runId: run.id,
                 cause,
               }).pipe(Effect.as(false)),
@@ -3090,7 +3090,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return;
       }
 
-      if (yield* cancelStaleQuestionWakes(projection)) {
+      if (yield* cancelStaleRequestWakes(projection)) {
         projection = yield* readCommandProjection(threadId, recentRuns);
       }
       const deferred = rewindStarts.get(threadId);
@@ -8833,7 +8833,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return;
       }
     }
-    if (yield* isStaleQuestionWake(projection, command.messageId, command.notification)) {
+    if (yield* isStaleRequestWake(projection, command.messageId, command.notification)) {
       yield* emit(
         events,
         command,
@@ -12852,12 +12852,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               runId: command.remoteResultRunId,
             },
           })).subagents[0];
+    const queuedNoticeRuns = parentProjection.runs.filter(
+      (run) => parseRemoteNotice(run.userMessageId)?.isFor(task.id) === true,
+    );
+    // The link card outlives the task, and its withdrawn notice was the only word of it.
+    const result =
+      owner === undefined &&
+      command.stoppedThere === "ran-out" &&
+      (command.status === "completed" || command.status === "failed") &&
+      queuedNoticeRuns.some((run) => parseRemoteNotice(run.userMessageId)?.isLinkCard === true)
+        ? `${command.result}\n\n(A card in that task's thread still asks the user to link an environment. Only the user can answer it there.)`
+        : command.result;
     const now = yield* DateTime.now;
     const updatedTask: OrchestrationV2Subagent = {
       ...task,
       remoteChild,
       status: command.status,
-      result: command.result,
+      result,
       ...(command.remoteResultRunId === undefined
         ? {}
         : { remoteResultRunId: command.remoteResultRunId }),
@@ -12902,23 +12913,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         payload: {
           ...item,
           status: command.status,
-          result: command.result,
+          result,
           completedAt: now,
           updatedAt: now,
         } as OrchestrationV2TurnItem,
       });
     }
-    const questionPrefix = remoteQuestionMessagePrefix(task.id);
-    const queuedQuestionRuns = parentProjection.runs.filter(
-      (run) => run.status === "queued" && run.userMessageId?.startsWith(questionPrefix) === true,
-    );
-    if (queuedQuestionRuns.length > 0) {
-      const questionRecords = yield* projectionStore
+    if (queuedNoticeRuns.length > 0) {
+      const noticeRecords = yield* projectionStore
         .getThreadRecords(command.parentThreadId, ["nodes", "attempts"], {
-          nodeIds: queuedQuestionRuns.flatMap((run) =>
+          nodeIds: queuedNoticeRuns.flatMap((run) =>
             run.rootNodeId === null ? [] : [run.rootNodeId],
           ),
-          attemptIds: queuedQuestionRuns.flatMap((run) =>
+          attemptIds: queuedNoticeRuns.flatMap((run) =>
             run.activeAttemptId === null ? [] : [run.activeAttemptId],
           ),
         })
@@ -12927,11 +12934,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             (cause) => new OrchestratorProjectionError({ threadId: command.parentThreadId, cause }),
           ),
         );
-      for (const run of queuedQuestionRuns) {
+      for (const run of queuedNoticeRuns) {
         yield* emitQueuedRunCancellation({
           command,
           events,
-          projection: questionRecords,
+          projection: noticeRecords,
           run,
           now,
         });
