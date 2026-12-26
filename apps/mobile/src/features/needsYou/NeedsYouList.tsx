@@ -245,7 +245,6 @@ function Missing(props: { readonly machines: string; readonly unlisted: number }
   );
 }
 
-/** The queue as a list, with its empty, loading and incomplete states. */
 export function NeedsYouList(props: {
   readonly session: NeedsYouSession;
   /** The cards that were opened, by id. Asking what the others want would load them. */

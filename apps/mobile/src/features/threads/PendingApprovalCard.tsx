@@ -56,10 +56,10 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
     !canRespond ||
     !props.canOperateThread ||
     props.respondingApprovalId === props.approval.requestId;
-  // No key gives an answer that carries a warning, or one that covers more than this request.
+  // No key gives an answer that carries a warning.
   const press = (decision: "accept" | "decline") => {
     const option = options.find((each) => each.decision === decision);
-    if (disabled || !option || option.warning || option.scope) return;
+    if (disabled || !option || option.warning) return;
     void props.onRespond(props.approval.requestId, decision);
   };
   useAnswerPresses(props.host, {

@@ -30,7 +30,6 @@ type ThreadEntry = Extract<NeedsYouEntry, { readonly requestId: unknown }>;
 
 const selectModelSelection = (shell: EnvironmentThreadShell | null) => shell?.modelSelection;
 
-/** One request of a thread, answered as the thread's own screen answers it. */
 function useThreadRequest(entry: ThreadEntry, pendingRequests: PendingThreadRequests) {
   const { environmentId, threadId } = entry;
   const modelSelection = useQuietThreadShellSelector(
@@ -43,7 +42,6 @@ function useThreadRequest(entry: ThreadEntry, pendingRequests: PendingThreadRequ
   );
 }
 
-/** Sends an answer the host lets through, and the same one again when it asks for it. */
 function sendThrough(
   host: RequestAnswerHost,
   send: () => Promise<AtomCommandResult<unknown, unknown> | undefined>,

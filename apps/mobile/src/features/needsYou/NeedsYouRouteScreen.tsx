@@ -217,7 +217,6 @@ export function NeedsYouRouteScreen({ route }: StaticScreenProps<NeedsYouParams>
   );
 }
 
-/** The open request under its title, read from its top. */
 function RequestPane(props: {
   readonly entry: NeedsYouEntry | null;
   readonly onOpen: (entry: NeedsYouEntry) => void;

@@ -46,7 +46,6 @@ import { WorkflowPausedRun, WorkflowQuestionCard } from "../workflows/WorkflowRe
 import { useWorkflowThreadOpener } from "../workflows/WorkflowStepCard";
 import { NeedsYouApproval, NeedsYouQuestion } from "./NeedsYouThreadRequest";
 
-/** How long a body may take before its place shows that it is on its way. */
 const SKELETON_REST_MS = 150;
 const NO_REASON = Atom.make(null);
 
@@ -56,11 +55,9 @@ export interface NeedsYouActions {
   readonly retry: (entry: NeedsYouEntry) => void;
   readonly typed: (entry: NeedsYouEntry, text: string) => void;
   readonly next: () => void;
-  /** Opens the entry where it lives: its thread, or its run. */
   readonly open: (entry: NeedsYouEntry) => void;
 }
 
-/** Whether this client may answer it at all. */
 export function useCanAnswer(entry: NeedsYouEntry): boolean {
   const operates = useEnvironmentScope(entry.environmentId, AuthOrchestrationOperateScope);
   const answersRuns = useAtomValue(
@@ -266,7 +263,6 @@ function RequestCard(props: {
   }
 }
 
-/** The focused request: how it stands, then its own card. */
 export function NeedsYouRequest(props: {
   readonly entry: NeedsYouEntry;
   readonly session: NeedsYouSession;

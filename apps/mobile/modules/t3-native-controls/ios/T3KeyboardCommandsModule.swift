@@ -349,8 +349,9 @@ private extension UIView {
   }
 }
 
-/// Reports ⌘ held on its own, and counts the presses of ⌘↩. It reads every key press in `UIApplication.sendEvent`, because a
-/// focused text field takes presses before any responder of ours would see them.
+/// Reports ⌘ held on its own, and counts the presses of ⌘↩. It reads every key press in
+/// `UIApplication.sendEvent`, because a focused text field takes presses before any responder of
+/// ours would see them.
 final class T3JumpModifierMonitor {
   private static let monitors = NSHashTable<T3JumpModifierMonitor>.weakObjects()
   private static let digitKeys: Set<UIKeyboardHIDUsage> = [
