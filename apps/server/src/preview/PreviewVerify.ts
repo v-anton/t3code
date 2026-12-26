@@ -110,6 +110,10 @@ const shows = (
     },
   );
 
+/**
+ * Opens the address in `page`, which must be fresh, and checks it. Rejects when the browser fails
+ * or the input makes no sense; whatever the page does wrong is in the result.
+ */
 export const verifyPage = async (
   page: Page,
   input: PreviewVerifyInput,

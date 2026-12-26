@@ -156,6 +156,7 @@ it.effect("start, signal and withdraw name the thread whose agent runs them", ()
     assert.deepStrictEqual(yield* sent(agent), ["thread-9", "thread-9", "thread-9"]);
     const nobody = [undefined, undefined, undefined];
     assert.deepStrictEqual(yield* sent({}), nobody);
+    // A person types in T3 Code's own terminal, which names its thread too.
     assert.deepStrictEqual(yield* sent({ ...agent, TERM_PROGRAM: "t3code" }), nobody);
   }),
 );

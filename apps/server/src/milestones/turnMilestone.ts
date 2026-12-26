@@ -56,6 +56,10 @@ export type TurnMilestone =
   | typeof ThreadNeedsInputMilestone.Type
   | typeof PullRequestWatchWakeMilestone.Type;
 
+/**
+ * The turn milestone `event` tells of, if any: when it happened, which a later write of the same
+ * record repeats, and the milestone once its thread is read.
+ */
 export const turnMilestone = (
   event: OrchestrationV2DomainEvent,
 ):

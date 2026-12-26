@@ -65,6 +65,7 @@ export class WorkflowHooks extends Context.Service<
     readonly removeSecret: (
       name: string,
     ) => Effect.Effect<void, ServerSecretStore.SecretStoreError>;
+    /** Writes the row of a delivery. An attempt the relay repeats replaces its earlier one. */
     readonly log: (entry: {
       readonly workflow: string;
       readonly hook: string;

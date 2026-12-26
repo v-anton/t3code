@@ -354,6 +354,7 @@ export class ServerBrowser extends Context.Service<
 
     readonly profileReporter: Effect.Effect<ProfileReporter, never, Scope.Scope>;
 
+    /** Checks a page in a context of its own, which is no tab and shares nothing with one. */
     readonly verify: (
       input: PreviewVerify.PreviewVerifyInput,
     ) => Effect.Effect<PreviewVerify.PreviewResult, PreviewVerify.PreviewVerifyError>;

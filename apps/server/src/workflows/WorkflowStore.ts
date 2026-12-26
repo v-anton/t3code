@@ -282,6 +282,7 @@ export class WorkflowStore extends Context.Service<
       readonly title?: string | undefined;
       readonly cause?: WorkflowCause | null | undefined;
       readonly from?: LookFrom | undefined;
+      /** Stored with a new run, in one commit. False stores neither. */
       readonly alongside?: Effect.Effect<boolean> | undefined;
     }) => Effect.Effect<void>;
     readonly runNotStarted: (run: {

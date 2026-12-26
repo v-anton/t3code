@@ -86,6 +86,10 @@ export class Workflows extends Context.Service<
         /** What a new run is about. A start that finds its run already there leaves it be. */
         readonly subject?: WorkflowStore.ReferenceInput;
         readonly cause?: WorkflowCause | null;
+        /**
+         * The thread whose agent starts it. Its turn is then the cause, and the loop guard may
+         * refuse the start, which the workflow's history shows.
+         */
         readonly fromThread?: string | undefined;
         readonly title?: string;
         readonly from?: LookFrom;
@@ -107,6 +111,10 @@ export class Workflows extends Context.Service<
         /** The client session that sent it, where one did. A name is shared; this is not. */
         readonly answeredBySession?: string | undefined;
         readonly cause?: WorkflowCause | null | undefined;
+        /**
+         * The thread whose agent sends it. Its turn is then the cause, and it never answers a
+         * question or ends a wait the server ends itself, now or once one opens.
+         */
         readonly fromThread?: string | undefined;
       },
     ) => Effect.Effect<"delivered" | "buffered" | "already_delivered", WorkflowInputError>;

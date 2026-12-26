@@ -79,7 +79,8 @@ export type ThreadSent = typeof ThreadSent.Type;
 
 export interface StepCall {
   readonly key: string;
-  readonly behind: (id: string) => Effect.Effect<void>;
+  /** Called before the message or thread `id` exists, so a crash cannot lose what caused it. */
+  readonly recordCause: (id: string) => Effect.Effect<void>;
 }
 
 export class WorkflowThreads extends Context.Service<
@@ -285,7 +286,7 @@ const make = Effect.gen(function* () {
       const { threadId } = yield* live(id);
       const forkId = yield* idFor(call.key);
       const title = firstLineTitle(options?.title);
-      yield* call.behind(forkId);
+      yield* call.recordCause(forkId);
       yield* threads
         .dispatch({
           type: "thread.fork",
@@ -306,7 +307,7 @@ const make = Effect.gen(function* () {
     send: Effect.fn("WorkflowThreads.send")(function* (id, text, mode, call) {
       const { threadId, projectId } = yield* live(id);
       const messageId = yield* idFor(call.key);
-      yield* call.behind(messageId);
+      yield* call.recordCause(messageId);
       const { run, delivery } = yield* threads
         .sendToThread({
           projectId,

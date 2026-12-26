@@ -130,6 +130,7 @@ interface WatchTarget {
   readonly thread: ProjectionStore.ProjectionThreadPullRequests;
   readonly link: ThreadPullRequestLink;
   readonly watch: ThreadPullRequestWatch;
+  /** Set when the thread's snooze waits here instead of its agent. `watch` is then its baseline. */
   readonly snooze?: ThreadSnoozePullRequest;
 }
 

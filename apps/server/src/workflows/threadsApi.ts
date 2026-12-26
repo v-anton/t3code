@@ -17,7 +17,7 @@ const change = Effect.fnUntraced(function* <A, E>(
   const threads = yield* WorkflowThreads;
   const calls = yield* StepCalls;
   const key = calls.next(`${what}/${encodeURIComponent(threadId)}`);
-  const made = yield* use(threads, { key, behind: calls.behind });
+  const made = yield* use(threads, { key, recordCause: calls.recordCause });
   yield* touched(threadId);
   return made;
 });

@@ -72,6 +72,7 @@ export class RunContext extends Context.Service<
     readonly inFlight: InFlight;
     /** Have the engine see the agent turn behind the open wait `wait` through, and wake it. */
     readonly watchTurn: (wait: string) => Effect.Effect<void>;
+    /** An event wait opened: its event may have happened already. */
     readonly eventsWanted: Effect.Effect<void>;
     /** Queue the wait `name` for a place in `pool`, which wakes it once it has one. */
     readonly placeAsked: (name: string, pool: string, size: number) => Effect.Effect<void>;

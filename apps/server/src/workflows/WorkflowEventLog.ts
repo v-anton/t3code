@@ -50,7 +50,7 @@ export interface LookFrom {
   readonly events: number;
 }
 
-export interface Taken {
+export interface EventOutcome {
   readonly event: EventRow;
   readonly outcome: "pending" | "refused" | "gap";
   readonly detail?: string;
@@ -309,7 +309,7 @@ export const make = Effect.fn("WorkflowEventLog.make")(function* () {
   return {
     copy,
 
-    passedOver: sql`
+    skipToHeadIfIdle: sql`
       UPDATE workflow_event_source
       SET sequence = MAX(
         sequence, COALESCE((SELECT MAX(sequence) FROM orchestration_events), 0)
@@ -380,12 +380,12 @@ export const make = Effect.fn("WorkflowEventLog.make")(function* () {
       return { from: Number(rows[0]?.read_to ?? 0), rows: rows.map(numbered) };
     }),
 
-    taken: Effect.fnUntraced(function* (
+    recordOutcomes: Effect.fnUntraced(function* (
       triggerId: string,
       from: number,
       to: number,
-      events: ReadonlyArray<Taken>,
-      notStarted: (event: Taken) => Effect.Effect<void>,
+      events: ReadonlyArray<EventOutcome>,
+      notStarted: (event: EventOutcome) => Effect.Effect<void>,
     ) {
       const at = yield* nowIso;
       yield* sql.withTransaction(
@@ -461,7 +461,7 @@ export const make = Effect.fn("WorkflowEventLog.make")(function* () {
       triggerId: string,
       batch: Batch,
       detail: string,
-      notStarted: (event: Taken) => Effect.Effect<void>,
+      notStarted: (event: EventOutcome) => Effect.Effect<void>,
     ) {
       const at = yield* nowIso;
       yield* sql.withTransaction(
@@ -477,7 +477,9 @@ export const make = Effect.fn("WorkflowEventLog.make")(function* () {
       );
     }),
 
-    after: Effect.fnUntraced(function* (event: EventRow): Effect.fn.Return<LookFrom, never> {
+    lookFromAfter: Effect.fnUntraced(function* (
+      event: EventRow,
+    ): Effect.fn.Return<LookFrom, never> {
       if (event.type === "workflow.run_ended") return { log: event.sequence, events: event.seq };
       const [row] = yield* sql<{ seq: number }>`
         SELECT COALESCE(MAX(seq), 0) AS seq FROM workflow_events
@@ -486,7 +488,7 @@ export const make = Effect.fn("WorkflowEventLog.make")(function* () {
       return { log: event.sequence, events: Number(row!.seq) };
     }),
 
-    ahead: Effect.fnUntraced(function* (runId: string, past: number) {
+    unseenByRun: Effect.fnUntraced(function* (runId: string, past: number) {
       return (yield* sql<EventRow>`
         SELECT e.* FROM workflow_runs r
         JOIN workflow_events e ON e.seq > ${past} AND CASE e.type

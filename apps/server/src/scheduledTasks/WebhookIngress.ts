@@ -71,6 +71,7 @@ export interface AdmittedWebhookDelivery extends WebhookDelivery {
    * transaction that stores the outcome, and roll back when it is false: another attempt was first.
    */
   readonly claim: (runId?: string) => Effect.Effect<boolean, WebhookIngressError>;
+  /** Claims it and stores `outcome` in one commit. False, storing nothing, as for `claim`. */
   readonly settle: <E>(
     outcome: Effect.Effect<void, E>,
     runId?: string,
@@ -84,6 +85,7 @@ export interface WebhookHook<E> {
   readonly token: string;
   readonly enabled: boolean;
   readonly signature: ScheduledTaskWebhookSignature | null;
+  /** Null when none is set, which refuses the delivery. */
   readonly secret: Effect.Effect<string | null, E>;
   readonly maxAgeMinutes: number | null;
   readonly log: (
@@ -161,6 +163,11 @@ type PerMinute = ReturnType<typeof perMinute>;
 export class WebhookIngress extends Context.Service<
   WebhookIngress,
   {
+    /**
+     * Checks a request to a hook: policy, hook and token, an earlier attempt, the flood limit, off,
+     * the signature over the raw bytes, age. Only then does the hook's own code see it. The result
+     * is given once its outcome is stored.
+     */
     readonly receive: <E>(
       request: WebhookTriggerRequest,
       find: Effect.Effect<Option.Option<WebhookHook<E>>, E>,

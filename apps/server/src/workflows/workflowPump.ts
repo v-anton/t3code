@@ -20,7 +20,7 @@ import {
   isGap,
   type LookFrom,
   make as makeEventLog,
-  type Taken,
+  type EventOutcome,
 } from "./WorkflowEventLog.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 
@@ -45,6 +45,7 @@ const canMiss = ({ types }: EventFilter) => types.some((type) => type !== "workf
 
 export const make = Effect.fn("WorkflowPump.make")(function* (options: {
   readonly listening: ReadonlyArray<Listening>;
+  /** The versions this engine can go on with; a run of another holds nothing back. */
   readonly tags: ReadonlyArray<string>;
   readonly start: (
     workflow: string,
@@ -81,7 +82,7 @@ export const make = Effect.fn("WorkflowPump.make")(function* (options: {
 
   const notStarted =
     ({ id, definition }: Listening) =>
-    ({ event, outcome, detail = GAP }: Taken) =>
+    ({ event, outcome, detail = GAP }: EventOutcome) =>
       options.notStarted(definition, {
         idempotencyKey: `trigger:${id}:${event.event_id}`,
         title:
@@ -100,20 +101,20 @@ export const make = Effect.fn("WorkflowPump.make")(function* (options: {
       const { from, rows } = yield* log.unread(id);
       const last = rows.at(-1);
       if (last === undefined) return;
-      const taken: Array<Taken> = [];
+      const outcomes: Array<EventOutcome> = [];
       for (const event of rows) {
         if (isGap(event)) {
-          if (canMiss(trigger.filter)) taken.push({ event, outcome: "gap" });
+          if (canMiss(trigger.filter)) outcomes.push({ event, outcome: "gap" });
         } else if (yield* matches(event, trigger.filter)) {
           const hop = hopTo(store.environmentId, definition.name, causeOf(event.cause_json));
-          taken.push(
+          outcomes.push(
             "refused" in hop
               ? { event, outcome: "refused", detail: hop.refused }
               : { event, outcome: "pending" },
           );
         }
       }
-      yield* log.taken(id, from, last.seq, taken, notStarted(listening));
+      yield* log.recordOutcomes(id, from, last.seq, outcomes, notStarted(listening));
     }
   });
 
@@ -137,7 +138,7 @@ export const make = Effect.fn("WorkflowPump.make")(function* (options: {
         idempotencyKey: batch.key,
         title: `${definition.name} on ${newest.type}`,
         cause: hop.cause,
-        from: yield* log.after(newest),
+        from: yield* log.lookFromAfter(newest),
       })
       .pipe(
         Effect.flatMap(({ runId }) =>
@@ -165,7 +166,7 @@ export const make = Effect.fn("WorkflowPump.make")(function* (options: {
   });
   const wakeWait = Effect.fnUntraced(function* (wait: WorkflowStore.WaitRow, filter: EventFilter) {
     while (true) {
-      const rows = yield* log.ahead(wait.run_id, lookedTo.get(wait.token) ?? 0);
+      const rows = yield* log.unseenByRun(wait.run_id, lookedTo.get(wait.token) ?? 0);
       const last = rows.at(-1);
       if (last === undefined) return;
       for (const row of rows) {
@@ -193,7 +194,7 @@ export const make = Effect.fn("WorkflowPump.make")(function* (options: {
   return {
     wanted: () => waiting || options.listening.length > 0,
     look: Effect.gen(function* () {
-      if (options.listening.length === 0 && (yield* log.passedOver)) return;
+      if (options.listening.length === 0 && (yield* log.skipToHeadIfIdle)) return;
       while (yield* log.copy());
       for (const listening of options.listening) {
         yield* Effect.gen(function* () {

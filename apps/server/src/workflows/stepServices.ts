@@ -148,8 +148,8 @@ export class StepCalls extends Context.Service<
   StepCalls,
   {
     readonly next: (kind: string) => string;
-    /** Keeps that the run is behind this message or thread. For before either is there. */
-    readonly behind: (id: string) => Effect.Effect<void>;
+    /** Called before the message or thread `id` exists, so a crash cannot lose what caused it. */
+    readonly recordCause: (id: string) => Effect.Effect<void>;
   }
 >()("t3/workflows/stepServices/StepCalls") {}
 
@@ -284,7 +284,7 @@ export const forStep = (
   };
   return Context.make(KeyValues, keyValues).pipe(
     Context.merge(reached),
-    Context.add(StepCalls, { next, behind: (id) => store.messageSending(runId, id) }),
+    Context.add(StepCalls, { next, recordCause: (id) => store.messageSending(runId, id) }),
     Context.merge(stepReferences(store, runId, name)),
     Context.add(
       Signals,
