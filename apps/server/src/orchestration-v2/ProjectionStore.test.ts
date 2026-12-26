@@ -5016,13 +5016,35 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       yield* work("moved", "before", [{ minute: 1 }], { worktreePath: "/live/after" });
       yield* work("restored", "restored", [{ minute: 1 }, { minute: 2, status: "stale" }]);
       yield* work("kept", "kept", [{ minute: 1 }, { minute: 2, status: "stale", filesKept: true }]);
-      yield* work(
+      yield* work("failed", "failed", [{ minute: 1 }, { minute: 2, status: "error" }]);
+      yield* sql`INSERT INTO task_folders
+        (root, real_root, project_id, project_root, anchor, project_path, project_is_worktree, created_at)
+        VALUES ('/live/task', '/live/task', 'live', '/live', '/live', '/live/task/app', 1, ${iso(0)})`;
+      const task = yield* work(
         "task",
-        "task",
+        "task/app",
         [{ minute: 1 }],
         {},
-        { cwd: "/live/task/one", repositoryPath: "one" },
+        { cwd: "/live/task/library", repositoryPath: "/live/library" },
       );
+      yield* work(
+        "left",
+        "elsewhere",
+        [{ minute: 1 }],
+        {},
+        { cwd: "/live/left/library", repositoryPath: "/live/library" },
+      );
+      const rooted = yield* work(
+        "rooted",
+        "unused",
+        [{ minute: 1 }],
+        { worktreePath: null },
+        { cwd: "/live/library", repositoryPath: "/live/library" },
+      );
+      yield* sql`INSERT INTO projection_projects
+        (project_id, title, workspace_root, scripts_json, created_at, updated_at, tracked_folders_json)
+        VALUES (${`project:${rooted}`}, 'Tracks', '/live/app', '[]', ${iso(0)}, ${iso(0)},
+          '[{"path":"/live/library","name":"library"}]')`;
       yield* work("fork", "fork", [{ minute: 3 }], {
         lineage: lineage(main, false),
         forkedFrom: { type: "run", threadId: main, runId },
@@ -5034,23 +5056,33 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       assert.deepEqual(
         live.map(({ cwd, ref, capturedAt }) => ({ cwd, ref, capturedAt })),
         [
+          // Its newest capture failed, so nothing shows what the folder holds.
+          { cwd: "/live/failed", ref: null, capturedAt: iso(2) },
           { cwd: "/live/fork", ref: CheckpointRef.make("fork@3"), capturedAt: iso(3) },
           // Nothing shows what a rewind that kept the files left in the folder.
           { cwd: "/live/kept", ref: null, capturedAt: iso(2) },
+          { cwd: "/live/library", ref: CheckpointRef.make("rooted@1"), capturedAt: iso(1) },
           { cwd: "/live/restored", ref: CheckpointRef.make("restored@1"), capturedAt: iso(1) },
           { cwd: "/live/shared", ref: CheckpointRef.make("done@6"), capturedAt: iso(6) },
-          { cwd: "/live/task/one", ref: CheckpointRef.make("task@1"), capturedAt: iso(1) },
+          { cwd: "/live/task/library", ref: CheckpointRef.make("task@1"), capturedAt: iso(1) },
         ],
       );
       const folder = (cwd: string) => live.find((checkout) => checkout.cwd === cwd);
       assert.deepEqual(folder("/live/shared")?.threadIds, [main, side]);
-      assert.deepEqual(folder("/live/task/one")?.folders, ["/live/task/one", "/live/task"]);
+      assert.deepEqual(folder("/live/task/library"), {
+        cwd: "/live/task/library",
+        repositoryFolder: "/live/library",
+        folders: ["/live/task/library", "/live/task/app"],
+        threadIds: [task],
+        threadCount: 1,
+        capturedAt: iso(1),
+        ref: CheckpointRef.make("task@1"),
+      });
       assert.deepEqual(
         forkOrigins.filter(({ cwd }) => cwd === "/live/fork"),
         [
           {
             cwd: "/live/fork",
-            sourceCwd: "/live/shared",
             scopeId: CheckpointScopeId.make("scope:live:fork"),
             snapshot: runId,
             capturedAt: iso(1),

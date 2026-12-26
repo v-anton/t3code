@@ -411,6 +411,7 @@ export interface RestoreIsolationThread {
 
 const LiveCheckoutRow = Schema.Struct({
   cwd: Schema.String,
+  repository_folder: Schema.NullOr(Schema.String),
   thread_folder: Schema.NullOr(Schema.String),
   thread_id: ThreadId,
   live: Schema.BooleanFromBit,
@@ -423,7 +424,6 @@ const decodeLiveCheckoutRows = Schema.decodeUnknownEffect(Schema.Array(LiveCheck
 const ForkOriginRow = Schema.Struct({
   scope_id: CheckpointScopeId,
   cwd: Schema.String,
-  source_cwd: Schema.String,
   snapshot: Schema.String,
   captured_at: Schema.NullOr(Schema.String),
 });
@@ -432,6 +432,8 @@ const decodeForkOriginRows = Schema.decodeUnknownEffect(Schema.Array(ForkOriginR
 /** A folder where a thread that is not settled, archived or deleted still works. */
 export interface LiveCheckout {
   readonly cwd: string;
+  /** Where its project keeps the same repository. */
+  readonly repositoryFolder: string | null;
   /** `cwd`, and for a repository inside a task folder that folder too: its threads work there. */
   readonly folders: ReadonlyArray<string>;
   /** Its first live threads: subagents and side chats last, then newest snapshot first. */
@@ -439,22 +441,27 @@ export interface LiveCheckout {
   readonly threadCount: number;
   /**
    * The folder's newest snapshot, whoever's turn took it. No `ref` when none shows what the folder
-   * holds: nothing was captured, or a rewind discarded the newest one and kept its files.
+   * holds: nothing was captured, the newest capture failed, or a rewind discarded it and kept its
+   * files.
    */
   readonly capturedAt: string | null;
   readonly ref: CheckpointRef | null;
 }
 
-/** Where a worktree made for a fork got its files. */
+/** The snapshot a worktree made for a fork got its files from. */
 export interface ForkOrigin {
   readonly cwd: string;
-  readonly sourceCwd: string;
   /** The fork's root scope, whose fork-point ref names the snapshot it started from. */
   readonly scopeId: CheckpointScopeId;
   /** The run that snapshot was taken after, or the source thread for the one before its first run. */
   readonly snapshot: string;
   /** Null once the source thread was rewound to before it. */
   readonly capturedAt: string | null;
+}
+
+export interface LiveCheckouts {
+  readonly checkouts: ReadonlyArray<LiveCheckout>;
+  readonly forkOrigins: ReadonlyArray<ForkOrigin>;
 }
 
 export interface ProjectionCheckpointRefresh {
@@ -1341,13 +1348,9 @@ export interface ProjectionStoreV2Shape {
     ProjectionStoreV2Error
   >;
   /** Every folder a live thread works in, tracked repositories included, with its newest snapshot. */
-  readonly getLiveCheckouts: (threadLimit: number) => Effect.Effect<
-    {
-      readonly checkouts: ReadonlyArray<LiveCheckout>;
-      readonly forkOrigins: ReadonlyArray<ForkOrigin>;
-    },
-    ProjectionStoreV2Error
-  >;
+  readonly getLiveCheckouts: (
+    threadLimit: number,
+  ) => Effect.Effect<LiveCheckouts, ProjectionStoreV2Error>;
   /**
    * Every nondeleted thread for restore checks, active first in shell order, plus full shells
    * of the other threads whose stored worktree path equals `worktreePath` exactly.
@@ -15104,38 +15107,59 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.mapError(shellSnapshotReadError),
       );
 
+    /** Whether a folder is another one or inside it, with either platform's separator. */
+    const isWithin = (folder: string, outer: string) =>
+      sql.literal(
+        `(${folder} = ${outer} OR substr(${folder}, 1, length(${outer}) + 1) IN (${outer} || '/', ${outer} || '\\'))`,
+      );
+
     const getLiveCheckouts = Effect.fn("ProjectionStore.getLiveCheckouts")(function* (
       threadLimit: number,
     ) {
       const rows = yield* sql`
-          WITH scopes AS MATERIALIZED (
+          WITH located AS (
             SELECT s.scope_id, s.thread_id, json_extract(s.payload_json, '$.cwd') AS cwd,
+              json_extract(s.payload_json, '$.repositoryPath') AS repository_path,
+              json_extract(t.payload_json, '$.worktreePath') AS worktree_path,
               coalesce(json_extract(t.payload_json, '$.worktreePath'), p.workspace_root)
                 AS thread_folder,
+              p.workspace_root, p.tracked_folders_json,
               t.archived_at IS NULL
-                AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
-                -- A thread that moved keeps its old folder here until its next turn.
-                AND (json_extract(s.payload_json, '$.repositoryPath') IS NOT NULL
-                  OR json_extract(s.payload_json, '$.cwd') IS coalesce(
-                    json_extract(t.payload_json, '$.worktreePath'), p.workspace_root)) AS live,
+                AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled' AS working,
               json_extract(t.payload_json, '$.lineage.relationshipToParent') IS 'subagent'
                 OR json_extract(t.payload_json, '$.lineage.sideChat') IS 1 AS hidden
             FROM orchestration_v2_projection_checkpoint_scopes s
             JOIN orchestration_v2_projection_threads t
               ON t.thread_id = s.thread_id AND t.deleted_at IS NULL
             LEFT JOIN projection_projects p ON p.project_id = t.project_id
+          ), scopes AS MATERIALIZED (
+            -- A thread that moved keeps the scopes of the folders it left.
+            SELECT s.*, s.working AND CASE
+                WHEN s.repository_path IS NULL THEN s.cwd IS s.thread_folder
+                ELSE (${isWithin("s.cwd", "s.thread_folder")}
+                  -- A task folder, or a project, can hold repositories beside the thread's folder.
+                  OR EXISTS (
+                    SELECT 1 FROM task_folders f
+                    WHERE (${isWithin("s.worktree_path", "f.root")}
+                        OR ${isWithin("s.worktree_path", "f.real_root")})
+                      AND (${isWithin("s.cwd", "f.root")} OR ${isWithin("s.cwd", "f.real_root")}))
+                  OR (s.worktree_path IS NULL AND EXISTS (
+                    SELECT 1 FROM json_each(s.tracked_folders_json) f
+                    WHERE ${isWithin("s.cwd", "json_extract(f.value, '$.path')")}))
+                ) IS TRUE END AS live
+            FROM located s
           ), newest AS MATERIALIZED (
             SELECT s.*, (
               SELECT c.checkpoint_id FROM orchestration_v2_projection_checkpoints c
               WHERE c.scope_id = s.scope_id
-                AND (c.status = 'ready'
+                AND (c.status IN ('ready', 'error')
                   OR (c.status = 'stale' AND json_extract(c.payload_json, '$.filesKept') IS 1))
               ORDER BY c.captured_at DESC, c.ordinal_within_scope DESC LIMIT 1
             ) AS checkpoint_id
             FROM scopes s WHERE s.cwd IN (SELECT cwd FROM scopes WHERE live)
           ), ranked AS (
-            SELECT n.cwd, n.thread_folder, n.thread_id, n.live, n.checkpoint_id, c.status,
-              c.captured_at,
+            SELECT n.cwd, coalesce(n.repository_path, n.workspace_root) AS repository_folder,
+              n.thread_folder, n.thread_id, n.live, n.checkpoint_id, c.status, c.captured_at,
               ROW_NUMBER() OVER (
                 PARTITION BY n.cwd ORDER BY c.captured_at DESC, c.ordinal_within_scope DESC
               ) = 1 AS newest,
@@ -15147,8 +15171,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             LEFT JOIN orchestration_v2_projection_checkpoints c
               ON c.checkpoint_id = n.checkpoint_id
           )
-          SELECT r.cwd, r.thread_folder, r.thread_id, r.live, r.newest, r.thread_count,
-            r.captured_at,
+          SELECT r.cwd, r.repository_folder, r.thread_folder, r.thread_id, r.live, r.newest,
+            r.thread_count, r.captured_at,
             CASE WHEN r.newest AND r.status = 'ready' THEN (
               SELECT json_extract(c.payload_json, '$.ref')
               FROM orchestration_v2_projection_checkpoints c
@@ -15161,8 +15185,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       const forks = yield* sql`
           SELECT s.scope_id, c.captured_at,
             json_extract(f.payload_json, '$.worktreePath') AS cwd,
-            coalesce(json_extract(source.payload_json, '$.worktreePath'), p.workspace_root)
-              AS source_cwd,
             coalesce(json_extract(f.payload_json, '$.forkedFrom.runId'), source.thread_id)
               AS snapshot
           FROM orchestration_v2_projection_threads f
@@ -15170,7 +15192,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             AND json_extract(s.payload_json, '$.repositoryPath') IS NULL
           JOIN orchestration_v2_projection_threads source
             ON source.thread_id = json_extract(f.payload_json, '$.lineage.parentThreadId')
-          JOIN projection_projects p ON p.project_id = source.project_id
           JOIN orchestration_v2_projection_checkpoint_scopes source_scope
             ON source_scope.thread_id = source.thread_id
             AND json_extract(source_scope.payload_json, '$.repositoryPath') IS NULL
@@ -15190,6 +15211,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           const live = group.filter((row) => row.live);
           return {
             cwd,
+            repositoryFolder: live[0]?.repository_folder ?? null,
             folders: [...new Set([cwd, ...live.map((row) => row.thread_folder ?? cwd)])],
             threadIds: [...new Set(live.map((row) => row.thread_id))],
             threadCount: group[0]!.thread_count,
@@ -15199,7 +15221,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         }),
         forkOrigins: forks.map((row): ForkOrigin => ({
           cwd: row.cwd,
-          sourceCwd: row.source_cwd,
           scopeId: row.scope_id,
           snapshot: row.snapshot,
           capturedAt: row.captured_at,
