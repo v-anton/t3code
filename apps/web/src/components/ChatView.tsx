@@ -3577,7 +3577,7 @@ export default function ChatView(props: ChatViewProps) {
   const canForkInView = !embedded || sideThreadKind === "side-chat";
   const forkContext = {
     config: serverConfig,
-    isGitRepo: knownIsGitRepo,
+    isGitRepo: activeThread?.worktreePath === null ? knownIsGitRepo : undefined,
     project: activeProject,
     checkpointScopes,
   };

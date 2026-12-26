@@ -47,6 +47,7 @@ export function forkWorkspaceChoices(input: {
       }
     | null
     | undefined;
+  /** The project folder's. A deleted worktree reads as no repository, so its status says nothing. */
   readonly isGitRepo: boolean | undefined;
   readonly project:
     | (Parameters<typeof isScratchProject>[0] & {
@@ -69,8 +70,7 @@ export function forkWorkspaceChoices(input: {
   if (
     source == null ||
     (config != null && config.environment.capabilities.isolatedThreadForks !== true) ||
-    // The folder of a deleted worktree reads as no repository too.
-    (input.isGitRepo === false && source.worktreePath === null) ||
+    input.isGitRepo === false ||
     (project != null && isScratchProject(project, config?.scratchWorkspaceRoot)) ||
     (project?.trackedFolders?.length ?? 0) > 0 ||
     input.checkpointScopes?.some(isRepositoryCheckpointScope) === true ||
@@ -107,7 +107,7 @@ export function readForkWorkspaceChoices(
   if (thread === null) return ["shared"];
   const config = registry.get(atoms.configValueAtom(environmentId));
   const project = registry.get(atoms.projectAtom({ environmentId, projectId: thread.projectId }));
-  const cwd = thread.worktreePath ?? project?.workspaceRoot;
+  const cwd = thread.worktreePath === null ? project?.workspaceRoot : undefined;
   const status = cwd
     ? registry.get(atoms.vcsStatusAtom({ environmentId, input: { cwd } }))
     : undefined;
