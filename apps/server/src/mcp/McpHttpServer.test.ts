@@ -1397,7 +1397,8 @@ it.effect("offers agent feedback tools only while the setting is on, to every cl
           Layer.succeed(
             Feedback.FeedbackService,
             Feedback.FeedbackService.of({
-              submit: () => Effect.die("unused feedback"),
+              submit: () => Effect.succeed({ status: "awaiting_approval", note: "Asked" }),
+              asksUser: () => Effect.succeed(true),
             }),
           ),
         ),

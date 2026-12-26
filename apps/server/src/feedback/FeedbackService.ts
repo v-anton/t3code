@@ -68,6 +68,14 @@ export class FeedbackService extends Context.Service<
       | FeedbackLimitError
       | FeedbackStorageError
     >;
+    /** Whether the user is asked before this report goes, or why it may not go at all. */
+    readonly asksUser: (
+      input: Pick<FeedbackInput, "userRequested">,
+      caller: FeedbackCaller,
+    ) => Effect.Effect<
+      boolean,
+      FeedbackOffError | FeedbackNotRequestedError | FeedbackApprovalError | FeedbackStorageError
+    >;
   }
 >()("t3/feedback/FeedbackService") {}
 
@@ -85,23 +93,36 @@ const make = Effect.fn("FeedbackService.make")(function* (
   const store = yield* Store.FeedbackStore;
   const failures = yield* ToolFailures.ToolFailures;
 
-  const submit = Effect.fn("FeedbackService.submit")(function* (
-    input: FeedbackInput,
+  const admit = Effect.fn("FeedbackService.admit")(function* (
+    { userRequested }: Pick<FeedbackInput, "userRequested">,
     caller: FeedbackCaller,
   ) {
     const { agentFeedback } = yield* settings.getSettings.pipe(Effect.mapError(storageError));
     // Early, so a refused report shows no card; storing applies the rule again under the lock.
-    yield* Store.allowedBy(agentFeedback.mode, input.userRequested, caller.source);
-    const subject = resolveFeedbackSubject(input.subject, mcpToolNames());
-    if (input.userRequested && caller.threadId === undefined) {
-      return yield* new FeedbackApprovalError({});
-    }
-
+    yield* Store.allowedBy(agentFeedback.mode, userRequested, caller.source);
+    const { threadId } = caller;
     const thread =
-      caller.threadId === undefined
+      threadId === undefined
         ? undefined
-        : ((yield* threads.getThreadShell(caller.threadId).pipe(Effect.mapError(storageError))) ??
+        : ((yield* threads.getThreadShell(threadId).pipe(Effect.mapError(storageError))) ??
           undefined);
+    const runId = thread?.activeRunId ?? null;
+    if (!userRequested) return { thread, runId, card: undefined };
+    if (threadId === undefined || runId === null) return yield* new FeedbackApprovalError({});
+    const { runs } = yield* threads
+      .getThreadRecords(threadId, ["runs"], { runIds: [runId] })
+      .pipe(Effect.mapError(storageError));
+    const nodeId = runs.find((candidate) => candidate.id === runId)?.rootNodeId ?? null;
+    if (nodeId === null) return yield* new FeedbackApprovalError({});
+    return { thread, runId, card: { threadId, runId, nodeId } };
+  });
+
+  const submit = Effect.fn("FeedbackService.submit")(function* (
+    input: FeedbackInput,
+    caller: FeedbackCaller,
+  ) {
+    const { thread, runId, card } = yield* admit(input, caller);
+    const subject = resolveFeedbackSubject(input.subject, mcpToolNames());
     const project =
       thread === undefined
         ? undefined
@@ -135,9 +156,8 @@ const make = Effect.fn("FeedbackService.make")(function* (
       workaround: scrubFeedback(input.workaround, sensitive),
     };
     const id = yield* random.uuidV7();
-    const runId = thread?.activeRunId ?? null;
     const providerList = yield* providers.getProviders;
-    if (!input.userRequested) {
+    if (card === undefined) {
       return yield* store.store({
         id,
         preview: { ...fields, trace: null },
@@ -155,14 +175,7 @@ const make = Effect.fn("FeedbackService.make")(function* (
       });
     }
 
-    const threadId = caller.threadId!;
-    const run =
-      runId === null
-        ? undefined
-        : (yield* threads
-            .getThreadRecords(threadId, ["runs"], { runIds: [runId] })
-            .pipe(Effect.mapError(storageError))).runs.find((candidate) => candidate.id === runId);
-    if (run === undefined || run.rootNodeId === null) return yield* new FeedbackApprovalError({});
+    const { threadId } = card;
     // Both traces are built now, so the card shows exactly what each choice sends.
     const traces = yield* Effect.gen(function* () {
       // Records cannot filter on started, so widen past the unstarted (queued) runs the last
@@ -194,22 +207,23 @@ const make = Effect.fn("FeedbackService.make")(function* (
           driverOf: (candidate) =>
             providerList.find((provider) => provider.instanceId === candidate.providerInstanceId)
               ?.driver,
-          submittingRunId: run.id,
+          submittingRunId: card.runId,
         });
       return { outline: build(false), conversation: build(true) };
     }).pipe(Effect.mapError(storageError));
     yield* store.showCard({
       reportId: id,
-      threadId,
-      runId: run.id,
-      nodeId: run.rootNodeId,
+      ...card,
       preview: { ...fields, trace: traces.outline },
       conversationTrace: traces.conversation.textTurns > 0 ? traces.conversation : null,
     });
     return { status: "awaiting_approval", note: FEEDBACK_AWAITING_APPROVAL_NOTE } as const;
   });
 
-  return FeedbackService.of({ submit });
+  const asksUser: FeedbackService["Service"]["asksUser"] = (input, caller) =>
+    Effect.map(admit(input, caller), ({ card }) => card !== undefined);
+
+  return FeedbackService.of({ submit, asksUser });
 });
 
 export const layer = (mcpToolNames: () => ReadonlyArray<string>) =>

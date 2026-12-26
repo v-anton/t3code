@@ -858,7 +858,9 @@ it.effect("naming a machine that is already linked returns the link at once, wit
     Effect.gen(function* () {
       yield* seedThread(a);
       const pairing = yield* b.auth.issuePairingCredential();
+      expect(yield* a.requests.asksUser(box.environmentId)).toBe(true);
       yield* a.links.link({ url: b.url, pairingCode: pairing.credential, access: "auto" });
+      expect(yield* a.requests.asksUser(box.environmentId)).toBe(false);
       const asked = yield* a.call({ environmentId: box.environmentId });
       expect(asked.structuredContent).toEqual({
         status: "linked",

@@ -240,12 +240,21 @@ const handlers = {
     ),
     ({ scheduledTaskId }) => editsScheduledTask(scheduledTaskId),
   ),
-  request_secret: McpToolAccess.actsAsCaller("own-thread", (input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      return yield* service.requestSecret(scope, input);
-    }),
+  request_secret: McpToolAccess.withFacts(
+    McpToolAccess.actsAsCaller("own-thread", (input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        return yield* service.requestSecret(scope, input);
+      }),
+    ),
+    // A pasted value is saved without a card.
+    ({ value }) =>
+      Effect.succeed(
+        value === undefined
+          ? { approval: "T3 Code asks the user for the secret in a card, and they can decline." }
+          : {},
+      ),
   ),
   create_threads: McpToolAccess.withFacts(
     McpToolAccess.actsAsCaller("start-work", (input) =>
@@ -373,7 +382,7 @@ const handlers = {
     () =>
       readCaller().pipe(
         Effect.flatMap((caller) => assertNotLinked(caller, "move to another machine")),
-        Effect.as({}),
+        Effect.as({ approval: "T3 Code moves the thread only if the user agrees in a card." }),
       ),
   ),
   t3_environment_links: McpToolAccess.withFacts(
@@ -394,12 +403,28 @@ const handlers = {
   ),
   // A link lets every agent here reach the other environment, so it is an
   // environment setting: full access, and never for linked work.
-  t3_environment_link: McpToolAccess.writesEnvironment((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const requests = yield* PeerLinkRequests.PeerLinkRequests;
-      return yield* requests.request(scope, input);
-    }),
+  t3_environment_link: McpToolAccess.withFacts(
+    McpToolAccess.writesEnvironment((input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const requests = yield* PeerLinkRequests.PeerLinkRequests;
+        return yield* requests.request(scope, input);
+      }),
+    ),
+    ({ environmentId }) =>
+      Effect.gen(function* () {
+        const requests = yield* PeerLinkRequests.PeerLinkRequests;
+        const asks = yield* requests
+          .asksUser(environmentId)
+          .pipe(
+            Effect.mapError(
+              ({ message }) => new OrchestratorMcpFailure({ code: "orchestration_error", message }),
+            ),
+          );
+        return asks
+          ? { approval: "T3 Code links the machine only if the user agrees in a card." }
+          : {};
+      }),
   ),
   t3_environment_unlink: McpToolAccess.writesEnvironment(({ environmentId }) =>
     Effect.gen(function* () {

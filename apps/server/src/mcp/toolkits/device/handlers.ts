@@ -514,5 +514,5 @@ export const layerStandard = McpToolAccess.toLayer("devices", DeviceStandardTool
 });
 
 export const layerScreenshot = McpToolAccess.toLayer("devices", DeviceScreenshotToolkit, {
-  device_screenshot,
+  device_screenshot: McpToolAccess.withFacts(device_screenshot, () => switchedOn(false)),
 });

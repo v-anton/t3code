@@ -80,7 +80,7 @@ export const DeviceScreenshotTool = Tool.make("device_screenshot", {
   parameters: DeviceToolTargetInput,
   success: DeviceToolScreenshotResult,
   failure: DeviceToolFailure,
-  dependencies,
+  dependencies: [...dependencies, ServerSettings.ServerSettingsService],
 })
   .annotate(Tool.Title, "Screenshot device")
   .annotate(Tool.Readonly, true)
