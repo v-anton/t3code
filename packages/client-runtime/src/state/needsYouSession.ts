@@ -11,7 +11,7 @@ import { compareNeedsYouEntries, type NeedsYouBody, type NeedsYouEntry } from ".
  * How long answers are ignored once focus moves by itself or a request comes on screen. A second
  * press lands within this time on a request nobody has read yet.
  */
-export const NEEDS_YOU_SETTLE_MS = 500;
+const NEEDS_YOU_SETTLE_MS = 500;
 
 /** One opening of the queue: where the focus is, and what became of each answer. */
 export interface NeedsYouSession {
