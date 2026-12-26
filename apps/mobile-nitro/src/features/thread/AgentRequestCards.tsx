@@ -407,7 +407,7 @@ function PendingSecretRequest(props: {
           }}
         />
       )}
-      <RequestError message={error} />
+      {host?.status === "gone" ? null : <RequestError message={error} />}
       {source === null ? (
         <Button
           label={multiple ? m(msg("Enter values securely")) : m(msg("Enter securely"))}

@@ -80,7 +80,8 @@ const NO_COMMANDS: ReadonlyArray<HardwareKeyboardCommand> = [];
 
 /** Everything that waits on the user, and the request they opened from it. */
 export function NeedsYouScreen() {
-  const params = useRoute().params as DetailRoutes["NeedsYou"];
+  const route = useRoute();
+  const params = route.params as DetailRoutes["NeedsYou"];
   const m = useMessages();
   const theme = useTheme();
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
@@ -230,8 +231,9 @@ export function NeedsYouScreen() {
   const showsKeys = usesKeys && focused !== null;
   const paddingBottom = showsKeys ? 24 : listPadding;
   const requestWidth = Math.min(REQUEST_MAX_WIDTH, beside ? width - listWidth : width);
-  // The first page beside the sidebar has no Back of its own on Android.
-  const drawsBack = Platform.OS === "android" && covers && splitExpanded;
+  // Android's bar has a Back of its own on any page but the first beside the sidebar.
+  const isFirstDetail = navigation.getState().routes[1]?.key === route.key;
+  const drawsBack = Platform.OS === "android" && covers && splitExpanded && isFirstDetail;
   return (
     <View layout={{ flex: 1 }} style={{ background: theme.screen }}>
       <NavigationBar
