@@ -480,6 +480,7 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
 
       // agy would let ~/.agents/skills win a name both declare, whatever the folders are called.
       const sharedSkills = path.join(userHome, ".agents", "skills");
+      const sharedSkillsJson = path.join(profileDirectory, "config", "t3-agents-skills.json");
       for (const [folder, name] of [
         [path.join(configSkills, "review"), "review"],
         [path.join(sharedSkills, "my-review"), "review"],
@@ -490,12 +491,11 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       }
       yield* prepareAntigravityProfile({ profileDirectory, userHome });
       expect(decodeJson(yield* fs.readFileString(profileSkillsJson))).toEqual({
-        inherits: [{ path: userSkillsJson }],
-        entries: [
-          { path: configSkills },
-          { path: cliSkills },
-          { path: sharedSkills, exclude: ["my-review"] },
-        ],
+        inherits: [{ path: userSkillsJson }, { path: sharedSkillsJson }],
+        entries: [{ path: configSkills }, { path: cliSkills }],
+      });
+      expect(decodeJson(yield* fs.readFileString(sharedSkillsJson))).toEqual({
+        entries: [{ path: sharedSkills, exclude: ["my-review"] }],
       });
 
       yield* fs.remove(path.join(userHome, ".gemini"), { recursive: true });

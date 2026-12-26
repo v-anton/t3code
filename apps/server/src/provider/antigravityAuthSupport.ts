@@ -22,6 +22,7 @@ import * as AcpErrors from "effect-acp/errors";
 import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import {
+  antigravitySharedSkillsConfig,
   antigravitySharedSkillsEntry,
   antigravityUserSkillDirectories,
   resolveAntigravityUserHome,
@@ -365,18 +366,26 @@ const isSymlink = (fs: FileSystem.FileSystem, filePath: string) =>
   );
 
 const ProfileSkillsConfigPath = Schema.Struct({ path: Schema.String });
-const ProfileSkillsConfigEntry = Schema.Struct({
-  path: Schema.String,
-  exclude: Schema.optional(Schema.Array(Schema.String)),
-});
 const ProfileSkillsConfigJson = Schema.fromJsonString(
   Schema.Struct({
     inherits: Schema.optional(Schema.Array(ProfileSkillsConfigPath)),
-    entries: Schema.optional(Schema.Array(ProfileSkillsConfigEntry)),
+    entries: Schema.optional(Schema.Array(ProfileSkillsConfigPath)),
   }),
 );
 const decodeProfileSkillsConfig = Schema.decodeUnknownOption(ProfileSkillsConfigJson);
 const encodeProfileSkillsConfig = Schema.encodeSync(ProfileSkillsConfigJson);
+const encodeSharedSkillsConfig = Schema.encodeSync(
+  Schema.fromJsonString(
+    Schema.Struct({
+      entries: Schema.Array(
+        Schema.Struct({
+          path: Schema.String,
+          exclude: Schema.optional(Schema.Array(Schema.String)),
+        }),
+      ),
+    }),
+  ),
+);
 
 /**
  * agy counts each skill's configured path against its skill-list budget, so linking ~/.gemini's
@@ -398,6 +407,8 @@ const syncAntigravityUserSkillsConfig = Effect.fn("syncAntigravityUserSkillsConf
     const userSkillDirectories = antigravityUserSkillDirectories(path, userGemini);
     const userSkillsJson = path.join(userGemini, "config", "skills.json");
     const profileSkillsJson = path.join(input.profileDirectory, "config", "skills.json");
+    // Its own file: in skills.json, a user's edit to `exclude` would look like T3's.
+    const sharedSkillsJson = antigravitySharedSkillsConfig(path, input.profileDirectory);
     const isType = (target: string, type: FileSystem.File.Type) =>
       fs.stat(target).pipe(
         Effect.map((info) => info.type === type),
@@ -406,7 +417,7 @@ const syncAntigravityUserSkillsConfig = Effect.fn("syncAntigravityUserSkillsConf
 
     return yield* Effect.gen(function* () {
       if (yield* isSymlink(fs, path.dirname(profileSkillsJson))) return "profile-owned" as const;
-      const entries: Array<typeof ProfileSkillsConfigEntry.Type> = [];
+      const entries: Array<{ readonly path: string }> = [];
       for (const directory of userSkillDirectories) {
         if (yield* isType(directory, "Directory")) entries.push({ path: directory });
       }
@@ -418,8 +429,10 @@ const syncAntigravityUserSkillsConfig = Effect.fn("syncAntigravityUserSkillsConf
             }).pipe(Effect.as(undefined)),
         }),
       );
-      if (sharedEntry !== undefined) entries.push(sharedEntry);
-      const inherits = (yield* isType(userSkillsJson, "File")) ? [{ path: userSkillsJson }] : [];
+      const inherits = [
+        ...((yield* isType(userSkillsJson, "File")) ? [{ path: userSkillsJson }] : []),
+        ...(sharedEntry === undefined ? [] : [{ path: sharedSkillsJson }]),
+      ];
       const desired =
         entries.length === 0 && inherits.length === 0
           ? undefined
@@ -453,33 +466,34 @@ const syncAntigravityUserSkillsConfig = Effect.fn("syncAntigravityUserSkillsConf
             Effect.orElseSucceed(() => undefined),
           );
         const references = Option.getOrUndefined(decodeProfileSkillsConfig(current));
-        const hasInherits =
-          references?.inherits !== undefined &&
-          references.inherits.length === 1 &&
-          references.inherits[0]?.path === userSkillsJson;
-        const entryPaths = references?.entries?.map((entry) => entry.path);
-        const sharedSkills = path.join(input.userHome, ".agents", "skills");
-        // Entries must be our global roots in our order, with no extras or duplicates.
-        const hasEntries =
-          entryPaths !== undefined &&
-          entryPaths.length > 0 &&
-          entryPaths.join("\0") ===
-            [...userSkillDirectories, sharedSkills]
-              .filter((directory) => entryPaths.includes(directory))
-              .join("\0") &&
-          references?.entries?.every(
-            (entry) => entry.exclude === undefined || entry.path === sharedSkills,
+        // Ours are the paths we write, in our order, with no extras or duplicates.
+        const areOurs = (
+          written: ReadonlyArray<typeof ProfileSkillsConfigPath.Type>,
+          ours: ReadonlyArray<string>,
+        ) => {
+          const paths = written.map((entry) => entry.path);
+          return (
+            paths.length > 0 &&
+            paths.join("\0") === ours.filter((target) => paths.includes(target)).join("\0")
           );
+        };
         // Decoding drops unknown keys such as include_only, so only an exact re-encode is ours.
         const isGenerated =
           references !== undefined &&
           `${encodeProfileSkillsConfig(references)}\n` === current &&
-          (references.inherits === undefined || hasInherits) &&
-          (references.entries === undefined || hasEntries) &&
-          (hasInherits || hasEntries);
+          (references.inherits ?? references.entries) !== undefined &&
+          (references.inherits === undefined ||
+            areOurs(references.inherits, [userSkillsJson, sharedSkillsJson])) &&
+          (references.entries === undefined || areOurs(references.entries, userSkillDirectories));
         if (!isGenerated && current !== legacyCopy) return "profile-owned" as const;
       }
 
+      if (sharedEntry !== undefined) {
+        yield* writeFileStringAtomically({
+          filePath: sharedSkillsJson,
+          contents: `${encodeSharedSkillsConfig({ entries: [sharedEntry] })}\n`,
+        });
+      }
       if (desired === undefined) {
         if (isLegacyLink || current !== undefined) {
           yield* fs

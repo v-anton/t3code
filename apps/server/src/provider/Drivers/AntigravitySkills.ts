@@ -140,7 +140,7 @@ type ParseYamlDocument = typeof import("yaml").parse;
 
 function parseSkillFrontmatter(
   contents: string,
-  fileName: string,
+  folderName: string,
   parseYamlDocument: ParseYamlDocument,
 ) {
   const start = contents.indexOf("---");
@@ -160,7 +160,7 @@ function parseSkillFrontmatter(
       document = parse(quoteColonPlainScalars(yaml));
     }
     const frontmatter = decodeSkillFrontmatter(document);
-    const name = frontmatter.name || fileName.slice(0, -3);
+    const name = frontmatter.name || folderName;
     const description = frontmatter.description?.trim();
     // Native names are not trimmed. Do not rename one to fit the picker contract.
     if (!name || name !== name.trim()) return undefined;
@@ -286,7 +286,10 @@ function resolveSkillsConfigPath(
 }
 
 /** Collects every skill file under the folders and skills.json files it is given, in scan order. */
-const makeSkillScanner = Effect.fnUntraced(function* () {
+const makeSkillScanner = Effect.fnUntraced(function* (options: {
+  /** agy skips a skill it cannot read. The picker's own scan fails instead, so it caches no partial list. */
+  readonly skipUnreadable: boolean;
+}) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const budget: ScanBudget = {
@@ -308,7 +311,8 @@ const makeSkillScanner = Effect.fnUntraced(function* () {
     const contents = yield* readSkillFrontmatter(skillPath, budget);
     if (contents === undefined || !contents.includes("---")) return;
     const { parse: parseYamlDocument } = yield* Effect.promise(() => import("yaml"));
-    const skill = parseSkillFrontmatter(contents, fileName, parseYamlDocument);
+    const folderName = path.basename(path.dirname(skillPath));
+    const skill = parseSkillFrontmatter(contents, folderName, parseYamlDocument);
     if (!skill) return;
     found.push({
       ...skill,
@@ -386,6 +390,11 @@ const makeSkillScanner = Effect.fnUntraced(function* () {
           EMPTY_SKILL_FILTER,
           pluginName,
           type,
+        ).pipe(
+          Effect.catchIf(
+            (error) => options.skipUnreadable && error.reason === "filesystem-error",
+            () => Effect.void,
+          ),
         );
       }
     }
@@ -447,9 +456,13 @@ const makeSkillScanner = Effect.fnUntraced(function* () {
   return { budget, found, scanDirectory, scanSkillsConfig };
 });
 
+/** Where T3 writes antigravitySharedSkillsEntry; the profile's generated skills.json inherits it. */
+export const antigravitySharedSkillsConfig = (path: Path.Path, profileDirectory: string) =>
+  path.join(profileDirectory, "config", "t3-agents-skills.json");
+
 const scanSharedSkills = Effect.fn("scanAntigravitySharedSkills")(function* (userHome: string) {
   const path = yield* Path.Path;
-  const scanner = yield* makeSkillScanner();
+  const scanner = yield* makeSkillScanner({ skipUnreadable: true });
   yield* scanner.scanDirectory(path.join(userHome, ".agents", "skills"), "user", "directory");
   return scanner.found;
 });
@@ -467,7 +480,7 @@ export const antigravitySharedSkillsEntry = Effect.fn("antigravitySharedSkillsEn
   if (shared.length === 0) return undefined;
   const geminiHome = path.join(userHome, ".gemini");
   const configDirectory = path.join(geminiHome, "config");
-  const gemini = yield* makeSkillScanner();
+  const gemini = yield* makeSkillScanner({ skipUnreadable: true });
   for (const directory of antigravityUserSkillDirectories(path, geminiHome)) {
     yield* gemini.scanDirectory(directory, "user", "directory");
   }
@@ -537,7 +550,7 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
     { directory: path.resolve(input.cwd, ".agents", "skills"), scope: "project", agentRoot: true },
     { directory: path.resolve(input.cwd, ".agent", "skills"), scope: "project", agentRoot: true },
   ];
-  const scanner = yield* makeSkillScanner();
+  const scanner = yield* makeSkillScanner({ skipUnreadable: false });
   const { budget, scanDirectory, scanSkillsConfig } = scanner;
 
   for (const root of roots) {
@@ -577,12 +590,12 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
       config.home,
       config.scope,
       EMPTY_SKILL_FILTER,
-      new Set(),
+      new Set([path.resolve(antigravitySharedSkillsConfig(path, input.profileDirectory))]),
       0,
     );
   }
 
-  // Its own scan, so an unreadable shared folder cannot hide the skills above.
+  // Its own scan, so a shared folder that is unreadable or too large cannot hide the skills above.
   scanner.found.push(
     ...(yield* scanSharedSkills(input.userHome).pipe(
       Effect.catchTags({ AntigravitySkillsProbeError: () => Effect.succeed([]) }),
