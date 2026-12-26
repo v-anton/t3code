@@ -478,7 +478,28 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       });
       expect(yield* fs.exists(path.join(configLink, "own-skill"))).toBe(true);
 
+      // agy would let ~/.agents/skills win a name both declare, whatever the folders are called.
+      const sharedSkills = path.join(userHome, ".agents", "skills");
+      const sharedSkillsJson = path.join(profileDirectory, "config", "t3-agents-skills.json");
+      for (const [folder, name] of [
+        [path.join(configSkills, "review"), "review"],
+        [path.join(sharedSkills, "my-review"), "review"],
+        [path.join(sharedSkills, "deploy"), "deploy"],
+      ] as const) {
+        yield* fs.makeDirectory(folder, { recursive: true });
+        yield* fs.writeFileString(path.join(folder, "SKILL.md"), `---\nname: ${name}\n---\n`);
+      }
+      yield* prepareAntigravityProfile({ profileDirectory, userHome });
+      expect(decodeJson(yield* fs.readFileString(profileSkillsJson))).toEqual({
+        inherits: [{ path: userSkillsJson }, { path: sharedSkillsJson }],
+        entries: [{ path: configSkills }, { path: cliSkills }],
+      });
+      expect(decodeJson(yield* fs.readFileString(sharedSkillsJson))).toEqual({
+        entries: [{ path: sharedSkills, exclude: ["my-review"] }],
+      });
+
       yield* fs.remove(path.join(userHome, ".gemini"), { recursive: true });
+      yield* fs.remove(path.join(userHome, ".agents"), { recursive: true });
       yield* prepareAntigravityProfile({ profileDirectory, userHome });
       expect(yield* fs.exists(profileSkillsJson)).toBe(false);
 
@@ -613,8 +634,17 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
           path.join(userGemini, "config", "rules", "custom.md"),
           "global custom rule",
         );
+        const configRuleFiles = ["AGENTS.md", "GEMINI.md", "rules.json"];
+        for (const file of configRuleFiles) {
+          yield* fs.writeFileString(path.join(userGemini, "config", file), "{}");
+        }
 
         yield* prepareAntigravityProfile({ profileDirectory, userHome });
+        for (const file of configRuleFiles) {
+          expect(yield* fs.readLink(path.join(profileDirectory, "config", file))).toBe(
+            path.join(userGemini, "config", file),
+          );
+        }
         expect(yield* fs.readLink(path.join(profileDirectory, "AGENTS.md"))).toBe(
           path.join(userGemini, "AGENTS.md"),
         );
