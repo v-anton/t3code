@@ -1307,11 +1307,11 @@ const forkWorkspaceRetry = (
   commandId: CommandId,
 ): ReadonlyArray<PendingOrchestrationEffectV2> => {
   const status = thread.forkWorkspace?.status;
-  // Turns wait for the preparation, so one that failed to start shows it ended without a word.
+  // Turns wait for the preparation, so when the latest one failed to start, it ended without a word.
+  const latest = runs.findLast((run) => run.status !== "queued");
   const ended =
     status === "failed" ||
-    (status === "preparing" &&
-      runs.some((run) => run.status === "failed" && run.startedAt === null));
+    (status === "preparing" && latest?.status === "failed" && latest.startedAt === null);
   return ended ? [forkWorkspacePreparation(thread.id, commandId)] : [];
 };
 
@@ -19679,13 +19679,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               : []),
             ...plans.flatMap((plan) => plan.effects),
           ],
-          // A continuation would hold off the purge, and a late title would bring text back.
+          // A continuation or a fork's setup script would hold off the purge, and a late title
+          // would bring text back.
           // A start still opening its session would attach it after the detach above ran.
           cancelUnsettledEffects: {
             threadIds: [command.threadId, ...cascadeIds],
             effectTypes: [
               "provider-runtime.continue",
               "thread-title.generate",
+              "fork-workspace.prepare",
               "provider-turn.start",
               "provider-turn.restart",
               "provider-thread.rollback",

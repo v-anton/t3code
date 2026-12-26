@@ -677,6 +677,49 @@ it.live(
     ),
 );
 
+/** An isolated fork that waits for its worktree, of files that the source has edited since. */
+const forkSavedFiles = Effect.fn("forkSavedFiles")(function* (repo: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const launches = yield* ThreadLaunch.ThreadLaunchService;
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  const checkpoints = yield* CheckpointStore.CheckpointStore;
+  const now = yield* DateTime.now;
+  const source = yield* launches.launch(
+    launchInput({ command: "launch:fork-source", thread: "thread:fork-source" }),
+  );
+  const scope = CheckpointFixtures.makeCheckpointScope(
+    source.threadId,
+    CheckpointScopeId.make("fork-source"),
+    now,
+    { cwd: repo },
+  );
+  const checkpoint = CheckpointFixtures.makeCheckpoint(source.threadId, scope.id, 0, now);
+  const draft = path.join(repo, "draft.txt");
+  yield* fs.writeFileString(draft, "saved\n");
+  yield* checkpoints.captureCheckpoint({ cwd: repo, checkpointRef: checkpoint.ref });
+  yield* fs.writeFileString(draft, "edited since\n");
+  yield* (yield* EventSink.EventSinkV2).write({
+    events: [
+      CheckpointFixtures.checkpointScopeCreatedEvent("event:scope", scope),
+      CheckpointFixtures.checkpointCapturedEvent("event:checkpoint", checkpoint),
+    ],
+  });
+  const threadId = ThreadId.make("thread:isolated-fork");
+  yield* threads.dispatch({
+    type: "thread.fork",
+    commandId: CommandId.make("command:isolated-fork"),
+    sourceThreadId: source.threadId,
+    targetThreadId: threadId,
+    sourcePoint: { type: "checkpoint", checkpointId: checkpoint.id },
+    workspace: "isolated",
+    createdBy: "user",
+    creationSource: "web",
+  });
+  const readFork = threads.getThreadProjection(threadId).pipe(Effect.map(({ thread }) => thread));
+  return { threadId, checkpoint, draft, readFork };
+});
+
 it.live(
   "a fork whose first preparation was killed ends with one worktree and its saved files",
   () =>
@@ -696,44 +739,9 @@ it.live(
           const fs = yield* FileSystem.FileSystem;
           const path = yield* Path.Path;
           const launches = yield* ThreadLaunch.ThreadLaunchService;
-          const threads = yield* ThreadManagement.ThreadManagementService;
           const checkpoints = yield* CheckpointStore.CheckpointStore;
           const ids = yield* IdAllocator.IdAllocatorV2;
-          const now = yield* DateTime.now;
-          const source = yield* launches.launch(
-            launchInput({ command: "launch:fork-source", thread: "thread:fork-source" }),
-          );
-          const scope = CheckpointFixtures.makeCheckpointScope(
-            source.threadId,
-            CheckpointScopeId.make("fork-source"),
-            now,
-            { cwd: repo },
-          );
-          const checkpoint = CheckpointFixtures.makeCheckpoint(source.threadId, scope.id, 0, now);
-          const draft = path.join(repo, "draft.txt");
-          yield* fs.writeFileString(draft, "saved\n");
-          yield* checkpoints.captureCheckpoint({ cwd: repo, checkpointRef: checkpoint.ref });
-          yield* fs.writeFileString(draft, "edited since\n");
-          yield* (yield* EventSink.EventSinkV2).write({
-            events: [
-              CheckpointFixtures.checkpointScopeCreatedEvent("event:scope", scope),
-              CheckpointFixtures.checkpointCapturedEvent("event:checkpoint", checkpoint),
-            ],
-          });
-          const threadId = ThreadId.make("thread:killed-fork");
-          yield* threads.dispatch({
-            type: "thread.fork",
-            commandId: CommandId.make("command:killed-fork"),
-            sourceThreadId: source.threadId,
-            targetThreadId: threadId,
-            sourcePoint: { type: "checkpoint", checkpointId: checkpoint.id },
-            workspace: "isolated",
-            createdBy: "user",
-            creationSource: "web",
-          });
-          const readFork = threads
-            .getThreadProjection(threadId)
-            .pipe(Effect.map(({ thread }) => thread));
+          const { threadId, checkpoint, draft, readFork } = yield* forkSavedFiles(repo);
           const { forkWorkspace } = yield* readFork;
           assert.isTrue(forkWorkspace?.status === "preparing");
           if (forkWorkspace?.status !== "preparing") return;
@@ -783,6 +791,43 @@ it.live(
         }).pipe(Effect.provide(fixture.layer));
       }),
     ),
+);
+
+it.live("deleting a fork whose setup script failed keeps the worktree it already has", () =>
+  withGitRepo("launch-failed-script-", ({ repo }) => {
+    const fixture = makeLaunchFixture({
+      workspaceRoot: repo,
+      runSetup: ({ worktreePath }) =>
+        Effect.succeed({
+          status: "started" as const,
+          scriptId: "install",
+          scriptName: "Install",
+          scriptCommand: "npm install",
+          terminalId: "setup-install",
+          cwd: worktreePath,
+          async: false,
+          completion: Effect.succeed({ exitCode: 1, durationMs: 0 }),
+        }),
+    });
+    return Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const { threadId, readFork } = yield* forkSavedFiles(repo);
+      yield* launches.prepareFork({ threadId, effectId: "effect:fork", attempt: 1 });
+      const { forkWorkspace, worktreePath } = yield* readFork;
+      assert.equal(forkWorkspace?.status, "failed");
+
+      yield* threads.dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make("command:delete-fork"),
+        threadId,
+      });
+      yield* launches.prepareFork({ threadId, effectId: "effect:delete-fork", attempt: 1 });
+
+      assert.equal(yield* fs.readFileString(`${worktreePath}/draft.txt`), "saved\n");
+    }).pipe(Effect.provide(fixture.layer));
+  }),
 );
 
 it.live.each([

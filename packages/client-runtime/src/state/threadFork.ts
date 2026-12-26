@@ -133,6 +133,17 @@ export function forkWorktreePending(
   return thread?.forkWorkspace !== undefined && thread.forkWorkspace.status !== "ready";
 }
 
+/** Whether a thread can move to the project it is in: a fork whose worktree failed works nowhere yet. */
+export function canMoveToOwnProject(
+  workspace: { readonly worktreePath: string | null } | null,
+  thread: Pick<OrchestrationV2AppThread, "forkWorkspace"> | null | undefined,
+): boolean {
+  return (
+    (workspace !== null && workspace.worktreePath !== null) ||
+    thread?.forkWorkspace?.status === "failed"
+  );
+}
+
 /**
  * The saved files a rewind to `turnCount` goes back to, when a fork can start from them instead.
  * The conversation comes along, except before the first message of a thread that continues

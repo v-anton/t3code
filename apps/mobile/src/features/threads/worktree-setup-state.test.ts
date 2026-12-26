@@ -87,6 +87,16 @@ describe("mobile worktree setup handoff", () => {
         userMessages: [firstMessage, { id: "follow-up", createdAt: "2026-09-17T00:01:00.000Z" }],
       }),
     ).toBeNull();
+    // A fork's setup starts before its first message, which goes ahead without the setup.
+    const fork = { id: threadId, createdAt: DateTime.makeUnsafe(running.startedAt) };
+    expect(
+      resolveVisibleWorktreeSetup({
+        live: settled,
+        thread: { ...fork, forkWorkspace: { status: "ready" } },
+        runs: [],
+        userMessages: [{ id: "first-in-fork", createdAt: "2026-09-17T00:01:00.000Z" }],
+      }),
+    ).toBeNull();
   });
 
   it("does not carry a previous thread's progress across navigation", () => {

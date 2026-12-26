@@ -56,8 +56,12 @@ export function resolveVisibleWorktreeSetup(input: {
       sentAt.set(run.userMessageId, DateTime.formatIso(run.requestedAt));
     }
   }
+  // A fork's setup starts without a message, so its first one is a follow-up as well.
+  const setupMessages = thread?.forkWorkspace === undefined ? 1 : 0;
   const latestFollowUp =
-    sentAt.size > 1 ? Math.max(...[...sentAt.values()].map((at) => Date.parse(at))) : null;
+    sentAt.size > setupMessages
+      ? Math.max(...[...sentAt.values()].map((at) => Date.parse(at)))
+      : null;
   if (latestFollowUp !== null && !worktreeSetupSettledAfter(snapshot, latestFollowUp)) return null;
   if (snapshot.phase !== "done") return snapshot;
   // A fork can wait for its next message with nothing to replace a finished card.

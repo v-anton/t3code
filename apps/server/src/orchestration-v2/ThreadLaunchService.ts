@@ -69,6 +69,7 @@ import {
   isTemporaryWorktreeBranch,
 } from "@t3tools/shared/git";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
@@ -313,6 +314,7 @@ type PrepareForkWorkspace = (input: {
   void,
   | Orchestrator.OrchestratorV2Error
   | ThreadManagement.ThreadManagementProviderInstanceDisabledError
+  | ProjectionStore.ProjectionStoreV2Error
   | ProjectService.ProjectOperationError
   | VcsError
   | GitCommandError
@@ -2170,125 +2172,138 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const forkPreparations = yield* KeyedLock.make<ThreadId>();
   const prepareFork: ThreadLaunchService["Service"]["prepareFork"] = Effect.fn(
     "ThreadLaunchService.prepareFork",
-  )(function* ({ threadId, effectId, attempt }) {
-    const readThread = threads
-      .getThreadRecords(threadId, [])
-      .pipe(Effect.map(({ thread }) => thread));
-    const thread = yield* readThread;
-    const { forkWorkspace } = thread;
-    if (forkWorkspace === undefined || forkWorkspace.status === "ready") return;
-    const input = {
-      commandId: CommandId.make(`${effectId}:${attempt}`),
-      projectId: thread.projectId,
-      ...(thread.linkOrigin === undefined ? {} : { linkOrigin: thread.linkOrigin }),
-      ...askedByAgent(thread, undefined),
-    };
-    // Runs apart from the outbox effect, which ends at the release: a setup script that runs in
-    // the background must not hold the fork's first turn.
-    const untilReleased = Effect.fnUntraced(function* <E>(
-      prepare: (release: Effect.Effect<void>) => Effect.Effect<void, E>,
-    ) {
-      const released = yield* Deferred.make<void>();
-      const preparation = yield* prepare(Deferred.succeed(released, undefined)).pipe(
-        Effect.forkIn(preparationScope),
-      );
-      return yield* Effect.raceFirst(
-        Deferred.await(released).pipe(Effect.as(Exit.void)),
-        Fiber.await(preparation),
-      ).pipe(Effect.onInterrupt(() => Fiber.interrupt(preparation)));
-    });
-
-    const update = (step: string, change: ForkWorkspaceUpdate) =>
-      threads.dispatch({
-        type: "thread.fork-workspace.update",
-        commandId: CommandId.make(`${input.commandId}:${step}`),
-        threadId,
-        update: change,
+  )(
+    function* ({ threadId, effectId, attempt }) {
+      const readThread = threads
+        .getThreadRecords(threadId, [])
+        .pipe(Effect.map(({ thread }) => thread));
+      const thread = yield* readThread;
+      const { forkWorkspace } = thread;
+      if (forkWorkspace === undefined || forkWorkspace.status === "ready") return;
+      const input = {
+        commandId: CommandId.make(`${effectId}:${attempt}`),
+        projectId: thread.projectId,
+        ...(thread.linkOrigin === undefined ? {} : { linkOrigin: thread.linkOrigin }),
+        ...askedByAgent(thread, undefined),
+      };
+      // Runs apart from the outbox effect, which ends at the release: a setup script that runs in
+      // the background must not hold the fork's first turn.
+      const untilReleased = Effect.fnUntraced(function* <E>(
+        prepare: (release: Effect.Effect<void>) => Effect.Effect<void, E>,
+      ) {
+        const released = yield* Deferred.make<void>();
+        const preparation = yield* prepare(Deferred.succeed(released, undefined)).pipe(
+          Effect.forkIn(preparationScope),
+        );
+        return yield* Effect.raceFirst(
+          Deferred.await(released).pipe(Effect.as(Exit.void)),
+          Fiber.await(preparation),
+        ).pipe(Effect.onInterrupt(() => Fiber.interrupt(preparation)));
       });
-    const worktreeOf = (current: typeof thread) =>
-      current.worktreePath === null || current.branch === null
-        ? null
-        : { worktreePath: current.worktreePath, branch: current.branch };
 
-    const { branch, sourceRef } = forkWorkspace;
-    const lockReason = `t3-create-${branch}`;
-    const project = yield* projects.getById(thread.projectId, { includeDeleted: true });
-    const cwd = Option.getOrUndefined(project)?.workspaceRoot;
-    const checkpointRef = yield* ids.allocate
-      .checkpointScope({ threadId, name: CheckpointService.ROOT_CHECKPOINT_SCOPE_NAME })
-      .pipe(
-        Effect.orDie,
-        Effect.flatMap(CheckpointService.forkPointCheckpointRef),
-        Effect.provideService(Digest.Digest, digest),
-      );
-    const removeLeftovers = Effect.gen(function* () {
-      if (cwd === undefined) return;
-      const startCommit = (yield* checkpointStore.readForkPoint({ cwd, checkpointRef }))?.head;
-      // Its own ref comes first, so without one nothing was created.
-      if (startCommit == null) return;
-      yield* git.removeAbandonedWorktree({ cwd, lockReason, branch, startCommit });
-    });
-    if (thread.deletedAt !== null) return yield* removeLeftovers;
-    const existing = worktreeOf(thread);
-    // Only its setup script failed. As in any new worktree, the next message goes ahead without it.
-    if (forkWorkspace.status === "failed" && existing !== null) {
-      yield* update("ready", { status: "ready" });
-      return;
-    }
+      const update = (step: string, change: ForkWorkspaceUpdate) =>
+        threads.dispatch({
+          type: "thread.fork-workspace.update",
+          commandId: CommandId.make(`${input.commandId}:${step}`),
+          threadId,
+          update: change,
+        });
+      const worktreeOf = (current: typeof thread) =>
+        current.worktreePath === null || current.branch === null
+          ? null
+          : { worktreePath: current.worktreePath, branch: current.branch };
 
-    const prepared = yield* untilReleased((release) =>
-      Effect.gen(function* () {
-        if (existing !== null) {
-          // A restart cut the setup script short.
-          return yield* prepareInBackground(
+      const { branch, sourceRef } = forkWorkspace;
+      const lockReason = `t3-create-${branch}`;
+      const project = yield* projects.getById(thread.projectId, { includeDeleted: true });
+      const cwd = Option.getOrUndefined(project)?.workspaceRoot;
+      const checkpointRef = yield* ids.allocate
+        .checkpointScope({ threadId, name: CheckpointService.ROOT_CHECKPOINT_SCOPE_NAME })
+        .pipe(
+          Effect.orDie,
+          Effect.flatMap(CheckpointService.forkPointCheckpointRef),
+          Effect.provideService(Digest.Digest, digest),
+        );
+      const removeLeftovers = Effect.gen(function* () {
+        if (cwd === undefined) return;
+        const startCommit = (yield* checkpointStore.readForkPoint({ cwd, checkpointRef }))?.head;
+        // Its own ref comes first, so without one nothing was created.
+        if (startCommit == null) return;
+        yield* git.removeAbandonedWorktree({ cwd, lockReason, branch, startCommit });
+      });
+      const existing = worktreeOf(thread);
+      if (thread.deletedAt !== null) {
+        // Whoever deletes a thread also chooses what happens to a worktree it has.
+        if (existing === null) yield* removeLeftovers;
+        return;
+      }
+      // Only its setup script failed. As in any new worktree, the next message goes ahead without it.
+      if (forkWorkspace.status === "failed" && existing !== null) {
+        yield* update("ready", { status: "ready" });
+        return;
+      }
+
+      const prepared = yield* untilReleased((release) =>
+        Effect.gen(function* () {
+          if (existing !== null) {
+            // A restart cut the setup script short.
+            return yield* prepareInBackground(
+              {
+                ...input,
+                workspaceStrategy: { type: "existing_worktree", ...existing },
+                reusedWorktree: { baseRef: existing.branch },
+              },
+              threadId,
+              null,
+              release,
+            );
+          }
+          if (cwd === undefined) return yield* Effect.fail("Project no longer exists.");
+          if (forkWorkspace.status === "failed") {
+            yield* update("preparing", { status: "preparing", worktree: null });
+          }
+          if ((yield* checkpointStore.readForkPoint({ cwd, checkpointRef })) === null) {
+            yield* checkpointStore.copyCheckpointRef({
+              cwd,
+              fromCheckpointRef: sourceRef,
+              toCheckpointRef: checkpointRef,
+              ignoreSubmodules: true,
+            });
+          }
+          const head = (yield* checkpointStore.readForkPoint({ cwd, checkpointRef }))?.head;
+          if (head == null) return yield* Effect.fail(FORK_FILES_GONE);
+          yield* removeLeftovers;
+          yield* prepareInBackground(
             {
               ...input,
-              workspaceStrategy: { type: "existing_worktree", ...existing },
-              reusedWorktree: { baseRef: existing.branch },
+              workspaceStrategy: { type: "worktree", baseRef: head, branch },
+              fork: { checkpointRef, lockReason },
             },
             threadId,
             null,
             release,
           );
-        }
-        if (cwd === undefined) return yield* Effect.fail("Project no longer exists.");
-        if (forkWorkspace.status === "failed") {
-          yield* update("preparing", { status: "preparing", worktree: null });
-        }
-        if ((yield* checkpointStore.readForkPoint({ cwd, checkpointRef })) === null) {
-          yield* checkpointStore.copyCheckpointRef({
-            cwd,
-            fromCheckpointRef: sourceRef,
-            toCheckpointRef: checkpointRef,
-            ignoreSubmodules: true,
-          });
-        }
-        const head = (yield* checkpointStore.readForkPoint({ cwd, checkpointRef }))?.head;
-        if (head == null) return yield* Effect.fail(FORK_FILES_GONE);
-        yield* removeLeftovers;
-        yield* prepareInBackground(
-          {
-            ...input,
-            workspaceStrategy: { type: "worktree", baseRef: head, branch },
-            fork: { checkpointRef, lockReason },
-          },
-          threadId,
-          null,
-          release,
-        );
-      }),
-    );
-    if (Exit.isSuccess(prepared)) {
-      yield* update("ready", { status: "ready" });
-      return;
-    }
-    const cancelled = Cause.hasInterruptsOnly(prepared.cause);
-    // A worktree whose setup script failed still has the fork point's files.
-    const recorded = worktreeOf(yield* readThread);
-    const removed =
-      recorded !== null && !cancelled
+        }),
+      );
+      if (Exit.isSuccess(prepared)) {
+        yield* update("ready", { status: "ready" });
+        return;
+      }
+      const cancelled = Cause.hasInterruptsOnly(prepared.cause);
+      const recorded = worktreeOf(yield* readThread);
+      // A worktree whose setup script failed still has the fork point's files. A cancel removes it,
+      // unless someone switched its branch or another thread works in it.
+      const keepsWorktree =
+        recorded !== null &&
+        (!cancelled ||
+          (yield* git
+            .currentBranch(recorded.worktreePath)
+            .pipe(Effect.orElseSucceed(() => null))) !== branch ||
+          (yield* worktreeIsShared(recorded.worktreePath, threadId)));
+      const removed = keepsWorktree
         ? false
         : yield* removeLeftovers.pipe(
             Effect.as(true),
@@ -2300,21 +2315,25 @@ const make = Effect.gen(function* () {
               }).pipe(Effect.as(false)),
             ),
           );
-    const cause = cancelled ? "Worktree setup cancelled." : Cause.squash(prepared.cause);
-    yield* persistPreparationFailure(
-      { commandId: input.commandId, threadId, cause },
-      update("failed", {
-        status: "failed",
-        worktree: removed ? null : recorded,
-        error: graphemePrefix(failureDetail(cause).trim(), WORKTREE_SETUP_ERROR_MAX_LENGTH),
-      }),
-      readThread.pipe(
-        Effect.map(
-          (current) => current.deletedAt === null && current.forkWorkspace?.status === "preparing",
+      const cause = cancelled ? "Worktree setup cancelled." : Cause.squash(prepared.cause);
+      yield* persistPreparationFailure(
+        { commandId: input.commandId, threadId, cause },
+        update("failed", {
+          status: "failed",
+          worktree: removed ? null : recorded,
+          error: graphemePrefix(failureDetail(cause).trim(), WORKTREE_SETUP_ERROR_MAX_LENGTH),
+        }),
+        readThread.pipe(
+          Effect.map(
+            (current) =>
+              current.deletedAt === null && current.forkWorkspace?.status === "preparing",
+          ),
         ),
-      ),
-    );
-  });
+      );
+    },
+    // Deleting a thread cancels its preparation, and what that left is removed only once it stopped.
+    (preparation, { threadId }) => forkPreparations.withLock(threadId, preparation),
+  );
 
   const resolveClientWorkspaceStrategy: ThreadLaunchService["Service"]["resolveClientWorkspaceStrategy"] =
     Effect.fn("ThreadLaunchService.resolveClientWorkspaceStrategy")(function* (input) {

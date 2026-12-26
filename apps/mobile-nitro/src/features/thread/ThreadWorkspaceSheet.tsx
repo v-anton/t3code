@@ -7,6 +7,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { canMoveToOwnProject } from "@t3tools/client-runtime/state/thread-fork";
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import { msg } from "gt-i18n";
 import { useState } from "react";
@@ -19,6 +20,7 @@ import { projectEnvironment } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import {
   environmentProjects,
+  environmentThreadDetails,
   environmentThreadShells,
   projectAtomOrNone,
 } from "../../state/threads.ts";
@@ -113,13 +115,17 @@ export function ThreadWorkspaceSheet() {
     environmentThreadShells.threadWorkspaceAtom({ environmentId, threadId }),
   );
   const current = useAtomValue(projectAtomOrNone(environmentId, thread?.projectId));
+  const offersCurrent = useAtomValue(
+    environmentThreadDetails.threadAtom({ environmentId, threadId }),
+    (details) => canMoveToOwnProject(thread, details?.projection.thread),
+  );
   const allProjects = useAtomValue(environmentProjects.projectsAtom);
   const projects = allProjects.filter(
     (project) =>
       project.environmentId === environmentId &&
       project.archivedAt == null &&
       !project.isScratch &&
-      (project.id !== thread?.projectId || thread.worktreePath !== null),
+      (project.id !== thread?.projectId || offersCurrent),
   );
   const [selection, setSelection] = useState<ProjectId | "scratch" | null>(null);
   const [pending, setPending] = useState(false);
