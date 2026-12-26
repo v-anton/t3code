@@ -203,7 +203,7 @@ const ThreadConfigureTool = Tool.make("t3_thread_configure", {
 const ThreadTransferTool = Tool.make("t3_thread_transfer", {
   ...commandTool,
   description:
-    "Move context between threads. Omit `threadId` for this thread. fork: copy it from `sourcePoint` (default latest stable run) into a new idle thread with the same setup. `workspace`: isolated (a worktree with that point's files) or shared (the source's folder); default isolated if the source has a worktree. merge_back: merge it from `sourcePoint` into a related same-project `targetThreadId`; `includeChanges` adds a fork's file changes and whether they would conflict there, applying nothing. status: its transfers.",
+    "Move context between threads. Omit `threadId` for this thread. `sourcePoint`: default latest stable run. fork: copy it into a new idle thread with the same setup. `workspace`: isolated (a worktree with that point's files) or shared (the source's folder); default isolated if the source has a worktree. merge_back: merge it into a related same-project `targetThreadId`; `includeChanges` adds a fork's file changes and whether they would conflict there, applying nothing. status: its transfers.",
   parameters: Schema.Struct({
     action: Schema.Literals(["fork", "merge_back", "status"]),
     environmentId: OrchestratorMcpEnvironmentTarget,

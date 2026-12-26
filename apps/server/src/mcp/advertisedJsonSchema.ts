@@ -27,11 +27,12 @@ const isJsonStringSchema = (value: Json) =>
   value.contentMediaType === "application/json";
 
 // Bounds that tell a model nothing: every integer has the first two, and "at least 1" is on counts,
-// sizes, durations and ports. A call that breaks one still fails to decode, with that reason.
+// sizes, durations, ports and text. A call that breaks one still fails to decode, with that reason.
 const OBVIOUS_BOUNDS: Record<string, ReadonlyArray<Json>> = {
   maximum: [Number.MAX_SAFE_INTEGER],
   minimum: [Number.MIN_SAFE_INTEGER, 1],
   exclusiveMinimum: [0],
+  minLength: [1],
 };
 
 // Gemini rejects function declarations whose enums hold anything but strings.
