@@ -2799,6 +2799,7 @@
   "71c5c59d780cc21a": "Falló la transcripción de voz.",
   "d5c3087874b4aaba": "No se pudo enviar la respuesta",
   "a39bd5adbd093b60": "Te necesitan",
+  "e2d7bcad046228f7": ["¿Responder ", ["armed"], "? Pulsa"],
   "b309ef79a47395cb": "El porqué, en una frase. Acompaña a la respuesta que elijas.",
   "2aba4111ef8b63ea": [["choice"], " necesita un motivo."],
   "c1b3a8d67bf48697": "Preguntar antes al agente",

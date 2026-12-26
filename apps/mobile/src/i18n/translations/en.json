@@ -2799,6 +2799,7 @@
   "71c5c59d780cc21a": "Voice transcription failed.",
   "d5c3087874b4aaba": "Could not send the answer",
   "a39bd5adbd093b60": "Needs you",
+  "e2d7bcad046228f7": ["Answer ", ["armed"], "? Press"],
   "b309ef79a47395cb": "Why, in a sentence. It goes with whichever answer you pick.",
   "2aba4111ef8b63ea": [["choice"], " needs a reason."],
   "c1b3a8d67bf48697": "Ask the agent first",
