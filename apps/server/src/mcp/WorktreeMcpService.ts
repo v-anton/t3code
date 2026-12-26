@@ -609,10 +609,7 @@ const make = Effect.gen(function* () {
     const repositories = yield* workspaceFolders
       .forThread({ projectId, worktreePath: worktree })
       .pipe(
-        Effect.map(({ folders }) => [
-          ...(listed.isRepo ? [cwd] : []),
-          ...folders.flatMap((folder) => (folder.isGitRepository ? [folder.path] : [])),
-        ]),
+        Effect.map(({ folders }) => [cwd, ...folders.map((folder) => folder.path)]),
         // Without its folders nothing can be said, which reads as not looked at yet.
         Effect.orElseSucceed(() => []),
       );

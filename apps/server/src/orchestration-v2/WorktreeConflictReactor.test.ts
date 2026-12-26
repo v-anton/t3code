@@ -258,8 +258,10 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layer))("WorktreeConflictRea
       for (let index = 0; index < 15; index += 1) yield* capture(`w${index}`, `w${index}`);
       yield* capture("new", null);
       const unread = yield* capture("unread", "unread");
-      live.set("unread", { ...live.get("unread")!, repositoryFolder: folder });
-      unreadable.add(unread);
+      for (const cwd of [unread, yield* capture("unread-new", null)]) unreadable.add(cwd);
+      for (const name of ["unread", "unread-new"]) {
+        live.set(name, { ...live.get(name)!, repositoryFolder: folder });
+      }
 
       yield* start;
       yield* Queue.take(checks);
@@ -270,9 +272,9 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layer))("WorktreeConflictRea
       const peers = (reason: string) =>
         (reasons.get(reason) ?? []).reduce((count, { peerCount }) => count + peerCount, 0);
       assert.strictEqual(peers("pending"), 2 * WorktreeConflictReactor.MAX_MERGED_PAIRS);
-      // Each misses its 18 peers, and the 16 worktrees that could be compared each miss it.
-      assert.strictEqual(peers("not-captured"), 18 + 16);
-      assert.strictEqual(peers("failed"), 2 * (18 + 16));
+      // Each misses its 19 peers, and the 16 worktrees that could be compared each miss it.
+      assert.strictEqual(peers("not-captured"), 19 + 16);
+      assert.strictEqual(peers("failed"), 3 * (19 + 16));
       // 16 readable worktrees make 120 pairs, each named for both of its worktrees.
       assert.strictEqual(peers("limit"), 2 * 20);
       // Nobody works in these two folders: one is in the same repository, the other in none.
@@ -280,8 +282,12 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layer))("WorktreeConflictRea
         yield* reactor.readRepositories(["/elsewhere"]),
         yield* reactor.readRepositories([folder]),
       );
+      const statusOf = (...folders: ReadonlyArray<string>) =>
+        reactor.readRepositories(folders).pipe(Effect.map((state) => state.status));
       unreadable.add("/nowhere");
-      assert.strictEqual((yield* reactor.readRepositories([folder, "/nowhere"])).status, "pending");
+      assert.strictEqual(yield* statusOf(folder, "/nowhere"), "ready");
+      assert.strictEqual(yield* statusOf(folder, unread), "pending");
+      assert.strictEqual(yield* statusOf("/nowhere"), "pending");
       assert.strictEqual((yield* reactor.readWorktree("/elsewhere")).status, "pending");
     }),
   );

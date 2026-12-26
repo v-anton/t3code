@@ -154,7 +154,10 @@ export class WorktreeConflictReactor extends Context.Service<
     readonly events: Stream.Stream<WorktreeConflictsEvent>;
     /** What is known about the worktree at `cwd`. */
     readonly readWorktree: (cwd: string) => Effect.Effect<WorktreeConflictsState>;
-    /** The same for every worktree of the repositories at `folders`, whoever works in those. */
+    /**
+     * The same for every worktree of the repositories at `folders`, whoever works in those. A
+     * folder outside any repository adds nothing; one that Git cannot read makes it `pending`.
+     */
     readonly readRepositories: (
       folders: ReadonlyArray<string>,
     ) => Effect.Effect<WorktreeConflictsState>;
@@ -305,7 +308,9 @@ const make = Effect.gen(function* () {
   const exists = (target: string) =>
     fileSystem.exists(target).pipe(Effect.orElseSucceed(() => true));
   const isCheckout = (root: string) => exists(path.join(root, ".git"));
+  /** Whether a folder is part of a checkout, readable or not. */
   const isInCheckout = Effect.fnUntraced(function* (folder: string) {
+    if (!(yield* exists(folder))) return false;
     for (let above = folder; ; above = path.dirname(above)) {
       if (yield* isCheckout(above)) return true;
       if (path.dirname(above) === above) return false;
@@ -335,14 +340,13 @@ const make = Effect.gen(function* () {
 
   /** A folder where threads work, with its checkout. Undefined when it holds none. */
   const locate = Effect.fnUntraced(function* (folder: ProjectionStore.LiveCheckout) {
-    const { cwd, capturedAt, repositoryFolder } = folder;
-    // Only a repository has snapshots, so a folder without one is not looked at again.
-    if (capturedAt === null && checkouts.get(cwd) === null) return undefined;
+    const { cwd, repositoryFolder } = folder;
+    // Git is asked again only about a folder that could have an answer.
+    if (checkouts.get(cwd) === null && !(yield* isInCheckout(cwd))) return undefined;
     const checkout = yield* findCheckout(cwd);
     if (checkout !== null)
       return { folder, checkout, root: checkout.root, repository: checkout.repository };
-    if (capturedAt === null || !(yield* exists(cwd)) || !(yield* isInCheckout(cwd)))
-      return undefined;
+    if (!(yield* isInCheckout(cwd))) return undefined;
     // Git cannot read it, but its peers must hear that nobody compared them with it.
     const other = repositoryFolder === null ? null : yield* findCheckout(repositoryFolder);
     return { folder, checkout, root: cwd, repository: other?.repository ?? null };
@@ -778,11 +782,19 @@ const make = Effect.gen(function* () {
   const readRepositories: WorktreeConflictReactor["Service"]["readRepositories"] = Effect.fn(
     "WorktreeConflictReactor.readRepositories",
   )(function* (folders) {
-    const found = yield* Effect.forEach(folders, findCheckout, { concurrency: 8 });
-    const known = new Set(found.map((checkout) => checkout?.repository));
+    const found = yield* Effect.forEach(
+      folders,
+      Effect.fnUntraced(function* (folder) {
+        const checkout = yield* findCheckout(folder);
+        if (checkout !== null) return [checkout.repository];
+        return (yield* isInCheckout(folder)) ? [null] : [];
+      }),
+      { concurrency: 8 },
+    );
+    const known = new Set(found.flat());
     return only(
       yield* SubscriptionRef.get(state),
-      found.length > 0 && !known.has(undefined),
+      known.size > 0 && !known.has(null),
       ({ repository }) => repository !== null && known.has(repository),
     );
   });
