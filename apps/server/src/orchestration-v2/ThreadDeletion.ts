@@ -63,15 +63,16 @@ export const planThreadDeletion = Effect.fn("ThreadDeletion.planThreadDeletion")
     }
   });
 
-  // Ended or not, a turn without its snapshot can have changed any of the folders until now. A side
-  // chat never has one.
+  // Ended or not, a turn after the last snapshot can have changed any of the folders until now. A
+  // side chat has no snapshots.
+  const lastSnapshot = projection.runs.reduce(
+    (last, run) => (run.checkpointId === null ? last : Math.max(last, run.ordinal)),
+    0,
+  );
   const hasUnsavedWork =
     projection.thread.lineage.sideChat !== true &&
     projection.runs.some(
-      (run) =>
-        run.startedAt !== null &&
-        run.status !== "rolled_back" &&
-        (run.completedAt === null || run.checkpointId === null),
+      (run) => run.ordinal > lastSnapshot && run.startedAt !== null && run.status !== "rolled_back",
     );
   yield* emitEvent({
     type: "thread.deleted",

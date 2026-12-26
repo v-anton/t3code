@@ -404,10 +404,10 @@ it.effect("remembers when the thread last worked in each folder", () =>
     assert.deepEqual(yield* kept(running), everywhereUntilNow);
     // Its snapshot is still being taken.
     assert.deepEqual(yield* kept(ended), everywhereUntilNow);
-    assert.deepEqual(
-      yield* kept(ended.map((run) => ({ ...run, checkpointId: CheckpointId.make("saved") }))),
-      [saved],
-    );
+    // The later snapshot has what a turn that a restart cut off left behind.
+    const cutOff = ended.map((run) => ({ ...run, ordinal: 1, status: "cancelled" as const }));
+    const captured = ended.map((run) => ({ ...run, checkpointId: CheckpointId.make("saved") }));
+    assert.deepEqual(yield* kept([...cutOff, ...captured]), [saved]);
     assert.deepEqual(yield* kept(ended.map((run) => ({ ...run, status: "rolled_back" }))), [saved]);
     assert.deepEqual(yield* kept(running, true), [saved]);
   }).pipe(Effect.provide(IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)))),
