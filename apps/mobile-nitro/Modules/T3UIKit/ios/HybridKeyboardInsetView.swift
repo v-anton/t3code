@@ -59,7 +59,9 @@ final class KeyboardInsetHostView: UIView {
   }
 
   var alwaysBounces = false {
-    didSet { insetScrollView?.alwaysBounceVertical = alwaysBounces }
+    didSet {
+      if alwaysBounces != oldValue { insetScrollView?.alwaysBounceVertical = alwaysBounces }
+    }
   }
 
   override init(frame: CGRect) {
