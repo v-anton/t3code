@@ -1,6 +1,7 @@
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { NeedsYouEntry } from "@t3tools/client-runtime/state/needs-you";
 import { answerNotSentMessage } from "@t3tools/client-runtime/state/needs-you-copy";
+import { pendingUserInputText } from "@t3tools/client-runtime/state/pending-user-input";
 import {
   answerFailure,
   type RequestAnswerHost,
@@ -141,8 +142,8 @@ export function NeedsYouQuestion({
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const held = host.held || !canOperate;
 
-  const drafts = Object.values(draft.activePendingDraftAnswers);
-  const typed = drafts.flatMap(({ customAnswer }) => customAnswer?.trim() || []).join("\n\n");
+  const drafts = draft.activePendingDraftAnswers;
+  const typed = pendingUserInputText(drafts);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the draft store is shared with the thread and drops the text once the question is over
   useEffect(() => {
     if (typed !== "") onTyped(typed);
@@ -151,7 +152,10 @@ export function NeedsYouQuestion({
 
   if (prompt === null || progress === null || progress.activeQuestion === null) return null;
   const active = progress.activeQuestion;
-  const attachments = drafts.reduce((sum, { attachmentCount = 0 }) => sum + attachmentCount, 0);
+  const attachments = Object.values(drafts).reduce(
+    (sum, { attachmentCount = 0 }) => sum + attachmentCount,
+    0,
+  );
   const step = (go: () => unknown) => {
     onStep();
     go();
@@ -199,7 +203,7 @@ export function NeedsYouQuestion({
           onChange={(event) => {
             const text = event.currentTarget.value;
             requests.onChangeActivePendingUserInputCustomAnswer(active.id, text);
-            if (text === "") onTyped("");
+            if (text === "") onTyped(pendingUserInputText({ ...drafts, [active.id]: {} }));
           }}
         />
       )}

@@ -2,7 +2,7 @@ import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environ
 import type { NeedsYouEntry } from "@t3tools/client-runtime/state/needs-you";
 import { answerNotSentMessage } from "@t3tools/client-runtime/state/needs-you-copy";
 import {
-  type PendingUserInputDraftAnswer,
+  pendingUserInputText,
   resolvePendingUserInputAnswer,
 } from "@t3tools/client-runtime/state/pending-user-input";
 import {
@@ -110,9 +110,7 @@ export function NeedsYouQuestion(props: {
   const responding = requests.respondingUserInputId === requestId;
   const held = host.held || responding || !canOperate;
 
-  const typed = Object.values(drafts)
-    .flatMap(({ customAnswer }: PendingUserInputDraftAnswer) => customAnswer?.trim() || [])
-    .join("\n\n");
+  const typed = pendingUserInputText(drafts);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the draft store is shared with the thread and drops the text once the question is over
   useEffect(() => {
     if (typed !== "") onTyped(typed);
@@ -159,11 +157,7 @@ export function NeedsYouQuestion(props: {
         onSelectOption={requests.onSelectUserInputOption}
         onChangeCustomAnswer={(id, questionId, text) => {
           requests.onChangeUserInputCustomAnswer(id, questionId, text);
-          const others = Object.entries(drafts).some(
-            ([key, { customAnswer }]: [string, PendingUserInputDraftAnswer]) =>
-              key !== questionId && customAnswer?.trim(),
-          );
-          if (text === "" && !others) onTyped("");
+          if (text === "") onTyped(pendingUserInputText({ ...drafts, [questionId]: {} }));
         }}
       />
       <Button

@@ -98,6 +98,14 @@ export function resolvePendingUserInputAnswer(
   return selectedOptionValues[0] ?? fallback;
 }
 
+/** What the user typed for all questions of one request, as one text. */
+export const pendingUserInputText = (
+  drafts: Readonly<Record<string, PendingUserInputDraftAnswer>>,
+): string =>
+  Object.values(drafts)
+    .flatMap(({ customAnswer }) => normalizeDraftAnswer(customAnswer) ?? [])
+    .join("\n\n");
+
 export function setPendingUserInputCustomAnswer(
   question: PendingUserInputQuestion,
   draft: PendingUserInputDraftAnswer | undefined,
