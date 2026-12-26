@@ -114,8 +114,13 @@ export interface VcsListAuthoredPathsInput {
   readonly range?: VcsCheckpointRange;
   /** Compares from `fromCheckpointRef` itself, not from where a turn began after a branch switch. */
   readonly startsAtFrom?: boolean;
-  /** Leaves out what commits that `cwd`'s HEAD holds changed. For checkpoints of another worktree. */
-  readonly exceptHead?: boolean;
+}
+
+export interface VcsRebaseCheckpointInput {
+  readonly cwd: string;
+  readonly checkpointRef: CheckpointRef;
+  readonly sharedWithRef: CheckpointRef;
+  readonly rebasedRef: CheckpointRef;
 }
 
 export interface VcsWriteDiffBaseInput {
@@ -251,6 +256,12 @@ export interface VcsCheckpointOps {
   readonly listAuthoredPaths: (
     input: VcsListAuthoredPathsInput,
   ) => Effect.Effect<ReadonlySet<string> | null, VcsError>;
+  /**
+   * Saves `checkpointRef` as `rebasedRef`, moved onto the newest commit in the history of both
+   * `cwd`'s HEAD and `sharedWithRef`. Files those commits changed are as they left them; the
+   * checkpoint's other uncommitted edits stay. Nothing newer in common saves it unchanged.
+   */
+  readonly rebaseCheckpoint: (input: VcsRebaseCheckpointInput) => Effect.Effect<void, VcsError>;
   /**
    * Saves `toCheckpointRef`'s files as `baseRef`, with `paths` as `fromCheckpointRef` has them. A
    * plain diff from it then shows those paths alone, also once no history tells who changed what.

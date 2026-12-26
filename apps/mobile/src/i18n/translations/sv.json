@@ -4238,6 +4238,7 @@
   "7cc51bad74173ba2": "Filändringar ingår inte: forken har lämnat sin egen worktree",
   "32af6ee45bd6f701": "Filändringar ingår inte: forkens filer sparades inte",
   "3664b4766a6ead83": "Filändringar ingår inte: de kunde inte läsas",
+  "ac24353bb4aa957b": "Filer som forken bara hämtade in ingår inte",
   "fc19ff3f9ab17c4b": "Forkens senare arbete ingår inte",
   "984f8c3d3aeb5aa7": "Inga nya filändringar i forken",
   "61e45ba19c5e5ae7": "Forken arbetar i trådens utcheckning, så dess filer finns redan här",

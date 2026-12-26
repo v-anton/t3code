@@ -13291,6 +13291,7 @@
   "7cc51bad74173ba2": "Dateiänderungen nicht enthalten: Der Fork hat seinen eigenen Worktree verlassen",
   "32af6ee45bd6f701": "Dateiänderungen nicht enthalten: Die Dateien des Forks wurden nicht gespeichert",
   "3664b4766a6ead83": "Dateiänderungen nicht enthalten: Sie konnten nicht gelesen werden",
+  "ac24353bb4aa957b": "Dateien, die der Fork nur übernommen hat, sind nicht enthalten",
   "fc19ff3f9ab17c4b": "Die spätere Arbeit des Forks ist nicht enthalten",
   "984f8c3d3aeb5aa7": "Keine neuen Dateiänderungen im Fork",
   "61e45ba19c5e5ae7": "Der Fork arbeitet im Checkout dieses Threads, seine Dateien sind also schon hier",

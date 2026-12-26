@@ -183,9 +183,9 @@ const cutToBytes = (text: string, maxBytes: number) =>
 
 const jsonBytes = (text: string) => Buffer.byteLength(JSON.stringify(text));
 
-/** The leading lines whose JSON fits, without the marker a process cut off at its limit leaves. */
+/** The leading lines whose JSON fits, without the marker or the part of a line a cut off process leaves. */
 function cutToLines(patch: string, maxBytes: number) {
-  const lines = patch.replace(CHECKPOINT_DIFF_TRUNCATED_MARKER, "").split(/(?<=\n)/u);
+  const lines = patch.replace(CHECKPOINT_DIFF_TRUNCATED_MARKER, "").match(/[^\n]*\n/gu) ?? [];
   let bytes = 2;
   const cut = lines.findIndex((line) => (bytes += jsonBytes(line) - 2) > maxBytes);
   return lines.slice(0, cut === -1 ? lines.length : cut).join("");

@@ -7939,7 +7939,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       source: { threadId: source.id, cwd: source.worktreePath ?? project.workspaceRoot },
       target: { threadId: target.id, cwd },
     });
-    const dispatched = yield* dispatch({
+    return yield* dispatch({
       ...command,
       sourcePoint: { type: "run", runId: run.id },
       changes,
@@ -7956,22 +7956,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
       ),
     );
-    // One this merge-back replaced is never delivered, so nothing names its refs.
-    yield* projectionStore.getThreadRecords(target.id, ["contextTransfers"]).pipe(
-      Effect.flatMap(({ contextTransfers }) =>
-        Effect.forEach(
-          contextTransfers,
-          (transfer) =>
-            transfer.status === "superseded" && transfer.changes !== undefined
-              ? mergeBackChanges.discard({ cwd, changes: transfer.changes })
-              : Effect.void,
-          { discard: true },
-        ),
-      ),
-      Effect.ignore({ log: "Warn" }),
-    );
-    return dispatched;
   });
+
+  // A merge-back replaced before its delivery is never read, so nothing names its refs anymore.
+  const dropReplacedMergeBacks = Effect.fnUntraced(
+    function* ({ storedEvents }: OrchestratorV2DispatchResult) {
+      for (const { event } of storedEvents) {
+        if (event.type !== "context-transfer.updated") continue;
+        const { changes, status, targetThreadId } = event.payload;
+        if (status !== "superseded" || changes === undefined) continue;
+        const target = yield* findThread(targetThreadId);
+        const project = target && Option.getOrNull(yield* projects.get(target.projectId));
+        const cwd = target?.worktreePath ?? project?.workspaceRoot;
+        if (cwd !== undefined) yield* mergeBackChanges.discard({ cwd, changes });
+      }
+    },
+    Effect.ignore({ log: "Warn" }),
+  );
 
   const dispatchThreadMergeBack = Effect.fn("orchestrationV2.dispatch.threadMergeBack")(function* (
     command: ThreadMergeBackCommand,
@@ -20815,10 +20816,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       yield* ensureLaunchWorktree(command);
     }
-    if (command.type === "thread.merge_back" && command.includeChanges === true) {
-      return yield* withMergeBackChanges(command, (prepared) =>
-        threadDispatch.withLock(commandThreadId(prepared), dispatchWithReceiptEffect(prepared)),
-      );
+    if (command.type === "thread.merge_back") {
+      const mergeBack = (prepared: ThreadMergeBackCommand) =>
+        threadDispatch
+          .withLock(commandThreadId(prepared), dispatchWithReceiptEffect(prepared))
+          .pipe(Effect.tap(dropReplacedMergeBacks));
+      return yield* command.includeChanges === true
+        ? withMergeBackChanges(command, mergeBack)
+        : mergeBack(command);
     }
     const dispatch = threadDispatch.withLock(
       commandThreadId(command),

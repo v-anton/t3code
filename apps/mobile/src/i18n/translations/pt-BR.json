@@ -4239,6 +4239,7 @@
   "7cc51bad74173ba2": "Alterações de arquivos não incluídas: o fork saiu do próprio worktree",
   "32af6ee45bd6f701": "Alterações de arquivos não incluídas: os arquivos do fork não foram salvos",
   "3664b4766a6ead83": "Alterações de arquivos não incluídas: não foi possível lê-las",
+  "ac24353bb4aa957b": "Os arquivos que o fork apenas incorporou não estão incluídos",
   "fc19ff3f9ab17c4b": "O trabalho posterior do fork não está incluído",
   "984f8c3d3aeb5aa7": "Nenhuma nova alteração de arquivo no fork",
   "61e45ba19c5e5ae7": "O fork trabalha no checkout desta thread, então os arquivos dele já estão aqui",

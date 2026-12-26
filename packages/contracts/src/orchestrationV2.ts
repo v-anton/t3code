@@ -381,25 +381,26 @@ export const OrchestrationV2ProviderTurnTokenUsage = Schema.Struct({
 export type OrchestrationV2ProviderTurnTokenUsage =
   typeof OrchestrationV2ProviderTurnTokenUsage.Type;
 
-const MergeBackForkTurns = {
+const MergeBackScope = {
   /** The fork's turn the merge-back goes up to. */
   forkTurn: PositiveInt,
   /** The fork's turns after that one, which are left out: running, failed, or not asked for. */
   laterTurns: NonNegativeInt,
+  /** Files left out because only commits the fork took in, and the target's HEAD lacks, changed them. */
+  importedFiles: NonNegativeInt,
 };
 
 /**
  * What a merge-back found when it was asked for the fork's file changes. The patch itself is not
- * stored: `fromRef` and `toRef` are the target's own refs, and a diff between them is exactly what
- * the fork changed since its fork point.
+ * stored: `fromRef` and `toRef` are the target's own refs, and a diff between them shows the files
+ * the fork changed since its fork point. Commits it shares with the target's HEAD are in both.
  */
 export const OrchestrationV2MergeBackChanges = Schema.Union([
   Schema.Struct({
     status: Schema.Literal("carried"),
-    ...MergeBackForkTurns,
+    ...MergeBackScope,
     fromRef: CheckpointRef,
     toRef: CheckpointRef,
-    /** Files the fork changed, without those only commits of the target brought it. */
     fileCount: PositiveInt,
     /**
      * Whether the changes would merge into the target's files as saved after its turn `targetTurn`,
@@ -431,8 +432,8 @@ export const OrchestrationV2MergeBackChanges = Schema.Union([
       }),
     ]),
   }),
-  /** The fork's turns changed no files, or the target's commits have all of it. */
-  Schema.Struct({ status: Schema.Literal("unchanged"), ...MergeBackForkTurns }),
+  /** The fork's turns changed no files beyond the commits it shares with the target's HEAD. */
+  Schema.Struct({ status: Schema.Literal("unchanged"), ...MergeBackScope }),
   /** Both threads work in one folder, so the target already has the fork's files. */
   Schema.Struct({ status: Schema.Literal("same_checkout") }),
   Schema.Struct({

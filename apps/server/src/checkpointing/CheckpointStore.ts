@@ -75,8 +75,6 @@ export interface ListAuthoredPathsInput {
   readonly range?: VcsCheckpointRange;
   /** Compares from `fromCheckpointRef` itself, not from where a turn began after a branch switch. */
   readonly startsAtFrom?: boolean;
-  /** Leaves out what commits that `cwd`'s HEAD holds changed. For checkpoints of another worktree. */
-  readonly exceptHead?: boolean;
 }
 
 export interface DeleteCheckpointRefsInput {
@@ -140,6 +138,8 @@ export class CheckpointStore extends Context.Service<
       input: ListAuthoredPathsInput,
     ) => Effect.Effect<ReadonlySet<string> | null, CheckpointStoreError>;
 
+    readonly rebaseCheckpoint: VcsCheckpointOps["rebaseCheckpoint"];
+
     readonly writeDiffBase: VcsCheckpointOps["writeDiffBase"];
 
     readonly checkConflicts: VcsCheckpointOps["checkConflicts"];
@@ -153,8 +153,7 @@ export class CheckpointStore extends Context.Service<
 /** The changed files without what a pull or rebase brought in. Fails when Git cannot tell them apart. */
 export const readAuthoredFiles = Effect.fn("CheckpointStore.readAuthoredFiles")(function* (
   store: Pick<CheckpointStore["Service"], "diffCheckpoints" | "listAuthoredPaths">,
-  comparison: Omit<DiffCheckpointsInput, "format" | "filePaths"> &
-    Pick<ListAuthoredPathsInput, "exceptHead">,
+  comparison: Omit<DiffCheckpointsInput, "format" | "filePaths">,
 ) {
   const authoredPaths = yield* store.listAuthoredPaths(comparison);
   const numstat = yield* store.diffCheckpoints({ ...comparison, format: "numstat" });
@@ -297,6 +296,13 @@ export const make = Effect.gen(function* () {
     return yield* checkpoints.listAuthoredPaths(input);
   });
 
+  const rebaseCheckpoint: CheckpointStore["Service"]["rebaseCheckpoint"] = Effect.fn(
+    "rebaseCheckpoint",
+  )(function* (input) {
+    const checkpoints = yield* resolveCheckpoints(input.cwd);
+    return yield* checkpoints.rebaseCheckpoint(input);
+  });
+
   const writeDiffBase: CheckpointStore["Service"]["writeDiffBase"] = Effect.fn("writeDiffBase")(
     function* (input) {
       const checkpoints = yield* resolveCheckpoints(input.cwd);
@@ -339,6 +345,7 @@ export const make = Effect.gen(function* () {
     saveIndex,
     diffCheckpoints,
     listAuthoredPaths,
+    rebaseCheckpoint,
     writeDiffBase,
     checkConflicts,
     deleteCheckpointRefs,

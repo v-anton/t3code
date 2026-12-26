@@ -4225,6 +4225,7 @@
   "7cc51bad74173ba2": "Cambios de archivos no incluidos: la bifurcación dejó su propio worktree",
   "32af6ee45bd6f701": "Cambios de archivos no incluidos: los archivos de la bifurcación no se guardaron",
   "3664b4766a6ead83": "Cambios de archivos no incluidos: no se pudieron leer",
+  "ac24353bb4aa957b": "Los archivos que la bifurcación solo incorporó no están incluidos",
   "fc19ff3f9ab17c4b": "El trabajo posterior de la bifurcación no está incluido",
   "984f8c3d3aeb5aa7": "No hay cambios de archivos nuevos en la bifurcación",
   "61e45ba19c5e5ae7": "La bifurcación trabaja en el checkout de este hilo, así que sus archivos ya están aquí",

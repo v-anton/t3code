@@ -89,7 +89,11 @@ it.layer(layerTest)("MergeBackChanges", (it) => {
       yield* git(["init", "-b", "main"]);
       yield* git(["config", "user.email", "test@test.com"]);
       yield* git(["config", "user.name", "Test"]);
-      yield* write(cwd, { "shared.txt": "start\n", "inherited.txt": "start\n" });
+      yield* write(cwd, {
+        "shared.txt": "start\n",
+        "inherited.txt": "start\n",
+        "both.txt": "1\n2\n",
+      });
       yield* git(["add", "-A"]);
       yield* git(["commit", "-m", "test"]);
       yield* write(cwd, { "inherited.txt": "uncommitted before the fork\n" });
@@ -97,9 +101,13 @@ it.layer(layerTest)("MergeBackChanges", (it) => {
       const forkPoint = yield* forkPointCheckpointRef(scopeOf(fork));
       yield* git(["update-ref", forkPoint, before.ref]);
       yield* git(["worktree", "add", "--detach", worktree]);
+      yield* write(cwd, { "both.txt": "from the parent\n2\n" });
+      yield* git(["commit", "-m", "test", "both.txt"]);
+      yield* git(["merge", "--ff-only", "main"], undefined, worktree);
       yield* write(worktree, {
         "inherited.txt": "uncommitted before the fork\n",
         "shared.txt": "from the fork\n",
+        "both.txt": "from the parent\nfrom the fork\n",
         "new file.ts": "/** A provider could take /compact for a command. */\n",
         "documented.ts": "/** Documented. */\nexport const value = 1;\n",
         "data.bin": "\0\u0001",
@@ -133,13 +141,15 @@ it.layer(layerTest)("MergeBackChanges", (it) => {
       const prepare = service.prepare({
         commandId: CommandId.make("merge-back"),
         runId: runOf(fork, 1),
+        forkTurn: 1,
+        laterTurns: 0,
         forkedAfterRunId: runOf(parent, 1),
         source: { threadId: fork, cwd: worktree },
         target: { threadId: parent, cwd },
       });
       const changes = yield* prepare;
       if (changes.status !== "carried") return assert.fail(JSON.stringify(changes));
-      assert.equal(changes.fileCount, 4);
+      assert.equal(changes.fileCount, 5);
       // The edit both sides started with is no conflict, and neither are edits made since.
       assert.deepEqual(changes.merge, {
         status: "conflicts",
@@ -156,6 +166,8 @@ it.layer(layerTest)("MergeBackChanges", (it) => {
       const [omitted = "", ...patch] = text.split("\n");
       assert.include(omitted, '"data.bin" (binary)');
       assert.include(omitted, '"new file.ts" (not shown exactly)');
+      // The fork took this line in with a commit of the parent, so it is no news to it.
+      assert.include(patch, " from the parent");
       yield* git(["read-tree", changes.fromRef], undefined, worktree);
       yield* git(["apply", "--cached"], patch.join("\n"), worktree);
       const applied = (yield* git(["write-tree"], undefined, worktree)).trim();

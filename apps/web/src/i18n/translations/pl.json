@@ -13862,6 +13862,7 @@
   "7cc51bad74173ba2": "Zmiany plików nieuwzględnione: fork opuścił własny worktree",
   "32af6ee45bd6f701": "Zmiany plików nieuwzględnione: pliki forka nie zostały zapisane",
   "3664b4766a6ead83": "Zmiany plików nieuwzględnione: nie udało się ich odczytać",
+  "ac24353bb4aa957b": "Pliki, które fork tylko pobrał, nie są uwzględnione",
   "fc19ff3f9ab17c4b": "Późniejsza praca forka nie jest uwzględniona",
   "984f8c3d3aeb5aa7": "Brak nowych zmian plików w forku",
   "61e45ba19c5e5ae7": "Fork pracuje w checkoucie tego wątku, więc jego pliki już tu są",

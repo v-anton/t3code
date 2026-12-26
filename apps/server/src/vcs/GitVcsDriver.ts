@@ -18,6 +18,7 @@ import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import type { CheckpointRef } from "@t3tools/contracts/baseSchemas";
 import type { WorktreeSubmodules } from "@t3tools/contracts/environment";
 import {
   GitCommandError,
@@ -3032,6 +3033,95 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     return true;
   });
 
+  /** What `to` has differently than `from`: an index entry per path, mode 000000 where it is gone. */
+  const readTreeChanges = Effect.fnUntraced(function* (
+    operation: string,
+    cwd: string,
+    from: string,
+    to: string,
+  ) {
+    const changes = yield* execute({
+      operation,
+      cwd,
+      args: [
+        "diff-tree",
+        "-r",
+        "-z",
+        "--no-renames",
+        "--ignore-submodules=none",
+        `${from}^{tree}`,
+        `${to}^{tree}`,
+      ],
+      maxOutputBytes: VcsDriver.CHECKPOINT_DIFF_MAX_OUTPUT_BYTES,
+      outputMode: "error",
+    });
+    if (changes.stdoutInvalidUtf8) {
+      return yield* new VcsProcessExitError({
+        operation,
+        command: "git diff-tree",
+        cwd,
+        exitCode: 0,
+        detail: "A changed file's name is not UTF-8.",
+      });
+    }
+    // Pairs of `:<mode> <mode> <oid> <oid> <status>` and a path.
+    const fields = changes.stdout.split("\0");
+    return new Map(
+      fields.flatMap((name, index): Array<[string, string]> => {
+        if (index % 2 === 0) return [];
+        const [, mode, , oid] = fields[index - 1]!.split(" ");
+        return [[name, `${mode} ${oid}\t${name}\0`]];
+      }),
+    );
+  });
+
+  /** Saves the files of `tree`, with `entries` put over them, without using the folder's index. */
+  const writeComposedCheckpoint = Effect.fnUntraced(function* (input: {
+    readonly operation: string;
+    readonly cwd: string;
+    readonly tree: string;
+    readonly entries: ReadonlyArray<string>;
+    readonly parent?: string;
+    /** In seconds. Given, so saving the same files again gives the same commit. */
+    readonly date: string;
+    readonly ref: CheckpointRef;
+  }) {
+    const { operation, cwd } = input;
+    const directory = yield* fileSystem
+      .makeTempDirectoryScoped({ prefix: "t3code-diff-base-" })
+      .pipe(
+        Effect.mapError(
+          (cause) => new VcsCheckpointStorageError({ operation, cwd, stage: "isolate", cause }),
+        ),
+      );
+    const git = (args: ReadonlyArray<string>, stdin?: string) =>
+      execute({
+        operation,
+        cwd,
+        args: [...indexConfig, "-c", "index.sparse=false", ...durableWrite, ...args],
+        env: {
+          ...checkpointIdentity,
+          GIT_AUTHOR_DATE: `@${input.date} +0000`,
+          GIT_COMMITTER_DATE: `@${input.date} +0000`,
+          GIT_INDEX_FILE: path.join(directory, "index"),
+        },
+        ...(stdin === undefined ? {} : { stdin }),
+      }).pipe(Effect.map((result) => result.stdout.trim()));
+    yield* git(["-c", "core.hooksPath=/dev/null", "read-tree", `${input.tree}^{tree}`]);
+    yield* git(
+      ["-c", "core.hooksPath=/dev/null", "update-index", "-z", "--index-info"],
+      input.entries.join(""),
+    );
+    const commit = yield* git([
+      "commit-tree",
+      yield* git(["write-tree"]),
+      ...(input.parent === undefined ? [] : ["-p", input.parent]),
+      "-m",
+      `t3 diff base ref=${input.ref}`,
+    ]);
+    yield* git([...updateRef, input.ref, commit]);
+  }, Effect.scoped);
+
   const checkpoints: VcsDriver.VcsCheckpointOps = {
     prepareCheckpoint,
     // A kept index that turns out stale costs one more capture, rebuilt as before.
@@ -4121,12 +4211,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             ).pipe(Effect.map((lists) => lists.flat()));
       const [recentCommits, ...pathLists] = yield* Effect.all(
         [
-          listLines([
-            "rev-list",
-            `--max-age=${capturedAt}`,
-            `${startHead}..${endHead}`,
-            ...(input.exceptHead ? ["^HEAD"] : []),
-          ]),
+          listLines(["rev-list", `--max-age=${capturedAt}`, `${startHead}..${endHead}`]),
           listPaths(["diff", startHead, `${turnStart}^{commit}`]),
           listPaths(["diff", endHead, `${to}^{commit}`]),
           listCommitPaths([`${endHead}..${startHead}`]),
@@ -4177,70 +4262,71 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       return new Set([...pathLists.flat(), ...ownCommitPaths].filter((path) => path.length > 0));
     }),
 
+    rebaseCheckpoint: Effect.fn("GitVcsDriver.checkpoints.rebaseCheckpoint")(function* (input) {
+      const operation = "GitVcsDriver.checkpoints.rebaseCheckpoint";
+      const read = (args: ReadonlyArray<string>, allowNonZeroExit = false) =>
+        execute({ operation, cwd: input.cwd, args, allowNonZeroExit }).pipe(
+          Effect.map((result) => result.stdout.trim()),
+        );
+      const [commit = "", capturedAt = "", start = ""] = (yield* read([
+        "log",
+        "--no-walk",
+        "--format=%H %ct %P",
+        `${input.checkpointRef}^{commit}`,
+      ])).split(" ");
+      // Empty for a branch without commits, and below without a shared commit.
+      const head = yield* read(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], true);
+      const shared =
+        head === "" || start === ""
+          ? ""
+          : yield* read(["merge-base", head, `${input.sharedWithRef}^1`], true);
+      // Prints nothing when the checkpoint was already taken on top of it.
+      const onto =
+        shared === "" ? "" : yield* read(["rev-list", "--max-count=1", shared, `^${start}`]);
+      if (onto === "") {
+        yield* execute({
+          operation,
+          cwd: input.cwd,
+          args: [...durableWrite, ...updateRef, input.rebasedRef, commit],
+        });
+        return;
+      }
+      const [edits, commits] = yield* Effect.all(
+        [
+          readTreeChanges(operation, input.cwd, start, commit),
+          readTreeChanges(operation, input.cwd, start, onto),
+        ],
+        { concurrency: 2 },
+      );
+      yield* writeComposedCheckpoint({
+        operation,
+        cwd: input.cwd,
+        tree: onto,
+        entries: [...edits].flatMap(([name, entry]) => (commits.has(name) ? [] : [entry])),
+        parent: onto,
+        // listAuthoredPaths tells newer commits from older ones by it.
+        date: capturedAt,
+        ref: input.rebasedRef,
+      });
+    }),
+
     writeDiffBase: Effect.fn("GitVcsDriver.checkpoints.writeDiffBase")(function* (input) {
       const operation = "GitVcsDriver.checkpoints.writeDiffBase";
-      const directory = yield* fileSystem
-        .makeTempDirectoryScoped({ prefix: "t3code-diff-base-" })
-        .pipe(
-          Effect.mapError(
-            (cause) =>
-              new VcsCheckpointStorageError({ operation, cwd: input.cwd, stage: "isolate", cause }),
-          ),
-        );
-      const git = (args: ReadonlyArray<string>, stdin?: string) =>
-        execute({
-          operation,
-          cwd: input.cwd,
-          args: [...indexConfig, "-c", "index.sparse=false", ...durableWrite, ...args],
-          env: {
-            ...checkpointIdentity,
-            // Fixed, so saving the same base again gives the same commit.
-            GIT_AUTHOR_DATE: "@0 +0000",
-            GIT_COMMITTER_DATE: "@0 +0000",
-            GIT_INDEX_FILE: path.join(directory, "index"),
-          },
-          ...(stdin === undefined ? {} : { stdin }),
-          maxOutputBytes: VcsDriver.CHECKPOINT_DIFF_MAX_OUTPUT_BYTES,
-          outputMode: "error",
-        });
-      const changes = yield* git([
-        "diff-tree",
-        "-r",
-        "-z",
-        "--no-renames",
-        `${input.toCheckpointRef}^{tree}`,
-        `${input.fromCheckpointRef}^{tree}`,
-      ]);
-      if (changes.stdoutInvalidUtf8) {
-        return yield* new VcsProcessExitError({
-          operation,
-          command: "git diff-tree",
-          cwd: input.cwd,
-          exitCode: 0,
-          detail: "A changed file's name is not UTF-8.",
-        });
-      }
-      // Pairs of `:<mode> <mode> <oid> <oid> <status>` and a path. Mode 000000 drops the path.
-      const fields = changes.stdout.split("\0");
-      const entries = fields.flatMap((name, index) => {
-        if (index % 2 === 0 || !input.paths.has(name)) return [];
-        const [, mode, , oid] = fields[index - 1]!.split(" ");
-        return [`${mode} ${oid}\t${name}\0`];
-      });
-      yield* git([
-        "-c",
-        "core.hooksPath=/dev/null",
-        "read-tree",
-        `${input.toCheckpointRef}^{tree}`,
-      ]);
-      yield* git(
-        ["-c", "core.hooksPath=/dev/null", "update-index", "-z", "--index-info"],
-        entries.join(""),
+      const changes = yield* readTreeChanges(
+        operation,
+        input.cwd,
+        input.toCheckpointRef,
+        input.fromCheckpointRef,
       );
-      const tree = (yield* git(["write-tree"])).stdout.trim();
-      const commit = yield* git(["commit-tree", tree, "-m", `t3 diff base ref=${input.baseRef}`]);
-      yield* git([...updateRef, input.baseRef, commit.stdout.trim()]);
-    }, Effect.scoped),
+      yield* writeComposedCheckpoint({
+        operation,
+        cwd: input.cwd,
+        tree: input.toCheckpointRef,
+        entries: [...changes].flatMap(([name, entry]) => (input.paths.has(name) ? [entry] : [])),
+        date: "0",
+        ref: input.baseRef,
+      });
+    }),
 
     checkConflicts: CheckpointConflicts.make(
       execute,

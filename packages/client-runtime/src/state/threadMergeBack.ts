@@ -67,13 +67,20 @@ const UNAVAILABLE = {
 >;
 
 function describeChanges(changes: OrchestrationV2MergeBackChanges, resolve: M): string {
-  const list = (messages: ReadonlyArray<string | Msg>, laterTurns: number) =>
-    [...messages, ...(laterTurns > 0 ? [msg("The fork's later work is not included")] : [])]
+  const list = (
+    messages: ReadonlyArray<string | Msg>,
+    { importedFiles, laterTurns }: { readonly importedFiles: number; readonly laterTurns: number },
+  ) =>
+    [
+      ...messages,
+      ...(importedFiles > 0 ? [msg("Files the fork only pulled in are not included")] : []),
+      ...(laterTurns > 0 ? [msg("The fork's later work is not included")] : []),
+    ]
       .map((message) => resolve(message))
       .join(" · ");
   switch (changes.status) {
     case "unchanged":
-      return list([msg("No new file changes in the fork")], changes.laterTurns);
+      return list([msg("No new file changes in the fork")], changes);
     case "same_checkout":
       return resolve(
         msg("The fork works in this thread's checkout, so its files are already here"),
@@ -87,7 +94,7 @@ function describeChanges(changes: OrchestrationV2MergeBackChanges, resolve: M): 
           msg`${plural({ count }, { one: part`Includes a patch of ${{ count }} file`, other: part`Includes a patch of ${{ count }} files` })}`,
           describeConflicts(changes.merge),
         ],
-        changes.laterTurns,
+        changes,
       );
     }
   }
