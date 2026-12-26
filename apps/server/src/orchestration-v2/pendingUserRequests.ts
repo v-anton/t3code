@@ -321,8 +321,10 @@ export function requestNotice(
     };
   }
   const { need, situation, limit } = describeUserOnlyRequest(request);
+  // The apps show a child's approval in its parent's thread too, but a card only in its own.
+  const where = request.type === "card" ? ", in that task's thread" : "";
   return {
     need,
-    text: `Delegated task ${taskId} ${situation}. Only the user can answer it, in that task's thread. ${limit} Tell the user what waits there, or cancel the task and delegate it again if it should not wait. See what it asks for with t3_pending_request action read, ${target}. If it is no longer pending, it was answered or dismissed.`,
+    text: `Delegated task ${taskId} ${situation}. Only the user can answer it${where}. ${limit} Read what it asks for with t3_pending_request action read, ${target}. Then tell the user, or cancel the task and delegate it again if it should not wait. If it is no longer pending, it was answered or dismissed.`,
   };
 }
