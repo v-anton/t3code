@@ -1071,9 +1071,8 @@ it.live("a dry run sees what an administrator's policy or a client's sign-in wou
       },
       messages: [{ role: "user", text: "Look", createdAt: "2026-01-01T00:00:00.000Z" }],
     };
-    yield* Context.get(services, ServerSettings.ServerSettingsService).updateSettings({
-      workflowsEnabled: false,
-    });
+    const settings = Context.get(services, ServerSettings.ServerSettingsService);
+    yield* settings.updateSettings({ workflowsEnabled: false });
     const docs = { name: "docs", server: { command: "docs" } };
     const script = {
       id: "run",
@@ -1106,6 +1105,18 @@ it.live("a dry run sees what an administrator's policy or a client's sign-in wou
     expect(yield* verdictOf(linked, "t3_thread_import", moved)).toMatchObject({
       verdict: "allowed",
     });
+    const guides = { pullRequests: [{ url: "https://github.com/example/repo/pull/1" }] };
+    for (const [switches, verdict] of [
+      [{ enableAgentDeviceAccess: false, reviewGuidesEnabled: false }, "denied"],
+      [{ enableAgentDeviceAccess: true, reviewGuidesEnabled: true }, "allowed"],
+    ] as const) {
+      yield* settings.updateSettings({ enableDeviceSupport: true, ...switches });
+      expect(yield* verdictOf(inThread, "device_list", {})).toMatchObject({ verdict: "allowed" });
+      expect(yield* verdictOf(inThread, "device_open", {})).toMatchObject({ verdict });
+      expect(yield* verdictOf(inThread, "write_pull_request_guides", guides)).toMatchObject({
+        verdict,
+      });
+    }
     for (const [tool, args, verdict] of [
       ["schedule_task", { ...create, enabled: false }, "allowed"],
       ["schedule_task", { ...existing, title: "Look again" }, "allowed"],

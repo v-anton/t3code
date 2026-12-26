@@ -20,6 +20,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as DeviceService from "../../../device/DeviceService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 
 const dependencies = [
   McpInvocationContext.McpInvocationContext,
@@ -41,7 +42,7 @@ const DeviceListTool = Tool.make("device_list", {
   }),
   success: DeviceToolListResult,
   failure: DeviceToolFailure,
-  dependencies,
+  dependencies: [...dependencies, ServerSettings.ServerSettingsService],
 })
   .annotate(Tool.Title, "List devices")
   .annotate(Tool.Readonly, true)
@@ -63,6 +64,7 @@ const DeviceOpenTool = Tool.make("device_open", {
     ServerConfig.ServerConfig,
     // The thread's project can name the Expo project a cloud device runs under.
     ProjectService.ProjectService,
+    ServerSettings.ServerSettingsService,
   ],
 })
   .annotate(Tool.Title, "Open device")

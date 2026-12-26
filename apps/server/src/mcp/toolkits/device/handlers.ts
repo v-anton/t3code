@@ -18,6 +18,7 @@ import * as Option from "effect/Option";
 import * as DeviceService from "../../../device/DeviceService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import { threadWorkspaceRoot } from "../../../project/threadWorkspaceRoot.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { DeviceScreenshotToolkit, DeviceStandardToolkit, DeviceToolkit } from "./tools.ts";
@@ -113,15 +114,14 @@ const requireDeviceAccess = McpInvocationContext.requireThreadMcpCapability("dev
   ),
 );
 
-const assertDevicesOn = ({ hostStatus }: Pick<DeviceServiceState, "hostStatus">) =>
-  hostStatus === "disabled"
-    ? Effect.fail(
-        new DeviceToolUnavailableError({
-          reason:
-            "Device support is off. Ask the user to enable it in the Device panel before installing or starting device tools.",
-        }),
-      )
-    : Effect.void;
+const devicesOff = new DeviceToolUnavailableError({
+  reason:
+    "Device support is off. Ask the user to enable it in the Device panel before installing or starting device tools.",
+});
+const agentAccessMissing = new DeviceToolUnavailableError({
+  reason:
+    "Agent device access requires enabled device support, agent access, and an available simulator platform on this host.",
+});
 
 const slicePrefix = (text: string, max: number) =>
   text.slice(0, splitsSurrogatePair(text, max) ? max - 1 : max);
@@ -305,7 +305,7 @@ const handlers = {
       const scope = yield* requireDeviceAccess;
       const devices = yield* DeviceService.DeviceService;
       const state = yield* devices.list;
-      yield* assertDevicesOn(state);
+      if (state.hostStatus === "disabled") return yield* devicesOff;
       const hostId = yield* resolveHostId(state.hosts, input?.hostId);
       const open = state.sessions
         .filter(
@@ -336,15 +336,12 @@ const handlers = {
         (device) => device.id === input.deviceId && device.hostId === input.hostId,
       );
       const state = listed ? known : yield* devices.list;
-      yield* assertDevicesOn(state);
+      if (state.hostStatus === "disabled") return yield* devicesOff;
       const hostId = yield* resolveHostId(state.hosts, input.hostId);
       const target = yield* pickDevice(state, { ...input, hostId });
       // Resolve consent and agent connectivity before booting or registering a session.
       if (!(yield* devices.agentReadinessIfSupported(target.hostId))) {
-        return yield* new DeviceToolUnavailableError({
-          reason:
-            "Agent device access requires enabled device support, agent access, and an available simulator platform on this host.",
-        });
+        return yield* agentAccessMissing;
       }
       const session = yield* devices
         .open(
@@ -502,17 +499,18 @@ function pngDimensions(png: Uint8Array): { width: number; height: number } {
 
 const { device_screenshot, ...standardHandlers } = handlers;
 
-const devicesOn = () =>
-  DeviceService.DeviceService.pipe(
-    Effect.flatMap((devices) => devices.state),
-    Effect.tap(assertDevicesOn),
-    Effect.as({}),
-  );
+const switchedOn = Effect.fnUntraced(function* (needsAgentAccess: boolean) {
+  const { getSettings } = yield* ServerSettings.ServerSettingsService;
+  const { enableDeviceSupport, enableAgentDeviceAccess } = yield* getSettings;
+  if (!enableDeviceSupport) return yield* devicesOff;
+  if (needsAgentAccess && !enableAgentDeviceAccess) return yield* agentAccessMissing;
+  return {};
+});
 
 export const layerStandard = McpToolAccess.toLayer("devices", DeviceStandardToolkit, {
   ...standardHandlers,
-  device_list: McpToolAccess.withFacts(handlers.device_list, devicesOn),
-  device_open: McpToolAccess.withFacts(handlers.device_open, devicesOn),
+  device_list: McpToolAccess.withFacts(handlers.device_list, () => switchedOn(false)),
+  device_open: McpToolAccess.withFacts(handlers.device_open, () => switchedOn(true)),
 });
 
 export const layerScreenshot = McpToolAccess.toLayer("devices", DeviceScreenshotToolkit, {
