@@ -8,6 +8,7 @@ import {
   workflowRunLists,
   workflowRunNow,
   workflowRunState,
+  workflowsNeedingYou,
   type WorkflowListTab,
   type WorkflowRunNode,
   type WorkflowRunTone,
@@ -208,19 +209,6 @@ function EnvironmentRuns(props: {
 
 const TAB_ORDER: ReadonlyArray<WorkflowListTab> = ["needs-you", "running", "all"];
 
-/** What waits on a person in each environment, as the kinds of question are counted from. */
-const needsYouSources = (snapshots: ReadonlyArray<WorkflowRunsSnapshot>) =>
-  snapshots.map((snapshot) => ({
-    workflows: snapshot.workflows,
-    nodes: workflowRunLists(
-      groupWorkflowRuns(
-        snapshot.workflows,
-        listedWorkflowRuns(snapshot.runs, false).runs,
-        snapshot.questions,
-      ),
-    )["needs-you"],
-  }));
-
 /** The Workflows tab: what waits on you first, in every environment this device is connected to. */
 export function WorkflowsScreen() {
   const { environments, isReady } = useEnvironments();
@@ -274,7 +262,7 @@ export function WorkflowsScreen() {
       : null;
   const kinds =
     shown === "needs-you"
-      ? workflowQuestionKinds(needsYouSources(withRuns.map(({ snapshot }) => snapshot)), kind)
+      ? workflowQuestionKinds(workflowsNeedingYou(withRuns.map(({ snapshot }) => snapshot)), kind)
       : [];
   const pickKind = (next: string | undefined) => {
     // Held here, so answering the kind's last question does not move the list on.

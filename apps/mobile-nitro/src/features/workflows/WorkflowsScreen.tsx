@@ -9,6 +9,7 @@ import {
   workflowRunLists,
   workflowRunNow,
   workflowRunState,
+  workflowsNeedingYou,
   type WorkflowListTab,
   type WorkflowRunNode,
 } from "@t3tools/client-runtime/workflows";
@@ -58,18 +59,6 @@ const NOTHING: Record<WorkflowListTab, string> = {
 };
 
 const TAB_ORDER: ReadonlyArray<WorkflowListTab> = ["needs-you", "running", "all"];
-
-const needsYouSources = (snapshots: ReadonlyArray<WorkflowRunsSnapshot>) =>
-  snapshots.map((snapshot) => ({
-    workflows: snapshot.workflows,
-    nodes: workflowRunLists(
-      groupWorkflowRuns(
-        snapshot.workflows,
-        listedWorkflowRuns(snapshot.runs, false).runs,
-        snapshot.questions,
-      ),
-    )["needs-you"],
-  }));
 
 function FilterChip(props: {
   readonly label: string;
@@ -332,7 +321,7 @@ export function WorkflowsScreen(props?: { readonly standalone?: boolean }) {
   const kind = shown === "needs-you" ? preferences.workflowQuestionKind : null;
   const kinds =
     shown === "needs-you"
-      ? workflowQuestionKinds(needsYouSources(withRuns.map(({ snapshot }) => snapshot)), kind)
+      ? workflowQuestionKinds(workflowsNeedingYou(withRuns.map(({ snapshot }) => snapshot)), kind)
       : [];
   const pickKind = (next: string | null) => {
     setTab("needs-you");

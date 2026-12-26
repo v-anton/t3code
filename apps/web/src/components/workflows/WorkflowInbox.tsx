@@ -18,6 +18,7 @@ import {
   withWorkflowRun,
 } from "@t3tools/client-runtime/workflows";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { nextFocusKey, stepFocusKey } from "@t3tools/client-runtime/list-focus";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   type WorkflowRunReference,
@@ -77,13 +78,11 @@ import { useWorkflowRunPhase, WORKFLOW_TONE_TEXT, WorkflowRunTrack } from "./Wor
 import { WorkflowsEmpty } from "./WorkflowsEmpty";
 import {
   workflowInboxLinks,
-  workflowInboxNext,
   workflowInboxPrimaryLink,
   workflowInboxQueue,
   workflowInboxRows,
   workflowInboxRunList,
   workflowInboxRunRows,
-  workflowInboxStep,
   type WorkflowInboxAsk,
   type WorkflowInboxFilter,
   type WorkflowInboxLinks,
@@ -373,6 +372,7 @@ export function WorkflowInbox({
         filter,
       );
   const queueByKey = new Map(queue.map((row) => [row.key, row]));
+  const queueKeys = queue.map((row) => row.key);
   // Under Needs you the list moves over answered rows; under All runs every run is a stop.
   const stops = (key: string) => allRuns || askOpen(queueByKey.get(key)?.ask ?? null);
   const names = (row: WorkflowInboxRow, runId: string | null) =>
@@ -647,7 +647,7 @@ export function WorkflowInbox({
   // answer's reply arrives.
   const advance = useStableCallback((from: string, picksAtAnswer: number) => {
     if (allRuns || picks.current !== picksAtAnswer) return;
-    const next = workflowInboxNext(queue, from, (key) => key !== from && stops(key));
+    const next = nextFocusKey(queueKeys, from, (key) => key !== from && stops(key));
     const row = queue.find((candidate) => candidate.key === next) ?? null;
     keepFocusInQueue(row);
     follow(row);
@@ -785,7 +785,7 @@ export function WorkflowInbox({
     const navigate = () => {
       if (key === "j" || key === "k") {
         event.preventDefault();
-        pick(workflowInboxStep(queue, current?.key ?? null, key === "j" ? 1 : -1, stops));
+        pick(stepFocusKey(queueKeys, current?.key ?? null, key === "j" ? 1 : -1, stops));
         return true;
       }
       if (key === "l" && links !== null && links.inApp.length > 0) {
@@ -841,7 +841,7 @@ export function WorkflowInbox({
     }
     const move = (step: 1 | -1) => {
       event.preventDefault();
-      pick(workflowInboxStep(queue, current?.key ?? null, step, stops));
+      pick(stepFocusKey(queueKeys, current?.key ?? null, step, stops));
     };
     switch (key) {
       case "j":

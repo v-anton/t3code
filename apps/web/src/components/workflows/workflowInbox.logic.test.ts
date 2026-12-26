@@ -1,7 +1,6 @@
-import type { WorkflowRunsSnapshot } from "@t3tools/contracts/workflow";
 import { describe, expect, it } from "vite-plus/test";
 
-import { workflowInboxNext, workflowInboxRows } from "./workflowInbox.logic";
+import { workflowInboxRows } from "./workflowInbox.logic";
 
 const run = (runId: string, title: string, url: string) => ({
   runId,
@@ -29,21 +28,6 @@ const question = (runId: string, askedAt: string, kind: string) => ({
   askedAt,
   thread: null,
 });
-const snapshot: WorkflowRunsSnapshot = {
-  workflows: [],
-  runs: [
-    run("a", "#1 Crash on start", "https://example.com/o/r/issues/1"),
-    run("b", "PR #2 Fix crash", "https://example.com/o/r/pull/2"),
-    run("c", "#3 Slow diff", "https://example.com/o/r/issues/3"),
-  ],
-  questions: [
-    question("a", "2026-12-01T10:00:00.000Z", "bug"),
-    question("b", "2026-12-01T11:00:00.000Z", "merge"),
-    question("c", "2026-12-01T12:00:00.000Z", "bug"),
-  ],
-};
-const rows = workflowInboxRows(snapshot);
-const keys = (list: ReadonlyArray<{ readonly key: string }>) => list.map((row) => row.key);
 
 describe("workflow inbox queue", () => {
   it("reads a subject's kind before its address, and only the address's path, even where URL.parse is missing", () => {
@@ -71,13 +55,5 @@ describe("workflow inbox queue", () => {
     } finally {
       URL.parse = parse;
     }
-  });
-
-  it("advances to the next open row, then back, then to nothing at the end", () => {
-    const [a, b, c] = keys(rows) as [string, string, string];
-    expect(workflowInboxNext(rows, a, (key) => key !== a)).toBe(b);
-    // The last row resolved: the nearest open one before it.
-    expect(workflowInboxNext(rows, c, (key) => key === a)).toBe(a);
-    expect(workflowInboxNext(rows, c, () => false)).toBeNull();
   });
 });

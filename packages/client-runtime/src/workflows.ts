@@ -272,6 +272,19 @@ export function workflowRunLists(
   };
 }
 
+/** What waits on a person in each environment, as `workflowQuestionKinds` counts its kinds. */
+export const workflowsNeedingYou = (snapshots: ReadonlyArray<WorkflowRunsSnapshot>) =>
+  snapshots.map((snapshot) => ({
+    workflows: snapshot.workflows,
+    nodes: workflowRunLists(
+      groupWorkflowRuns(
+        snapshot.workflows,
+        listedWorkflowRuns(snapshot.runs, false).runs,
+        snapshot.questions,
+      ),
+    )["needs-you"],
+  }));
+
 /** Whether a run is of this workflow or invoked one, so a workflow that only runs inside others is found. */
 export function workflowRunInvolves(node: WorkflowRunNode, workflow: string): boolean {
   return (

@@ -148,37 +148,6 @@ export function workflowInboxQueue(
     );
 }
 
-/**
- * Where the selection goes once `from` is resolved: the next open row after it in the queue as
- * shown, else the nearest open one before it, else nowhere (the queue is clear).
- */
-export function workflowInboxNext(
-  queue: ReadonlyArray<WorkflowInboxRow>,
-  from: string,
-  isOpen: (key: string) => boolean,
-): string | null {
-  const at = queue.findIndex((row) => row.key === from);
-  if (at === -1) return queue.find((row) => isOpen(row.key))?.key ?? null;
-  const after = queue.slice(at + 1).find((row) => isOpen(row.key));
-  if (after !== undefined) return after.key;
-  return queue.slice(0, at).findLast((row) => isOpen(row.key))?.key ?? null;
-}
-
-/** The open row `step` rows away from `from`, skipping answered ones; stays put at either end. */
-export function workflowInboxStep(
-  queue: ReadonlyArray<WorkflowInboxRow>,
-  from: string | null,
-  step: 1 | -1,
-  isOpen: (key: string) => boolean,
-): string | null {
-  const openRows = queue.filter((row) => isOpen(row.key) || row.key === from);
-  if (openRows.length === 0) return null;
-  const at = from === null ? -1 : openRows.findIndex((row) => row.key === from);
-  if (at === -1) return (step === 1 ? openRows[0] : openRows.at(-1))?.key ?? null;
-  const next = Math.min(openRows.length - 1, Math.max(0, at + step));
-  return openRows[next]?.key ?? null;
-}
-
 /** What a question links to: what opens beside the queue, and what only opens on the web. */
 export interface WorkflowInboxLinks {
   /** Issues, pull requests and agent threads the app's own views open; the run's subject first. */

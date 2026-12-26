@@ -1,4 +1,4 @@
-import { useAtomValue } from "@effect/atom-react";
+import { useAtom, useAtomValue } from "@effect/atom-react";
 import {
   askedAgo,
   formatRelativeTimeSentence,
@@ -18,6 +18,7 @@ import {
   type WorkflowRunNode,
   withWorkflowRun,
 } from "@t3tools/client-runtime/workflows";
+import { workflowReasonAtom } from "@t3tools/client-runtime/state/workflow-reasons";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { WorkflowQuestion } from "@t3tools/contracts/workflow";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -61,9 +62,6 @@ function focusOnMount(input: TextInputRef | null) {
   input?.focus();
 }
 
-// Opened by a choice the server refuses without a reason; it goes with the answer sent next.
-type QuestionReason = { readonly for: string; readonly text: string };
-
 function QuestionCard(props: {
   readonly environmentId: EnvironmentId;
   readonly question: WorkflowQuestion;
@@ -72,13 +70,11 @@ function QuestionCard(props: {
   readonly onOpenThread: (() => void) | null;
   /** Under its step in the timeline, which already says that it asks. */
   readonly inline?: boolean;
-  /** Held by the run: the card is made again under its step once the steps load. */
-  readonly reason: QuestionReason | null;
-  readonly onReason: (reason: QuestionReason) => void;
 }) {
   const theme = useTheme();
   const m = useMessages();
-  const { question, reason, onReason: setReason } = props;
+  const { question } = props;
+  const [reason, setReason] = useAtom(workflowReasonAtom(props.environmentId, question));
   const view = readWorkflowQuestion(question);
   const [busy, setBusy] = useState<string | null>(null);
   const choose = async ({ value: choice, requireReason }: WorkflowQuestionChoice) => {
@@ -104,6 +100,7 @@ function QuestionCard(props: {
       { reportFailure: false },
     );
     setBusy(null);
+    if (result._tag === "Success") setReason(null);
     reportFailure(mNow(msg("Could not send the answer")), result);
   };
   return (
@@ -209,7 +206,6 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
     serverEnvironment.cancelWorkflowRun.permissionAtom(environmentId),
   );
   const [busy, setBusy] = useState(false);
-  const [reasons, setReasons] = useState<Readonly<Record<string, QuestionReason>>>({});
   // Taken in the handler itself: a second tap can land before the busy state renders.
   const acting = useRef(false);
   const act = async (work: () => Promise<void>) => {
@@ -266,8 +262,6 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
   );
   const question = (asked: WorkflowQuestion, inline = false) => {
     const thread = asked.thread === null ? null : threadTarget(asked.thread);
-    // A step asked again is a new question, so what was typed for the last one does not follow.
-    const reasonKey = `${asked.name}:${asked.askedAt}`;
     return (
       <QuestionCard
         inline={inline}
@@ -278,8 +272,6 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
         onOpenThread={
           thread === null ? null : () => openThread(thread, readWorkflowQuestion(asked).title)
         }
-        reason={reasons[reasonKey] ?? null}
-        onReason={(next) => setReasons((current) => ({ ...current, [reasonKey]: next }))}
       />
     );
   };
