@@ -3,6 +3,7 @@ import {
   useEffect,
   useImperativeHandle,
   useState,
+  type ComponentProps,
   type MouseEventHandler,
   type PointerEventHandler,
   type ReactNode,
@@ -11,6 +12,7 @@ import {
 import { msg, useGT, useMessages } from "gt-react";
 import {
   CheckIcon,
+  ChevronDownIcon,
   ChevronLeftIcon,
   Minimize2Icon,
   PlayIcon,
@@ -26,6 +28,7 @@ import { cn, isMacPlatform } from "~/lib/utils";
 import { useShortcutModifierState } from "../../shortcutModifierState";
 import { StageBackdropButtonArt, useSidebarStageBackdropVariant } from "../SidebarStageBackdrop";
 import { Button } from "../ui/button";
+import { Menu, MenuItem, MenuPopup, MenuShortcut, MenuTrigger } from "../ui/menu";
 import { Spinner } from "../ui/spinner";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -33,6 +36,7 @@ import {
   alternateComposerDispatchAction,
   resolveComposerDispatchMode,
 } from "@t3tools/client-runtime/state/composer-dispatch";
+import { turnOnlyStopLabel } from "@t3tools/client-runtime/state/thread-subagents";
 
 interface PendingActionState {
   questionIndex: number;
@@ -50,11 +54,13 @@ interface ComposerPrimaryActionsProps {
   pendingAction: PendingActionState | null;
   isRunning: boolean;
   canInterrupt: boolean;
+  keptSubagentCount?: number;
   runId?: string | null;
   followUpBehavior?: "queue" | "steer";
   canSteer?: boolean;
   alternateShortcutLabel?: string | null;
   stopShortcutLabel?: string | null;
+  stopTurnShortcutLabel?: string | null;
   /** Dictation is running; Send finishes it and submits once the transcript lands. */
   voiceInputActive?: boolean;
   isSendBusy: boolean;
@@ -70,7 +76,7 @@ interface ComposerPrimaryActionsProps {
   onSubmitMessage?: MouseEventHandler<HTMLButtonElement>;
   onResume?: () => void;
   onPreviousPendingQuestion: () => void;
-  onInterrupt: () => void;
+  onInterrupt: (keepSubagents: boolean) => void;
   stopRef?: Ref<ComposerStopHandle | null>;
   compactBeforeSendTokens?: number | null;
   hideCompactToggle?: boolean;
@@ -116,14 +122,14 @@ type StopPhase = "pending" | "timedOut" | "landed" | null;
 
 /** Lets the stop shortcut go through the same pending Stop state as a click. */
 export interface ComposerStopHandle {
-  requestStop: () => void;
+  requestStop: (keepSubagents: boolean) => void;
 }
 
 function useStopPhase(input: {
   runId: string | null;
   canInterrupt: boolean;
   canOperateThread: boolean;
-  onInterrupt: () => void;
+  onInterrupt: (keepSubagents: boolean) => void;
   stopRef: Ref<ComposerStopHandle | null> | undefined;
 }) {
   const { runId, canInterrupt, canOperateThread, onInterrupt, stopRef } = input;
@@ -151,13 +157,15 @@ function useStopPhase(input: {
       return () => clearTimeout(timeout);
     }
   }, [stopPhase]);
-  const requestStop = (clicked: boolean) => {
+  const requestStop = (clicked: boolean, keepSubagents: boolean) => {
     if (!canOperateThread || stopPhase === "pending") return;
     setStopPhase("pending");
     setStopClicked(clicked);
-    onInterrupt();
+    onInterrupt(keepSubagents);
   };
-  useImperativeHandle(stopRef, () => ({ requestStop: () => requestStop(false) }));
+  useImperativeHandle(stopRef, () => ({
+    requestStop: (keepSubagents) => requestStop(false, keepSubagents),
+  }));
   return [stopPhase, requestStop] as const;
 }
 
@@ -208,12 +216,58 @@ function StopGenerationButton({
   );
 }
 
+/** Stop, with a menu beside it while a stop can spare subagents T3 started. */
+function StopControl({
+  keptSubagentCount,
+  stopTurnShortcutLabel,
+  onStop,
+  ...button
+}: Omit<ComponentProps<typeof StopGenerationButton>, "onStop"> & {
+  keptSubagentCount: number;
+  stopTurnShortcutLabel: string | null;
+  onStop: (keepSubagents: boolean) => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  return (
+    <span className="flex shrink-0 items-center gap-0.5">
+      {keptSubagentCount > 0 && button.canOperateThread && button.stopPhase !== "pending" ? (
+        <Menu>
+          <MenuTrigger
+            render={<Button size="icon-sm" variant="ghost" aria-label={gt`More ways to stop`} />}
+            onPointerDown={
+              button.preserveComposerFocusOnPointerDown ? preventPointerFocus : undefined
+            }
+          >
+            <ChevronDownIcon />
+          </MenuTrigger>
+          <MenuPopup side="top" align="end">
+            <MenuItem variant="destructive" onClick={() => onStop(false)}>
+              {gt`Stop everything`}
+              {button.stopShortcutLabel ? (
+                <MenuShortcut>{button.stopShortcutLabel}</MenuShortcut>
+              ) : null}
+            </MenuItem>
+            <MenuItem onClick={() => onStop(true)}>
+              {turnOnlyStopLabel(keptSubagentCount, m)}
+              {stopTurnShortcutLabel ? <MenuShortcut>{stopTurnShortcutLabel}</MenuShortcut> : null}
+            </MenuItem>
+          </MenuPopup>
+        </Menu>
+      ) : null}
+      <StopGenerationButton {...button} onStop={() => onStop(false)} />
+    </span>
+  );
+}
+
 /** The collapsed mobile composer's Stop, shown in place of `children` while a turn can be stopped. */
 export function CollapsedComposerStopAction({
   children,
   stopShortcutLabel = null,
+  stopTurnShortcutLabel = null,
   canOperateThread,
   canInterrupt,
+  keptSubagentCount,
   runId,
   hasSendableContent,
   isEditingQueuedMessage,
@@ -222,12 +276,14 @@ export function CollapsedComposerStopAction({
 }: {
   children: ReactNode;
   stopShortcutLabel?: string | null;
+  stopTurnShortcutLabel?: string | null;
   canOperateThread: boolean;
   canInterrupt: boolean;
+  keptSubagentCount: number;
   runId: string | null;
   hasSendableContent: boolean;
   isEditingQueuedMessage: boolean;
-  onInterrupt: () => void;
+  onInterrupt: (keepSubagents: boolean) => void;
   stopRef?: Ref<ComposerStopHandle | null>;
 }) {
   const [stopPhase, requestStop] = useStopPhase({
@@ -257,13 +313,15 @@ export function CollapsedComposerStopAction({
       data-chat-composer-collapsed-controls="true"
       className="flex shrink-0"
     >
-      <StopGenerationButton
+      <StopControl
+        keptSubagentCount={keptSubagentCount}
+        stopTurnShortcutLabel={stopTurnShortcutLabel}
         stopPhase={stopPhase}
         canOperateThread={canOperateThread}
         insidePendingAction={false}
         stopShortcutLabel={stopShortcutLabel}
         preserveComposerFocusOnPointerDown
-        onStop={() => requestStop(true)}
+        onStop={(keepSubagents) => requestStop(true, keepSubagents)}
       />
     </span>
   );
@@ -276,11 +334,13 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   pendingAction,
   isRunning,
   canInterrupt,
+  keptSubagentCount = 0,
   runId = null,
   followUpBehavior = "steer",
   canSteer = true,
   alternateShortcutLabel = null,
   stopShortcutLabel = null,
+  stopTurnShortcutLabel = null,
   voiceInputActive = false,
   isSendBusy,
   isSendHeld = false,
@@ -358,14 +418,16 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   const stageBackdropVariant = useSidebarStageBackdropVariant(environmentIdentificationMode);
 
   const renderStopGenerationButton = (insidePendingAction: boolean) => (
-    <StopGenerationButton
+    <StopControl
       key="interrupt"
+      keptSubagentCount={keptSubagentCount}
+      stopTurnShortcutLabel={stopTurnShortcutLabel}
       stopPhase={stopPhase}
       canOperateThread={canOperateThread}
       insidePendingAction={insidePendingAction}
       stopShortcutLabel={stopShortcutLabel}
       preserveComposerFocusOnPointerDown={preserveComposerFocusOnPointerDown}
-      onStop={() => requestStop(true)}
+      onStop={(keepSubagents) => requestStop(true, keepSubagents)}
     />
   );
 

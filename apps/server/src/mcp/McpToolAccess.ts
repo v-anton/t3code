@@ -31,6 +31,7 @@ import {
   assertSameLink,
   callerLinkOrigin,
 } from "./linkOrigin.ts";
+import { linkOnlyParameters } from "./advertisedJsonSchema.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import {
@@ -512,9 +513,16 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
     const here = handlers[name] as (
       params: object,
     ) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>;
-    handlers[name] = ({ environmentId, ...params }: { readonly environmentId?: EnvironmentId }) =>
+    const linkOnly = linkOnlyParameters(tool);
+    handlers[name] = ({
+      environmentId,
+      ...params
+    }: { readonly environmentId?: EnvironmentId } & Record<string, unknown>) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
+        // An agent that names a parent would hide its thread under one that never lists it. T3's
+        // own delegation and workflows send these through the link without passing here.
+        if (scope.client?.linked !== true) for (const key of linkOnly) delete params[key];
         const target = PeerForwarding.remoteTarget(scope, environmentId);
         if (target === undefined) return yield* here(params);
         if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;

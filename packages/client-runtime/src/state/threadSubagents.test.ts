@@ -13,6 +13,7 @@ import {
   hasAnyThreadSubagents,
   resolveSubagentPillSegment,
   resolveSubagentStopTarget,
+  turnOnlyStopSubagentCount,
 } from "./threadSubagents.ts";
 
 const at = (iso: string) => DateTime.makeUnsafe(iso);
@@ -300,6 +301,22 @@ const stopAgent = {
   runId: RunId.make("run"),
   nativeTaskRef: null,
 };
+
+it("offers a turn-only stop only for live T3 subagents on a server that keeps their results", () => {
+  const subagents = [
+    subagent({ id: "earlier-turn", runId: RunId.make("run-0"), status: "waiting" }),
+    subagent({ id: "live" }),
+    subagent({ id: "done", status: "completed" }),
+    subagent({ id: "native", origin: "provider_native" }),
+  ];
+  const count = turnOnlyStopSubagentCount;
+  expect(count({ runs: [activeRun], subagents }, { turnOnlyStop: true })).toBe(2);
+  expect(count({ runs: [activeRun], subagents }, {})).toBe(0);
+  expect(count({ runs: [finishedRun], subagents }, { turnOnlyStop: true })).toBe(0);
+  expect(count({ runs: [activeRun], subagents: subagents.slice(2) }, { turnOnlyStop: true })).toBe(
+    0,
+  );
+});
 
 describe("resolveSubagentStopTarget", () => {
   it.each(["pending", "running", "waiting"] as const)(

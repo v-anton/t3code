@@ -29,7 +29,9 @@ import type {
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import type * as Schema from "effect/Schema";
 
+import { askedRun } from "../../src/orchestration-v2/runOutput.ts";
 import type * as Orchestrator from "../../src/orchestration-v2/Orchestrator.ts";
 import { clip } from "./Match.ts";
 import { StepFailed } from "./Report.ts";
@@ -273,6 +275,26 @@ export const Thread = {
         { type: "restart_active", targetRunId: runId },
         options,
       );
+    }),
+  }),
+
+  /** `t3_submit_output` with a value its schema accepted, for the run the server would pick. */
+  submitOutput: (threadId: ThreadId, value: Schema.Json): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: "run.output.submit",
+    threadId,
+    build: Effect.fn("Story.Thread.submitOutput")(function* (ctx, tid) {
+      const run = yield* orFail(
+        askedRun((yield* projectionOf(ctx.orchestrator, tid)).runs),
+        `Thread.submitOutput: ${tid} has no run asked for output`,
+      );
+      return {
+        type: "run.output.submit" as const,
+        commandId: ctx.nextCommandId("submit-output"),
+        threadId: tid,
+        runId: run.id,
+        value,
+      };
     }),
   }),
 
@@ -522,6 +544,7 @@ export const Thread = {
       readonly as?: ThreadId;
       readonly remoteChild?: OrchestrationV2RemoteTaskChild;
       readonly completionWake?: "always" | "settled_only";
+      readonly outputSchema?: OrchestrationV2Run["outputSchema"];
     } = {},
   ): CommandBuilder => {
     const alias = options.as;
@@ -560,6 +583,7 @@ export const Thread = {
           interactionMode: "default" as const,
           createdBy: "agent" as const,
           creationSource: "mcp" as const,
+          ...(options.outputSchema === undefined ? {} : { outputSchema: options.outputSchema }),
         };
       }),
       ...(alias === undefined

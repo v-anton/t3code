@@ -342,6 +342,16 @@ export class ThreadLaunchService extends Context.Service<
       | ThreadManagement.ThreadManagementProviderInstanceDisabledError
     >;
     readonly prepareRun: (input: ThreadLaunchPreparationInput) => Effect.Effect<void>;
+    /**
+     * The workspace of a delegated task that does not run in its parent's checkout. As for a new
+     * thread, a project still being cloned is refused and Scratch gives the task its own folder.
+     */
+    readonly childWorkspace: (
+      input: Pick<ThreadLaunchInput, "commandId" | "projectId" | "workspaceStrategy"> & {
+        readonly threadId: ThreadId;
+        readonly text: string;
+      },
+    ) => Effect.Effect<ThreadLaunchWorkspaceStrategy, ThreadLaunchError>;
   }
 >()("t3/orchestration-v2/ThreadLaunchService") {}
 
@@ -1610,19 +1620,51 @@ const make = Effect.gen(function* () {
     );
   });
 
+  /** What a new thread asked for, once its project can take it: refused while still cloning. */
+  const acceptedStrategy = Effect.fn("ThreadLaunchService.acceptedStrategy")(function* (
+    input: Pick<ThreadLaunchInput, "commandId" | "projectId" | "workspaceStrategy">,
+  ) {
+    yield* ProjectCloneTracker.rejectCommandsDuringClone(cloneTracker, {
+      type: "thread.create",
+      projectId: input.projectId,
+    }).pipe(Effect.mapError(mapError(input, "resolve-project")));
+    // Scratch has no Git repository. Normalize before folder allocation so
+    // durable preparation and retries use the thread's own Scratch folder.
+    return input.workspaceStrategy.type === "worktree" &&
+      (yield* managedFolders.isScratchProject(input.projectId))
+      ? ({ type: "root" } as const)
+      : input.workspaceStrategy;
+  });
+
+  /** At the root of a project that gives each thread a folder, such as Scratch, that folder. */
+  const inOwnFolder = Effect.fn("ThreadLaunchService.inOwnFolder")(function* (
+    input: Pick<ThreadLaunchInput, "commandId" | "projectId" | "workspaceStrategy">,
+    threadId: ThreadId,
+    text: string,
+  ): Effect.fn.Return<ThreadLaunchWorkspaceStrategy, ThreadLaunchError> {
+    if (input.workspaceStrategy.type !== "root") return input.workspaceStrategy;
+    const folder = yield* managedFolders
+      .folderForThread({ projectId: input.projectId, threadId, text })
+      .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)));
+    return Option.match(folder, {
+      onNone: () => input.workspaceStrategy,
+      onSome: (worktreePath) => ({ type: "existing_worktree", worktreePath }),
+    });
+  });
+
+  const childWorkspace: ThreadLaunchService["Service"]["childWorkspace"] = Effect.fn(
+    "ThreadLaunchService.childWorkspace",
+  )(function* (input) {
+    const workspaceStrategy = yield* acceptedStrategy(input);
+    return yield* inOwnFolder({ ...input, workspaceStrategy }, input.threadId, input.text);
+  });
+
   const launch: ThreadLaunchService["Service"]["launch"] = Effect.fn("ThreadLaunchService.launch")(
     function* (request) {
-      // Scratch has no Git repository. Normalize before folder allocation so
-      // durable preparation and retries use the thread's own Scratch folder.
-      const input: ThreadLaunchInput =
-        request.workspaceStrategy.type === "worktree" &&
-        (yield* managedFolders.isScratchProject(request.projectId))
-          ? { ...request, workspaceStrategy: { type: "root" } }
-          : request;
-      yield* ProjectCloneTracker.rejectCommandsDuringClone(cloneTracker, {
-        type: "thread.create",
-        projectId: input.projectId,
-      }).pipe(Effect.mapError(mapError(input, "resolve-project")));
+      const input: ThreadLaunchInput = {
+        ...request,
+        workspaceStrategy: yield* acceptedStrategy(request),
+      };
       const project = yield* projects.getById(input.projectId).pipe(
         Effect.mapError(mapError(input, "resolve-project")),
         Effect.flatMap(
@@ -1680,22 +1722,9 @@ const make = Effect.gen(function* () {
         yield* validateReusableThread(input, candidateThreadId);
       }
 
-      const workspaceStrategy: ThreadLaunchWorkspaceStrategy =
-        input.workspaceStrategy.type === "root" && Option.isNone(launchReceipt)
-          ? Option.match(
-              yield* managedFolders
-                .folderForThread({
-                  projectId: input.projectId,
-                  threadId: candidateThreadId,
-                  text: input.initialMessage?.text ?? input.title,
-                })
-                .pipe(Effect.mapError(mapError(input, "provision-worktree", candidateThreadId))),
-              {
-                onNone: () => input.workspaceStrategy,
-                onSome: (worktreePath) => ({ type: "existing_worktree", worktreePath }),
-              },
-            )
-          : input.workspaceStrategy;
+      const workspaceStrategy = Option.isNone(launchReceipt)
+        ? yield* inOwnFolder(input, candidateThreadId, input.initialMessage?.text ?? input.title)
+        : input.workspaceStrategy;
       const initialBranch = yield* Effect.interruptible(
         launchBranch(workspaceStrategy, project.workspaceRoot),
       );
@@ -2139,6 +2168,7 @@ const make = Effect.gen(function* () {
     resolveClientWorkspaceStrategy,
     retryPreparation,
     prepareRun,
+    childWorkspace,
   });
 });
 

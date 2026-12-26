@@ -259,6 +259,21 @@ it.effect(
         createdBy: "agent",
         creationSource: "server",
       });
+
+      const rejectedCommandId = CommandId.make("command:thread-management:chokepoint-rejected");
+      yield* receipts.insertIfAbsent({
+        commandId: rejectedCommandId,
+        threadId,
+        commandType: "message.dispatch",
+        acceptedAt: yield* DateTime.now,
+        resultSequence: 2,
+        status: "rejected",
+        error: "rejected",
+      });
+      expect(yield* threads.hasReceipt(replayCommandId)).toBe(true);
+      expect(yield* threads.hasReceipt(rejectedCommandId)).toBe(true);
+      expect(yield* threads.hasAcceptedReceipt(replayCommandId)).toBe(true);
+      expect(yield* threads.hasAcceptedReceipt(rejectedCommandId)).toBe(false);
     }).pipe(Effect.provide(layer));
   },
 );
@@ -1023,6 +1038,79 @@ it.effect(
           .pipe(Effect.map(({ resultRun }) => resultRun?.id));
       expect([yield* wait(parent.id), yield* wait()]).toEqual([parent.id, parent.id]);
     }).pipe(Effect.provide(makeLayer())),
+);
+
+it.effect("waitForThread says when a stop reached the thread after the run's turn ended", () =>
+  Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const sink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const thread = makeThread(ThreadId.make("thread:stopped-after-turn"), now);
+    const asked = makeRun(thread.id, RunId.make("asked"), now, {
+      status: "interrupted",
+      completedAt: now,
+    });
+    const wake = makeRun(thread.id, RunId.make("wake"), now, { ordinal: 2 });
+    const other = makeRun(thread.id, RunId.make("other"), now, { ordinal: 3 });
+    const stop = (run: OrchestrationV2Run) =>
+      turnItemUpdatedEvent(
+        `stop:${run.id}`,
+        makeTurnItem(thread.id, TurnItemId.make(`stop:${run.id}`), now, {
+          type: "run_interrupt_request",
+          runId: run.id,
+          message: "Stopped",
+        }),
+      );
+    yield* sink.write({
+      events: [
+        threadCreatedEvent("thread", thread),
+        runEvent("run:asked", "run.created", asked),
+        stop(asked),
+        runEvent("run:wake", "run.created", wake),
+        messageUpdatedEvent(
+          "message:wake",
+          makeMessage(thread.id, wake.userMessageId, now, {
+            role: "user",
+            runId: wake.id,
+            delegatedCompletion: {
+              parentRunId: asked.id,
+              generation: 1,
+              taskIds: [NodeId.make("task")],
+            },
+          }),
+        ),
+        turnItemUpdatedEvent(
+          "reply:wake",
+          makeTurnItem(thread.id, TurnItemId.make("reply:wake"), now, {
+            type: "assistant_message",
+            messageId: MessageId.make("answer:wake"),
+            runId: wake.id,
+            text: "FINAL",
+            streaming: false,
+          }),
+        ),
+        runEvent("run:other", "run.created", other),
+        messageUpdatedEvent(
+          "message:other",
+          makeMessage(thread.id, other.userMessageId, now, { role: "user", runId: other.id }),
+        ),
+      ],
+    });
+    const wait = threads
+      .waitForThread({
+        threadId: thread.id,
+        projectId: thread.projectId,
+        runId: asked.id,
+        untilDelegatedWorkSettled: true,
+        timeoutMs: 1000,
+      })
+      .pipe(Effect.map(({ resultRun, stopped }) => [resultRun?.id, stopped]));
+    // Stopping only its turn let the work go on to the wake.
+    expect(yield* wait).toEqual([wake.id, undefined]);
+    // Stop marks the newest run, here one another message started.
+    yield* sink.write({ events: [stop(other)] });
+    expect(yield* wait).toEqual([wake.id, true]);
+  }).pipe(Effect.provide(makeLayer())),
 );
 
 it.effect(

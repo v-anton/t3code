@@ -114,8 +114,8 @@ it("shows a shortcut stop as Stopping without guarding the action that replaces 
   const props = setup();
   const stopRef = createRef<ComposerStopHandle>();
   await using screen = await render(<ComposerPrimaryActions {...props} stopRef={stopRef} />);
-  await act(() => stopRef.current?.requestStop());
-  await act(() => stopRef.current?.requestStop());
+  await act(() => stopRef.current?.requestStop(false));
+  await act(() => stopRef.current?.requestStop(false));
   expect(screen.getByRole("button", { name: "Stopping", exact: true }).element()).toBeDisabled();
   expect(props.onInterrupt).toHaveBeenCalledTimes(1);
   await screen.rerender(
@@ -181,6 +181,7 @@ it("swaps the collapsed composer's send button for Stop while a turn can be stop
     <CollapsedComposerStopAction
       canOperateThread
       canInterrupt={overrides.canInterrupt ?? true}
+      keptSubagentCount={0}
       runId="run"
       hasSendableContent={overrides.hasSendableContent ?? false}
       isEditingQueuedMessage={false}

@@ -164,7 +164,7 @@ export const layerMcpToolkitSupport = ScheduledTaskService.layer.pipe(
   Layer.provideMerge(layerLaunch),
 );
 
-const defaultEnvironmentDescriptor: ExecutionEnvironmentDescriptor = {
+export const defaultEnvironmentDescriptor: ExecutionEnvironmentDescriptor = {
   environmentId: EnvironmentId.make("env-local"),
   label: "Test",
   platform: { os: "linux", arch: "x64" },

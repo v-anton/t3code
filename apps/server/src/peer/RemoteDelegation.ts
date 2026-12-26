@@ -12,6 +12,7 @@ import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import type {
   OrchestrationV2RemoteTaskChild,
   OrchestrationV2Subagent,
+  OrchestrationV2TaskOutput,
 } from "@t3tools/contracts/orchestrationV2";
 import {
   OrchestratorMcpCapabilitiesInput,
@@ -20,9 +21,10 @@ import {
   type OrchestratorMcpDelegateTaskInput,
   type OrchestratorMcpTaskCancelResult,
   type OrchestratorMcpThreadRun,
-  type OrchestratorMcpThreadSendInput,
-  type OrchestratorMcpThreadSendResult,
+  OrchestratorMcpThreadSendInput,
+  OrchestratorMcpThreadSendResult,
   type OrchestratorMcpThreadTimelineItem,
+  type OrchestratorMcpThreadWaitResult,
 } from "@t3tools/contracts/orchestratorMcp";
 import { type ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as Cause from "effect/Cause";
@@ -51,6 +53,11 @@ import {
 } from "../mcp/delegatedTaskModes.ts";
 import { followUpOwnerRun } from "../orchestration-v2/CommandPolicy.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import {
+  missingOutput,
+  OUTPUT_CORRECTION,
+  OUTPUT_CORRECTIONS,
+} from "../orchestration-v2/runOutput.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -95,6 +102,14 @@ const RemoteCapabilitiesTool = Tool.make("orchestrator_capabilities", {
   failureMode: "return",
 });
 
+/** `t3_thread_send` there, described here for the same reason. */
+const RemoteSendTool = Tool.make("t3_thread_send", {
+  parameters: OrchestratorMcpThreadSendInput,
+  success: OrchestratorMcpThreadSendResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+});
+
 /**
  * `delegate_task` to a linked environment. The task's child is an ordinary
  * thread there, launched through the link; the parent here records the task
@@ -121,7 +136,7 @@ export class RemoteDelegation extends Context.Service<
     readonly followUp: (
       scope: McpInvocationContext.McpInvocationScope,
       environmentId: EnvironmentId,
-      request: Pick<OrchestratorMcpThreadSendInput, "message" | "clientRequestId">,
+      request: Pick<OrchestratorMcpThreadSendInput, "message" | "outputSchema" | "clientRequestId">,
       sent: OrchestratorMcpThreadSendResult,
     ) => Effect.Effect<OrchestratorMcpThreadSendResult, OrchestratorMcpFailure>;
     /**
@@ -193,6 +208,16 @@ const make = Effect.gen(function* () {
     threads
       .getThreadRecords(parentThreadId, ["subagents"], { subagentIds: [taskId] })
       .pipe(Effect.map(({ thread, subagents }) => ({ thread, task: subagents[0] })));
+
+  /**
+   * Whether the peer keeps an `outputSchema` and says when Stop reached a run that lacks one.
+   * One from before `outputSchema` refuses or silently drops it. `turnOnlyStop` shipped with the
+   * second, so a peer that has it does both.
+   */
+  const returnsOutput = (environmentId: EnvironmentId) =>
+    links
+      .resolve(environmentId)
+      .pipe(Effect.map((peer) => peer.capabilities.turnOnlyStop === true));
 
   /** The peer's project with this thread's repository, or the one the caller named. */
   const resolveRemoteProject = Effect.fn("RemoteDelegation.resolveRemoteProject")(function* (
@@ -312,7 +337,18 @@ const make = Effect.gen(function* () {
         });
       }
       const parentNodeId = parentRun.rootNodeId;
-      const { target } = input;
+      const { target, outputSchema } = input;
+      if (
+        outputSchema !== undefined &&
+        // The launch below says why a link cannot be reached.
+        !(yield* returnsOutput(target.environmentId).pipe(Effect.orElseSucceed(() => true)))
+      ) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message:
+            "Nothing was started: that environment runs an older T3 Code that cannot return `output`. Ask the user to update it, or omit outputSchema.",
+        });
+      }
       // The provider and model inherit as they do for a task here. Another
       // provider there has no model to inherit, so the caller names one.
       const inherited = parent.thread.modelSelection;
@@ -389,10 +425,12 @@ const make = Effect.gen(function* () {
           // A remote worktree branches from the peer project's default branch, fetching only its configured remote.
           // Shared is explicit so the peer's own new-thread default (possibly worktree) does not apply.
           workspaceStrategy:
-            input.isolation === "worktree"
+            input.workspaceStrategy ??
+            (input.isolation === "worktree"
               ? { type: "worktree" as const, startFromOrigin: true }
-              : { type: "root" as const },
+              : { type: "root" as const }),
           message: task,
+          ...(outputSchema === undefined ? {} : { outputSchema }),
           clientRequestId: `delegate:${scope.thread.threadId}:${key}`,
           // The thread there shows it is this thread's subagent, with a way back.
           delegatedFrom: {
@@ -405,6 +443,7 @@ const make = Effect.gen(function* () {
           Effect.catchIf(
             (error) =>
               input.isolation === "worktree" &&
+              input.workspaceStrategy === undefined &&
               error.code === "invalid_request" &&
               error.message.includes("baseRef"),
             () =>
@@ -428,6 +467,7 @@ const make = Effect.gen(function* () {
         label: link?.label ?? target.environmentId,
         title,
         ...(launched.runId === null ? {} : { runId: launched.runId }),
+        ...(outputSchema === undefined ? {} : { outputSchema }),
       };
       const recorded = yield* threads
         .dispatch({
@@ -538,6 +578,7 @@ const make = Effect.gen(function* () {
             threadId: sent.threadId,
             label: finished.remoteChild.label,
             runId: sent.runId,
+            ...(request.outputSchema === undefined ? {} : { outputSchema: request.outputSchema }),
           },
           completionWake: "always",
           ...(sent.delivery === "queued" ? { queued: true } : {}),
@@ -597,6 +638,7 @@ const make = Effect.gen(function* () {
     answer?: {
       readonly runId: RunId;
       readonly executedModel: string | undefined;
+      readonly output: OrchestrationV2TaskOutput | undefined;
     },
   ) {
     const attempt = yield* random.uuidV4();
@@ -611,6 +653,7 @@ const make = Effect.gen(function* () {
         ...(stoppedThere === undefined ? {} : { stoppedThere }),
         ...(stopCount === undefined ? {} : { stopCount }),
         ...(answer === undefined ? {} : { remoteResultRunId: answer.runId }),
+        ...(answer?.output === undefined ? {} : { output: answer.output }),
         ...(answer?.executedModel === undefined ? {} : { executedModel: answer.executedModel }),
       })
       .pipe(
@@ -1013,28 +1056,102 @@ const make = Effect.gen(function* () {
         ),
       );
     const pending = task.status === "pending";
-    const waited = yield* forwarding
-      .waitForThread(
-        scope,
-        remote.environmentId,
-        {
-          threadId: remote.threadId,
-          ...(remote.runId === undefined ? {} : { runId: remote.runId }),
-          // A queued run is looked at again soon to see it start.
-          timeoutMs: pending ? PENDING_WAIT_MS : FOLLOW_WAIT_MS,
-          // A thread there whose run ended may still be waiting on its own
-          // tasks to wake it for the answer, which a task here waits for too.
-          // An older peer ignores this and reports the run alone.
-          untilDelegatedWorkSettled: true,
-        },
-        canonicalJsonDigest([...questions].toSorted()),
-      )
-      .pipe(Effect.raceFirst(endedHere));
+    const lookThere = (
+      runId: RunId | undefined,
+      known: ReadonlySet<RuntimeRequestId>,
+      timeoutMs: number,
+    ) =>
+      forwarding
+        .waitForThread(
+          scope,
+          remote.environmentId,
+          {
+            threadId: remote.threadId,
+            ...(runId === undefined ? {} : { runId }),
+            timeoutMs,
+            // A thread there whose run ended may still be waiting on its own
+            // tasks to wake it for the answer, which a task here waits for too.
+            // An older peer ignores this and reports the run alone.
+            untilDelegatedWorkSettled: true,
+          },
+          canonicalJsonDigest([...known].toSorted()),
+        )
+        .pipe(Effect.raceFirst(endedHere));
+    const waitThere = Effect.fn("RemoteDelegation.waitThere")(function* (runId: RunId | undefined) {
+      // A queued run is looked at again soon to see it start.
+      const timeoutMs = pending ? PENDING_WAIT_MS : FOLLOW_WAIT_MS;
+      let seen = yield* lookThere(runId, questions, timeoutMs);
+      // An ended run lists no questions, which reads as answered even when a run asked again for
+      // the result raised them. A look that knows of none tells an ended run from a working one.
+      if (
+        remote.outputSchema !== undefined &&
+        !("endedHere" in seen) &&
+        seen.pendingQuestionRequestIds?.length === 0
+      ) {
+        const now = yield* lookThere(runId, new Set(), 1);
+        if ("endedHere" in now || !now.timedOut) seen = now;
+      }
+      if (!("endedHere" in seen) && seen.pendingQuestionRequestIds !== undefined) {
+        yield* syncQuestions(parentThreadId, taskId, questions, seen.pendingQuestionRequestIds);
+      }
+      return seen;
+    });
+    /**
+     * What the task's work there returned as data. A run that completed without it is asked again
+     * in its thread, as a child here is. The key names each ask, so a look after a timeout or a
+     * restart finds the run it started. `undefined` while one still runs.
+     */
+    const outputThere = Effect.fn("RemoteDelegation.outputThere")(function* (
+      outputSchema: NonNullable<OrchestrationV2RemoteTaskChild["outputSchema"]>,
+      work: OrchestratorMcpThreadWaitResult & { readonly runId: RunId },
+    ) {
+      let asked = work;
+      for (let corrections = 0; ; corrections++) {
+        if (asked.output !== undefined) return { ended: work, output: { value: asked.output } };
+        // Like a child here, a task whose last ask failed or was stopped ends that way.
+        const status = terminalStatus(asked.resultRun?.status ?? asked.status);
+        // Stop on a thread there whose turn had ended leaves its run completed.
+        const stopped = asked.stopped === true;
+        const missing = missingOutput(stopped ? "interrupted" : status, corrections);
+        if (status !== "completed") return { ended: asked, output: missing };
+        if (stopped || corrections === OUTPUT_CORRECTIONS) return { ended: work, output: missing };
+        if (!(yield* returnsOutput(remote.environmentId))) {
+          const problem = "The linked environment runs an older T3 Code that cannot return one.";
+          return { ended: work, output: { problem } };
+        }
+        const sent = yield* forwarding
+          .call(scope, RemoteSendTool, remote.environmentId, {
+            threadId: remote.threadId,
+            message: OUTPUT_CORRECTION,
+            mode: "queue",
+            outputSchema,
+            clientRequestId: `output-correction:${taskId}:${corrections + 1}`,
+          })
+          .pipe(
+            // A refusal is an answer, so the finished work keeps its report. An unreachable
+            // machine is not one, and is tried again with the rest.
+            Effect.catchIf(
+              (error) => error.code !== "orchestration_error",
+              () => Effect.undefined,
+            ),
+          );
+        if (sent === undefined) return { ended: work, output: missing };
+        const answered = yield* waitThere(sent.runId);
+        if (
+          "endedHere" in answered ||
+          answered.pendingQuestionRequestIds !== undefined ||
+          // A run that ended can still be waiting on work of its own.
+          answered.timedOut ||
+          answered.runId === null ||
+          !isTerminal(answered.status)
+        )
+          return undefined;
+        asked = { ...answered, runId: answered.runId };
+      }
+    });
+    const waited = yield* waitThere(remote.runId);
     // The next look reads the result and stops it there.
     if ("endedHere" in waited) return false;
-    if (waited.pendingQuestionRequestIds !== undefined) {
-      yield* syncQuestions(parentThreadId, taskId, questions, waited.pendingQuestionRequestIds);
-    }
     if (waited.timedOut || waited.pendingQuestionRequestIds !== undefined) {
       if (pending && waited.status !== "queued") {
         yield* threads
@@ -1071,12 +1188,20 @@ const make = Effect.gen(function* () {
       return yield* settled(parentThreadId, taskId);
     }
     if (!isTerminal(waited.status)) return false;
+    const settledThere =
+      remote.outputSchema === undefined
+        ? { ended: { ...waited, runId: waited.runId }, output: undefined }
+        : yield* outputThere(remote.outputSchema, { ...waited, runId: waited.runId });
+    if (settledThere === undefined) return false;
+    // No run of this task is left there to answer.
+    yield* syncQuestions(parentThreadId, taskId, questions, []);
+    const { ended, output } = settledThere;
     // A peer without `runScopedThreadWait` names the thread's latest answer, which may be another
     // open follow-up's run or its restart, and no run id here names a restart. While another task
     // shares the thread, this task's answer is then its own run's latest restart, the one waited on.
     const sharedThread =
-      waited.resultRun !== undefined &&
-      waited.resultRun.runId !== waited.runId &&
+      ended.resultRun !== undefined &&
+      ended.resultRun.runId !== ended.runId &&
       (yield* threads.getThreadRecords(parentThreadId, ["subagents"]).pipe(
         Effect.map(({ subagents }) => {
           const recordedAt = subagents.find((task) => task.id === taskId)?.startedAt ?? null;
@@ -1097,9 +1222,9 @@ const make = Effect.gen(function* () {
         .resolve(remote.environmentId)
         .pipe(Effect.map((peer) => peer.capabilities.runScopedThreadWait === true)));
     const resultRun =
-      waited.resultRun !== undefined && !sharedThread
-        ? waited.resultRun
-        : { runId: waited.runId, status: waited.status };
+      ended.resultRun !== undefined && !sharedThread
+        ? ended.resultRun
+        : { runId: ended.runId, status: ended.status };
     // Promoting queued sends can give several tasks one answer. Serialize only that answer
     // through the first commit so late followers (including after restart) can reuse it.
     const { environmentId, threadId } = remote;
@@ -1123,7 +1248,7 @@ const make = Effect.gen(function* () {
           reply.text ?? noReply,
           "ran-out",
           undefined,
-          { runId, executedModel: reply.executedModel },
+          { runId, executedModel: reply.executedModel, output },
         );
       }),
     );

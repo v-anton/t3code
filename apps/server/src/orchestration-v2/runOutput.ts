@@ -1,4 +1,8 @@
-import { parseGoalCommand } from "@t3tools/contracts/orchestrationV2";
+import {
+  type OrchestrationV2Run,
+  type OrchestrationV2TaskOutput,
+  parseGoalCommand,
+} from "@t3tools/contracts/orchestrationV2";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import * as Effect from "effect/Effect";
 import * as JsonSchema from "effect/JsonSchema";
@@ -6,6 +10,8 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SchemaAST from "effect/SchemaAST";
 import * as SchemaRepresentation from "effect/SchemaRepresentation";
+
+import { cancelledBeforeStart } from "./RestartBackgroundNote.ts";
 
 type OutputSchema = Readonly<Record<string, Schema.Json>>;
 
@@ -118,6 +124,35 @@ export const outputInstructions = (schema: OutputSchema): string =>
     JSON.stringify(schema),
     "If you could not finish, still submit, with the fields that say so. A rejected submission names what did not fit: correct it and submit again.",
   ].join("\n");
+
+/** How often a finished turn is asked again for the result it ended without. */
+export const OUTPUT_CORRECTIONS = 2;
+
+/** Asks for a missing result. The turn that carries it gets `outputInstructions` as well. */
+export const OUTPUT_CORRECTION =
+  "Your turn ended without an accepted result. Do not redo the work: call `t3_submit_output` now with the result of what you did.";
+
+/** The run a thread owes, or gave, its result for: the newest one that started and was asked. */
+export const askedRun = (runs: ReadonlyArray<OrchestrationV2Run>) =>
+  runs
+    .filter(
+      (run) =>
+        run.outputSchema !== undefined && run.status !== "queued" && !cancelledBeforeStart(run),
+    )
+    .toSorted((left, right) => right.ordinal - left.ordinal)[0];
+
+/** Why a task asked for a result ended without one, for the agent that delegated it. */
+export const missingOutput = (
+  status: "completed" | "failed" | "cancelled" | "interrupted",
+  corrections: number,
+): OrchestrationV2TaskOutput => ({
+  problem:
+    status !== "completed"
+      ? `The task ${status === "failed" ? "failed" : "was stopped"} before it submitted a result.`
+      : corrections === 0
+        ? "The task ended without submitting a result."
+        : `The task submitted no result that fits the schema, after being asked again ${corrections === 1 ? "once" : `${corrections} times`}.`,
+});
 
 /** Why a submission was turned down. What did not fit is in `cause`, never in the problem. */
 export interface OutputRejection {

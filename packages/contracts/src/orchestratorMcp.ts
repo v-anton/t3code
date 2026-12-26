@@ -11,6 +11,7 @@ import {
   IsoDateTime,
   MessageId,
   NodeId,
+  NonBlankString,
   NonNegativeInt,
   PositiveInt,
   ProjectId,
@@ -28,6 +29,7 @@ import {
   ScheduledTaskSchedule,
   ScheduledTaskUpsertSchedule,
 } from "./scheduledTask.ts";
+import { PROJECT_TRACKED_FOLDERS_MAX } from "./project.ts";
 import { ProviderInteractionMode, ProviderRequestKind, RuntimeMode } from "./providerPolicy.ts";
 import { PullRequestState } from "./pullRequest.ts";
 import {
@@ -147,7 +149,7 @@ export const OrchestratorMcpTarget = Schema.Struct({
   projectId: Schema.optional(
     ProjectId.annotate({
       description:
-        "With `environmentId`: its project to run in. Default: the one with this project's repository.",
+        "Its project to run in, here or on `environmentId`. Default: yours, or there the one with this project's repository.",
     }),
   ),
 });
@@ -193,6 +195,38 @@ export const OrchestratorMcpTerminalDelegatedTaskStatus = Schema.Literals([
 export type OrchestratorMcpTerminalDelegatedTaskStatus =
   typeof OrchestratorMcpTerminalDelegatedTaskStatus.Type;
 
+const rootWorkspace = Schema.Struct({
+  type: Schema.Literal("root"),
+  branch: Schema.optional(GitRefName),
+});
+const existingWorktree = Schema.Struct({
+  type: Schema.Literal("existing_worktree"),
+  worktreePath: TrimmedNonEmptyString,
+  branch: Schema.optional(GitRefName),
+});
+const newWorktree = Schema.Struct({
+  type: Schema.Literal("worktree"),
+  baseRef: Schema.optional(GitRefName),
+  branch: Schema.optional(GitRefName),
+  startFromOrigin: Schema.optional(Schema.Boolean),
+});
+/** Which checkout a thread an agent launches gets. */
+export const OrchestratorMcpWorkspaceStrategy = Schema.Union([
+  rootWorkspace,
+  existingWorktree,
+  Schema.Struct({
+    ...newWorktree.fields,
+    repositories: Schema.optional(
+      Schema.Array(Schema.Struct({ path: NonBlankString }))
+        .check(Schema.isMaxLength(PROJECT_TRACKED_FOLDERS_MAX))
+        .annotate({
+          description: "Tracked Git folders to give a worktree. Default: all, or none above 8.",
+        }),
+    ),
+  }),
+]);
+export type OrchestratorMcpWorkspaceStrategy = typeof OrchestratorMcpWorkspaceStrategy.Type;
+
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   task: OrchestratorMcpPrompt,
   // Some providers send the whole target object as JSON text.
@@ -204,7 +238,13 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   isolation: Schema.optional(
     Schema.Literals(["shared", "worktree"]).annotate({
       description:
-        "'shared' (default): parent checkout. 'worktree': new prepared checkout from the parent commit, for a separate checkout or PR per child. Uncommitted edits stay out.",
+        "'shared' (default): parent checkout, or the root of `target.projectId`. 'worktree': new checkout from the parent commit, or that project's default branch. Uncommitted edits stay out.",
+    }),
+  ),
+  workspaceStrategy: Schema.optional(
+    // Without `repositories`: a child gets the project's default ones, or its parent's.
+    Schema.Union([rootWorkspace, existingWorktree, newWorktree]).annotate({
+      description: "As in `t3_thread_launch`. Not with `isolation`.",
     }),
   ),
   mode: Schema.optional(
@@ -216,6 +256,11 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   timeoutMs: Schema.optional(Schema.Finite).annotate({
     description: "Mode 'wait' only. At most 45 s. A timeout does not cancel the child.",
   }),
+  outputSchema: Schema.optional(
+    Schema.Record(Schema.String, Schema.Json).annotate({
+      description: "JSON Schema of the result you get back as `output`.",
+    }),
+  ),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
   runtimeMode: Schema.optional(
     OrchestratorMcpRuntimeMode.annotate({
@@ -320,6 +365,10 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   executedModel: Schema.optional(OrchestratorMcpExecutedModel),
   options: Schema.optional(Schema.Array(ProviderOptionSelection)),
   summary: Schema.NullOr(Schema.String),
+  /** The value `outputSchema` accepted. `summary` is then null: the report stays in the child thread. */
+  output: Schema.optional(Schema.Json),
+  /** Why a finished task asked for `output` has none. `summary` is then its unvalidated report. */
+  outputProblem: Schema.optional(Schema.String),
   resultContextTransferId: Schema.NullOr(ContextTransferId),
   hasPendingQuestion: Schema.Boolean.annotate({
     description:
@@ -358,7 +407,10 @@ export type OrchestratorMcpTaskCancelResult = typeof OrchestratorMcpTaskCancelRe
 export const OrchestratorMcpCreateThreadRequest = Schema.Struct({
   prompt: Schema.optional(OrchestratorMcpPrompt),
   title: Schema.optional(OrchestratorMcpTitle),
-  target: Schema.optional(OrchestratorMcpTarget),
+  // These threads always start in the caller's own project.
+  target: Schema.optional(
+    OrchestratorMcpTarget.mapFields(Struct.omit(["environmentId", "projectId"])),
+  ),
   runtimeMode: Schema.optional(OrchestratorMcpRuntimeMode),
   interactionMode: Schema.optional(OrchestratorMcpInteractionMode),
 });
@@ -779,6 +831,8 @@ export const OrchestratorMcpThreadWaitResult = Schema.Struct({
   next: Schema.optional(OrchestratorMcpRunningTaskNext),
   /** With untilDelegatedWorkSettled, once settled: the run whose reply is the thread's result. */
   resultRun: Schema.optional(Schema.Struct({ runId: RunId, status: OrchestrationV2RunStatus })),
+  /** With `resultRun`: a stop reached the thread after the run's turn ended, so no status shows it. */
+  stopped: Schema.optional(Schema.Boolean),
   /** What the run returned against the `outputSchema` it was sent with. Absent until submitted. */
   output: Schema.optional(Schema.Json),
 });
