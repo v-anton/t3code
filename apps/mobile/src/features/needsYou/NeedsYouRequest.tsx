@@ -21,7 +21,7 @@ import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { useGT, useMessages } from "gt-react-native";
-import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Keyboard, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -159,6 +159,7 @@ function GuestMessages(props: {
   readonly host: RequestAnswerHost;
 }) {
   const { entry, share, host } = props;
+  const { presses, ...withoutKeys } = host;
   const gt = useGT();
   const [preview, setPreview] = useState<FilePreviewSource | null>(null);
   return (
@@ -166,7 +167,7 @@ function GuestMessages(props: {
       {share.messages
         .filter((message) => message.status === "pending")
         .map((message, index) => (
-          <GuestMessage
+          <ThreadGuestPendingMessage
             key={message.id}
             threadRef={scopeThreadRef(entry.environmentId, entry.threadId)}
             guestName={share.guestName ?? gt`Guest`}
@@ -180,25 +181,12 @@ function GuestMessages(props: {
                 onPlaybackStart={Keyboard.dismiss}
               />
             )}
-            host={host}
-            first={index === 0}
+            host={presses && index === 0 ? host : withoutKeys}
           />
         ))}
       <FilePreviewModal source={preview} onRequestClose={() => setPreview(null)} />
     </>
   );
-}
-
-function GuestMessage({
-  first,
-  host,
-  ...message
-}: Omit<ComponentProps<typeof ThreadGuestPendingMessage>, "host"> & {
-  readonly host: RequestAnswerHost;
-  readonly first: boolean;
-}) {
-  const presses = useRef<RequestAnswerPresses | null>(null);
-  return <ThreadGuestPendingMessage {...message} host={first ? host : { ...host, presses }} />;
 }
 
 function RequestCard(props: {

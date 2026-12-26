@@ -148,11 +148,7 @@ export function ThreadGuestPendingMessage(props: {
 
   const resolve = async (decision: "send" | "dismiss") => {
     if (busy || !canOperate) return;
-    if (
-      host &&
-      !host.begin(() => host.presses?.current?.[decision === "send" ? "allow" : "decline"]?.())
-    )
-      return;
+    if (host && !host.begin(() => void resolve(decision))) return;
     setBusy(true);
     const result = await resolveGuestMessage({
       environmentId: threadRef.environmentId,
