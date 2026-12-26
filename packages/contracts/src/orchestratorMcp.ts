@@ -352,18 +352,11 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   ).annotate({
     description: "Oldest pending approval, or null. Ends a wait. Grants no approval rights.",
   }),
-  /** Omitted by a linked environment too old to report cards. */
-  pendingCard: Schema.optional(
-    Schema.NullOr(
-      Schema.Struct({
-        requestId: RuntimeRequestId,
-        kind: Schema.Literals(["secret", "link"]),
-        label: Schema.NullOr(Schema.String),
-        runId: Schema.NullOr(RunId),
-      }),
-    ).annotate({
+  /** Omitted by a linked environment too old to report them. */
+  pendingUserOnly: Schema.optional(
+    ForwardCompatibleArray(OrchestratorMcpUserOnlyRequest).annotate({
       description:
-        "Pending secret or link card, or null. Only the user can answer it. A secret card ends a wait.",
+        "Every pending approval and secret or link card. Only the user can answer them. A secret card ends a wait.",
     }),
   ),
   waitTimedOut: Schema.Boolean.annotate({

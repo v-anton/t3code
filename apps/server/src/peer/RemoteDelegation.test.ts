@@ -2561,7 +2561,7 @@ const noticesOnce = (
 const linkNotice = "Delegated task asks you to link an environment";
 const stillAsksToLink = "still asks the user to link an environment";
 
-it.effect("a blocking wait on a linked task returns its request, and no notice repeats it", () =>
+it.effect("a blocking wait on a linked task returns its requests, and no notice repeats one", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const { thread, a } = yield* setupDelegation({ startRemote: true });
@@ -2577,7 +2577,12 @@ it.effect("a blocking wait on a linked task returns its request, and no notice r
         .pipe(Stream.runHead);
       const threadId = (yield* Ref.get(thread.launched))!;
       const run = (yield* a.orchestrator.getThreadProjection(threadId)).runs[0]!;
-      yield* a.sink.write({ events: [approvalEvent(run, "request:npm-publish", now)] });
+      const asked = ["request:npm-publish", "request:git-push"];
+      yield* a.sink.write({
+        events: asked.map((id, index) =>
+          approvalEvent(run, id, DateTime.add(now, { milliseconds: index })),
+        ),
+      });
 
       const heard = yield* Effect.raceFirst(
         Fiber.join(waiting),
@@ -2586,11 +2591,17 @@ it.effect("a blocking wait on a linked task returns its request, and no notice r
       expect(heard).toMatchObject({
         status: "running",
         waitTimedOut: false,
-        pendingApproval: { requestId: "request:npm-publish", kind: "command", runId: run.id },
+        pendingApproval: { requestId: asked[0], kind: "command", runId: run.id },
+        pendingUserOnly: asked.map((requestId) => ({
+          requestId,
+          type: "approval",
+          kind: "command",
+          runId: run.id,
+        })),
       });
 
       // The follower looks at what it held back once the parent's turn ends, and before it can
-      // tell of the next request, so that one's notice shows the first was never sent.
+      // tell of the next request, so that one's notice shows the first two were never sent.
       const parentRun = (yield* a.orchestrator.getThreadProjection(parentThreadId)).runs[0]!;
       yield* a.sink.write({ events: [runEnded(parentRun, now)] });
       yield* a.sink.write({ events: [linkCardEvent(run, "item:link", now)] });
@@ -2734,6 +2745,13 @@ it.effect("a linked approval and cards each wake the parent once, across a resta
       };
       const secret = { id: "item:npm-token", summary: "Delegated task needs a secret from you" };
       const link = { id: "item:link", summary: linkNotice };
+      const secretAsked = {
+        requestId: secret.id,
+        type: "card",
+        kind: "secret",
+        label: "npm token",
+      };
+      const linkAsked = { requestId: link.id, type: "card", kind: "link", label: "Build server" };
 
       const { taskId, there, close } = yield* Effect.scoped(
         Effect.gen(function* () {
@@ -2777,7 +2795,7 @@ it.effect("a linked approval and cards each wake the parent once, across a resta
           expect(yield* statusOf(before, delegated.taskId)).toMatchObject({
             hasPendingQuestion: false,
             pendingApproval: { requestId: approval.id, kind: "command", runId: run.id },
-            pendingCard: { requestId: secret.id, kind: "secret", label: "npm token" },
+            pendingUserOnly: [{ requestId: approval.id }, secretAsked, linkAsked],
           });
           return {
             taskId: delegated.taskId,
@@ -2815,7 +2833,7 @@ it.effect("a linked approval and cards each wake the parent once, across a resta
       });
       expect(yield* statusOf(after, taskId)).toMatchObject({
         pendingApproval: null,
-        pendingCard: { requestId: secret.id, kind: "secret", label: "npm token" },
+        pendingUserOnly: [secretAsked, linkAsked],
       });
       yield* after.sink.write({ events: [close.secret] });
       yield* wakes(after, {
@@ -2825,7 +2843,7 @@ it.effect("a linked approval and cards each wake the parent once, across a resta
       });
       expect(yield* statusOf(after, taskId)).toMatchObject({
         pendingApproval: null,
-        pendingCard: { requestId: link.id, kind: "link", label: "Build server" },
+        pendingUserOnly: [linkAsked],
       });
 
       // The link card still asks once its task is done. The parent never read the notice, so the

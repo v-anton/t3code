@@ -791,20 +791,15 @@ function isTerminalTaskStatus(
   );
 }
 
-/** How a task's result names what its child waits on the user for. A card that stops it goes first. */
+/** How a task's result names what its child waits on the user for. */
 function userOnlyFields(requests: ReadonlyArray<OrchestratorMcpUserOnlyRequest>) {
   const approval = requests.find((request) => request.type === "approval");
-  const cards = requests.filter((request) => request.type === "card");
-  const card = cards.find(({ kind }) => kind === "secret") ?? cards[0];
   return {
     pendingApproval:
       approval === undefined || approval.runId === null
         ? null
         : { requestId: approval.requestId, kind: approval.kind, runId: approval.runId },
-    pendingCard:
-      card === undefined
-        ? null
-        : { requestId: card.requestId, kind: card.kind, label: card.label, runId: card.runId },
+    pendingUserOnly: requests,
   } satisfies Partial<OrchestratorMcpDelegateTaskResult>;
 }
 
@@ -812,7 +807,7 @@ function endsTaskWait(result: OrchestratorMcpDelegateTaskResult): boolean {
   return (
     result.hasPendingQuestion ||
     result.pendingApproval !== null ||
-    result.pendingCard?.kind === "secret" ||
+    result.pendingUserOnly?.some(({ kind }) => kind === "secret") === true ||
     isTerminalTaskStatus(result.status)
   );
 }
@@ -2677,6 +2672,8 @@ const make = Effect.gen(function* () {
       ),
     );
     if (Option.isSome(waited) && delivered(waited)) return waited.value;
+    // Read after the upgrade, so this result names every request left to the wait. One that comes
+    // later gets a notice.
     return yield* restore(readTask(scope, taskId, Option.isNone(waited), true));
   });
 
