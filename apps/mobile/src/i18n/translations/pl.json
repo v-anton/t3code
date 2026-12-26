@@ -7824,6 +7824,7 @@
   "136e886dfbe5951a": "Rejestrator głosu nie jest gotowy. Spróbuj ponownie.",
   "8aa3e3ac3bbc5255": "Zaktualizuj T3 Code, aby transkrybować na środowisku.",
   "60fbd9ca94b40a70": ["Powód dla ", ["title"]],
+  "6e6338dff630da85": ["Wysłać odpowiedź ", { "i": 1, "v": "v" }, "? Naciśnij"],
   "15cf3d003cde7ed7": [{ "i": 1, "v": "v" }, " wymaga podania powodu."],
   "9de4e24c9273b496": "To połączenie może odczytywać uruchomienia, ale nie może na nie odpowiadać.",
   "f1ae872f1ad79221": ["Połącz ", ["machine"]],

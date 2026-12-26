@@ -7333,6 +7333,7 @@
   "136e886dfbe5951a": "L’enregistreur vocal n’est pas prêt. Réessayez.",
   "8aa3e3ac3bbc5255": "Mettez à jour T3 Code pour transcrire dans un environnement.",
   "60fbd9ca94b40a70": ["Raison pour ", ["title"]],
+  "6e6338dff630da85": ["Répondre ", { "i": 1, "v": "v" }, " ? Appuyez sur"],
   "15cf3d003cde7ed7": [{ "i": 1, "v": "v" }, " nécessite une raison."],
   "9de4e24c9273b496": "Cette connexion peut lire les exécutions, mais pas y répondre.",
   "f1ae872f1ad79221": ["Connecter ", ["machine"]],

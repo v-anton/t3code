@@ -1,15 +1,7 @@
-import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
-import { Button } from "../../components/ui/Button";
-import { QuestionAttachments } from "./QuestionAttachments";
-import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { PendingUserInputDraftAnswer } from "@t3tools/client-runtime/state/pending-user-input";
 import type { ThreadUserInputQuestion } from "@t3tools/client-runtime/state/thread-requests";
-import {
-  markdownFieldsDirection,
-  markdownProseDirection,
-  textDirection,
-  type TextDirection,
-} from "@t3tools/shared/textDirection";
-import { useNavigation } from "@react-navigation/native";
+import type { PendingUserInput } from "@t3tools/client-runtime/work-log/thread-feed";
+import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { T, useGT, plural, part } from "gt-react-native";
 import { useRef } from "react";
 import { Platform, Pressable, ScrollView, View, type LayoutChangeEvent } from "react-native";
@@ -22,28 +14,11 @@ import Animated, {
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
 import { Chip } from "../../components/ui/Chip";
-import { useControlTheme } from "../../components/ui/useControlTheme";
 import { ControlPill } from "../../components/ui/ControlPill";
-import { ListSection } from "../../components/ui/ListSection";
-import { cn } from "../../lib/cn";
-import { resolveMarkdownLinkPresentation } from "../../lib/markdownLinks";
-import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
-import { useOpenPullRequest } from "../../native/useOpenPullRequest";
-import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
-import {
-  fileRoutePathSegments,
-  resolveFileLinkPath,
-  resolveWorkspaceRelativeFilePath,
-} from "../files/filePath";
-import { appAtomRegistry } from "../../state/atom-registry";
-import { useLiveThreadLinkLabels } from "../../state/entities";
-import { serverEnvironment } from "../../state/server";
-import {
-  isPendingUserInputOptionSelected,
-  type PendingUserInputDraftAnswer,
-} from "@t3tools/client-runtime/state/pending-user-input";
-import type { PendingUserInput } from "@t3tools/client-runtime/work-log/thread-feed";
+import { useControlTheme } from "../../components/ui/useControlTheme";
+import { PendingUserInputQuestions } from "./PendingUserInputQuestions";
 
 export interface PendingUserInputCardProps {
   readonly environmentId: EnvironmentId;
@@ -76,62 +51,6 @@ export interface PendingUserInputCardProps {
   readonly onDismiss: () => Promise<unknown>;
 }
 
-function proseDirectionStyle(text: string, setDirection: TextDirection | undefined) {
-  const direction = textDirection(text);
-  return {
-    ...(direction ? { direction, writingDirection: direction } : null),
-    textAlign: (direction === "rtl") === (setDirection === "rtl") ? "left" : "right",
-  } as const;
-}
-
-function QuestionText(props: {
-  readonly markdown: string;
-  readonly environmentId: EnvironmentId;
-  readonly threadId: ThreadId;
-  readonly workspaceRoot: string | null;
-  readonly setDirection: TextDirection | undefined;
-  readonly preserveSoftBreaks?: boolean;
-}) {
-  const styles = useMarkdownPreviewStyles();
-  const markdown = useLiveThreadLinkLabels(props.markdown, props.environmentId);
-  const navigation = useNavigation();
-  const openPullRequest = useOpenPullRequest();
-  const openLink = (href: string) => {
-    const link = resolveMarkdownLinkPresentation(href);
-    if (link.kind !== "file") {
-      void openPullRequest(href);
-      return;
-    }
-    const path = resolveFileLinkPath(
-      props.workspaceRoot,
-      link.path,
-      appAtomRegistry.get(serverEnvironment.configValueAtom(props.environmentId))?.homeDirectory,
-    );
-    if (path === null) return;
-    navigation.navigate("ThreadFile", {
-      environmentId: String(props.environmentId),
-      threadId: String(props.threadId),
-      path: fileRoutePathSegments(
-        projectPanelPath(resolveWorkspaceRelativeFilePath(props.workspaceRoot, path) ?? path),
-      ),
-      ...(link.line ? { line: String(link.line) } : {}),
-    });
-  };
-  return (
-    <SelectableMarkdownText
-      markdown={markdown}
-      textStyle={styles.nativeTextStyle}
-      writingDirection={markdownProseDirection(markdown)}
-      // Android's renderer aligns relative to each paragraph's direction.
-      textAlign={
-        Platform.OS === "android" ? undefined : props.setDirection === "rtl" ? "right" : "left"
-      }
-      onLinkPress={openLink}
-      preserveSoftBreaks={props.preserveSoftBreaks}
-    />
-  );
-}
-
 export function PendingUserInputCard(props: PendingUserInputCardProps) {
   const gt = useGT();
   const { colorScheme } = useControlTheme();
@@ -139,14 +58,6 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
   const canRespond = props.pendingUserInput.responseCapability !== "not_resumable";
   const isResponding = props.respondingUserInputId === props.pendingUserInput.requestId;
   const responseDisabled = !canRespond || isResponding;
-  const setDirection = markdownFieldsDirection(
-    props.pendingUserInput.questions.flatMap((question) => [
-      question.header,
-      question.question,
-      ...question.options.flatMap((option) => [option.label, option.description ?? ""]),
-    ]),
-  );
-
   const { cardCoverage, cardProgress, maxHeight } = props;
   const barHeightRef = useRef(0);
   const cardHeightRef = useRef(0);
@@ -255,125 +166,17 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
             </T>
           </Text>
         ) : null}
-        {props.pendingUserInput.questions.map((question) => {
-          const draft = props.drafts[question.id];
-          return (
-            <View key={question.id} className="gap-2 pt-1">
-              <QuestionText
-                markdown={question.question}
-                environmentId={props.environmentId}
-                threadId={props.threadId}
-                workspaceRoot={props.workspaceRoot}
-                setDirection={setDirection}
-                preserveSoftBreaks
-              />
-              {question.header.trim() && question.header.trim() !== question.question.trim() ? (
-                <Text
-                  textRole="footnote"
-                  className="font-t3-medium text-foreground-secondary"
-                  style={proseDirectionStyle(question.header, setDirection)}
-                >
-                  {question.header}
-                </Text>
-              ) : null}
-              {question.multiSelect ? (
-                <Text textRole="footnote" className="text-foreground-secondary">
-                  <T>Select all that apply</T>
-                </Text>
-              ) : null}
-              <ListSection>
-                {question.options.map((option, index) => {
-                  const optionValue = option.value ?? option.label.trim();
-                  const selected = isPendingUserInputOptionSelected(question, draft, optionValue);
-                  const description =
-                    option.description !== option.label ? option.description : undefined;
-                  return (
-                    <View
-                      key={optionValue}
-                      className={index > 0 ? "border-t border-border-subtle" : undefined}
-                    >
-                      <Pressable
-                        accessibilityRole={question.multiSelect ? "checkbox" : "radio"}
-                        accessibilityState={{ checked: selected, disabled: responseDisabled }}
-                        disabled={responseDisabled}
-                        className={cn(
-                          "min-h-14 flex-row items-center gap-3 px-4 py-3 active:bg-subtle",
-                          responseDisabled && "opacity-45",
-                        )}
-                        onPress={() =>
-                          props.onSelectOption(
-                            props.pendingUserInput.requestId,
-                            question,
-                            optionValue,
-                          )
-                        }
-                      >
-                        <View className="min-w-0 flex-1 gap-0.5">
-                          <Text
-                            textRole="body"
-                            style={proseDirectionStyle(option.label, setDirection)}
-                          >
-                            {option.label}
-                          </Text>
-                          {description ? (
-                            <Text
-                              textRole="footnote"
-                              className="text-foreground-secondary"
-                              style={proseDirectionStyle(description, setDirection)}
-                            >
-                              {description}
-                            </Text>
-                          ) : null}
-                        </View>
-                        <View
-                          accessibilityElementsHidden
-                          importantForAccessibility="no-hide-descendants"
-                          className="size-6 items-center justify-center"
-                        >
-                          {selected ? (
-                            <SymbolView
-                              name="checkmark"
-                              size={18}
-                              tintColorClassName="accent-primary-text"
-                              type="monochrome"
-                              weight="semibold"
-                            />
-                          ) : null}
-                        </View>
-                      </Pressable>
-                      {option.preview ? (
-                        <View className="px-4 pb-3">
-                          <QuestionText
-                            markdown={option.preview}
-                            environmentId={props.environmentId}
-                            threadId={props.threadId}
-                            workspaceRoot={props.workspaceRoot}
-                            setDirection={setDirection}
-                            preserveSoftBreaks
-                          />
-                        </View>
-                      ) : null}
-                    </View>
-                  );
-                })}
-              </ListSection>
-              {question.allowCustomAnswer !== false ? (
-                <QuestionAttachments
-                  key={`${props.pendingUserInput.requestId}:${question.id}`}
-                  requestId={props.pendingUserInput.requestId}
-                  question={question}
-                  questions={props.pendingUserInput.questions}
-                  disabled={responseDisabled}
-                  value={draft?.customAnswer ?? ""}
-                  onChangeText={(value) =>
-                    props.onChangeCustomAnswer(props.pendingUserInput.requestId, question.id, value)
-                  }
-                  onInputFocusChange={props.onInputFocusChange}
-                />
-              ) : null}
-            </View>
-          );
-        })}
+        <PendingUserInputQuestions
+          environmentId={props.environmentId}
+          threadId={props.threadId}
+          workspaceRoot={props.workspaceRoot}
+          pendingUserInput={props.pendingUserInput}
+          drafts={props.drafts}
+          disabled={responseDisabled}
+          onSelectOption={props.onSelectOption}
+          onChangeCustomAnswer={props.onChangeCustomAnswer}
+          onInputFocusChange={props.onInputFocusChange}
+        />
       </ScrollView>
       <View className="flex-row items-center gap-3">
         <ControlPill

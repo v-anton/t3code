@@ -5,6 +5,7 @@ import type {
   ProviderApprovalDecision,
   ProviderApprovalOption,
 } from "@t3tools/contracts/providerPolicy";
+import type { RequestAnswerHost } from "@t3tools/client-runtime/state/request-answer-host";
 import {
   type ApprovalTextPart,
   approvalTextParts,
@@ -20,6 +21,7 @@ import { Pressable, ScrollView, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
+import { useAnswerPresses } from "../../lib/useAnswerPresses";
 import type { PendingApproval } from "@t3tools/client-runtime/work-log/thread-feed";
 import { useEnvironmentScope } from "../../state/session";
 
@@ -32,6 +34,7 @@ export interface PendingApprovalCardProps {
     requestId: RuntimeRequestId,
     decision: ProviderApprovalDecision,
   ) => Promise<unknown>;
+  readonly host?: RequestAnswerHost;
 }
 
 export function PendingApprovalCard(props: PendingApprovalCardProps) {
@@ -49,7 +52,20 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
   ];
   const warning = options.find((option) => option.warning)?.warning;
   const canRespond = props.approval.responseCapability === "live";
-  const disabled = !canRespond || props.respondingApprovalId === props.approval.requestId;
+  const disabled =
+    !canRespond ||
+    !props.canOperateThread ||
+    props.respondingApprovalId === props.approval.requestId;
+  // No key gives an answer that carries a warning, or one that covers more than this request.
+  const press = (decision: "accept" | "decline") => {
+    const option = options.find((each) => each.decision === decision);
+    if (disabled || !option || option.warning || option.scope) return;
+    void props.onRespond(props.approval.requestId, decision);
+  };
+  useAnswerPresses(props.host, {
+    allow: () => press("accept"),
+    decline: () => press("decline"),
+  });
   const [explanationOpen, setExplanationOpen] = useState(false);
   // T3 Code's own question reads as the app asking: a plain sentence, then what it names.
   const { pushHooks } = props.approval;
@@ -143,7 +159,7 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
                     ? "danger"
                     : "secondary"
               }
-              disabled={disabled || !props.canOperateThread}
+              disabled={disabled || props.host?.held}
               onPress={() => void props.onRespond(props.approval.requestId, option.decision)}
               fullWidth
             />

@@ -7469,6 +7469,7 @@
   "136e886dfbe5951a": "Die Sprachaufnahme ist nicht bereit. Versuch es erneut.",
   "8aa3e3ac3bbc5255": "Aktualisiere T3 Code, um in einer Umgebung zu transkribieren.",
   "60fbd9ca94b40a70": ["Begründung für ", ["title"]],
+  "6e6338dff630da85": ["Mit ", { "i": 1, "v": "v" }, " antworten? Drück"],
   "15cf3d003cde7ed7": [{ "i": 1, "v": "v" }, " braucht eine Begründung."],
   "9de4e24c9273b496": "Diese Verbindung kann Ausführungen lesen, aber nicht beantworten.",
   "f1ae872f1ad79221": [["machine"], " verbinden"],

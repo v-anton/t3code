@@ -7309,6 +7309,7 @@
   "136e886dfbe5951a": "La grabadora de voz no está lista. Inténtalo de nuevo.",
   "8aa3e3ac3bbc5255": "Actualiza T3 Code para transcribir en un entorno.",
   "60fbd9ca94b40a70": ["Motivo de ", ["title"]],
+  "6e6338dff630da85": ["¿Responder ", { "i": 1, "v": "v" }, "? Pulsa"],
   "15cf3d003cde7ed7": [{ "i": 1, "v": "v" }, " necesita un motivo."],
   "9de4e24c9273b496": "Esta conexión puede leer ejecuciones, pero no responderlas.",
   "f1ae872f1ad79221": ["Conectar ", ["machine"]],

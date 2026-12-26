@@ -17,6 +17,8 @@ import {
   linkRequestTarget,
   rankMachinesByHint,
 } from "@t3tools/client-runtime/link-request";
+import type { RequestAnswerHost } from "@t3tools/client-runtime/state/request-answer-host";
+import { answerNotSentMessage } from "@t3tools/client-runtime/state/needs-you-copy";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -45,6 +47,7 @@ import {
 } from "../../state/session";
 import { useRetryEnvironment } from "../connection/useRetryEnvironment";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useAnswerPresses } from "../../lib/useAnswerPresses";
 import { ListChoiceRow as SettingsChoiceRow } from "../../components/ui/ListChoiceRow";
 import { SettingsSection } from "../settings/components/SettingsSection";
 import { Button } from "../../components/ui/Button";
@@ -64,7 +67,7 @@ export const LINK_ACCESS_CHOICES: ReadonlyArray<{
   },
   ...RUNTIME_MODE_CHOICES.map((choice) => ({ ...choice, access: choice.mode })),
 ];
-const accessLabel = (access: AuthMcpClientAccess, resolve: MessageResolver) => {
+export const accessLabel = (access: AuthMcpClientAccess, resolve: MessageResolver) => {
   const label = LINK_ACCESS_CHOICES.find((choice) => choice.access === access)?.label;
   return label === undefined ? access : resolve(label);
 };
@@ -77,20 +80,21 @@ const picksMachine = (item: LinkRequestItem) =>
 
 /**
  * Feed card for a link an agent asked the user to make. The user picks the
- * access in a sheet; the pairing code lives only in that sheet's state and
+ * access in a sheet; the pairing code lives only in this card's state and
  * the RPC payload, and is never logged, alerted, or persisted.
  */
 export function LinkRequestCard(props: {
   readonly environmentId: EnvironmentId;
-  readonly projectedItem: OrchestrationV2ProjectedTurnItem;
+  readonly projectedItem: Pick<OrchestrationV2ProjectedTurnItem, "item" | "visibility">;
   readonly iconColor: ColorValue;
+  readonly host?: RequestAnswerHost;
 }) {
   const m = useMessages();
   const { item, visibility } = props.projectedItem;
   if (item.type !== "link_request") return null;
   const display = linkRequestDisplay(item, visibility, (access) => accessLabel(access, m), m);
   if (display.kind === "pending") {
-    return <PendingLinkRequest environmentId={props.environmentId} item={item} />;
+    return <PendingLinkRequest environmentId={props.environmentId} item={item} host={props.host} />;
   }
   const icon: AppSymbolName =
     display.kind === "pending-elsewhere"
@@ -110,14 +114,32 @@ export function LinkRequestCard(props: {
   );
 }
 
+/** What the user entered in the sheet. */
+interface LinkRequestEntry {
+  readonly choice: string | null;
+  readonly address: string;
+  readonly access: AuthMcpClientAccess;
+  /** Kept with the target it was pasted for, so it never goes to another machine or address. */
+  readonly pasted: { readonly key: string; readonly code: string };
+}
+
+const emptyEntry = (item: LinkRequestItem): LinkRequestEntry => ({
+  choice: null,
+  address: item.url ?? "",
+  access: linkRequestDefaultAccess(item),
+  pasted: { key: "", code: "" },
+});
+
 function PendingLinkRequest(props: {
   readonly environmentId: EnvironmentId;
   readonly item: LinkRequestItem;
+  readonly host: RequestAnswerHost | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
-  const { item } = props;
+  const { item, host } = props;
   const [open, setOpen] = useState(false);
+  const [entry, setEntry] = useState(() => emptyEntry(item));
   const [declining, setDeclining] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const answer = useAtomCommand(peerLinkEnvironment.answerRequest, {
@@ -131,15 +153,24 @@ function PendingLinkRequest(props: {
   const decline = async () => {
     const input = linkRequestAnswerInput(item, { type: "decline" });
     if (input === null) return;
+    if (host && !host.begin(() => host.presses?.current?.decline?.())) return;
     setDeclining(true);
     setError(null);
     const result = await answer({ environmentId: props.environmentId, input }).finally(() =>
       setDeclining(false),
     );
-    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      setError(linkRequestFailureMessage(squashAtomCommandFailure(result), m));
-    }
+    if (result._tag === "Success") return host?.settle(null);
+    const failure = isAtomCommandInterrupted(result)
+      ? null
+      : linkRequestFailureMessage(squashAtomCommandFailure(result), m);
+    if (host) host.settle(failure ?? answerNotSentMessage(m));
+    else setError(failure);
   };
+  const answers = canAnswer && !declining && !open;
+  useAnswerPresses(host, {
+    allow: () => answers && setOpen(true),
+    decline: () => answers && void decline(),
+  });
 
   return (
     <View className="mb-3 gap-3 rounded-[20px] border border-border bg-card-alt p-4">
@@ -171,24 +202,18 @@ function PendingLinkRequest(props: {
         <>
           <Button
             label={picksMachine(item) ? gt`Choose machine…` : gt`Review link…`}
-            disabled={declining}
+            disabled={declining || host?.held}
             onPress={() => setOpen(true)}
             tone="primary"
             fullWidth
           />
           <View className="flex-row justify-end">
-            <Pressable
-              accessibilityRole="button"
-              accessibilityState={{ disabled: declining }}
-              disabled={declining}
-              hitSlop={8}
-              className="px-1 py-1 active:opacity-60 disabled:opacity-50"
+            <Button
+              label={gt({ context: "verb, refuses the link request" })`Decline`}
+              tone="text"
+              disabled={declining || host?.held}
               onPress={() => void decline()}
-            >
-              <Text className="font-sans text-xs text-foreground-muted">
-                {gt({ context: "verb, refuses the link request" })`Decline`}
-              </Text>
-            </Pressable>
+            />
           </View>
         </>
       ) : (
@@ -200,7 +225,15 @@ function PendingLinkRequest(props: {
         <LinkRequestSheet
           environmentId={props.environmentId}
           item={item}
-          onClose={() => setOpen(false)}
+          host={host}
+          entry={entry}
+          onEnter={(entered) => setEntry((current) => ({ ...current, ...entered }))}
+          onClose={() => {
+            setOpen(false);
+            // In its thread a closed sheet starts over. A list the user goes back and forth in
+            // keeps what they entered.
+            if (!host) setEntry(emptyEntry(item));
+          }}
         />
       ) : null}
     </View>
@@ -210,20 +243,19 @@ function PendingLinkRequest(props: {
 function LinkRequestSheet(props: {
   readonly environmentId: EnvironmentId;
   readonly item: LinkRequestItem;
+  readonly host: RequestAnswerHost | undefined;
+  readonly entry: LinkRequestEntry;
+  readonly onEnter: (entered: Partial<LinkRequestEntry>) => void;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
   const m = useMessages();
-  const { item } = props;
+  const { item, host, onEnter } = props;
+  const { choice, address, access, pasted } = props.entry;
   const insets = useSafeAreaInsets();
   const pickMachine = picksMachine(item);
   const listed = useLinkableMachines(props.environmentId, true);
   const machines = useMemo(() => rankMachinesByHint(listed, item.hint), [listed, item.hint]);
-  const [choice, setChoice] = useState<string | null>(null);
-  const [address, setAddress] = useState(item.url ?? "");
-  const [access, setAccess] = useState<AuthMcpClientAccess>(() => linkRequestDefaultAccess(item));
-  // Kept with the target it was pasted for, so it never goes to another machine or address.
-  const [pasted, setPasted] = useState({ key: "", code: "" });
   // The target the user chose to paste a code for while this app could not create one.
   const [manualFor, setManualFor] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -308,6 +340,9 @@ function LinkRequestSheet(props: {
 
   const submit = async () => {
     if (inFlight.current || target.kind === "none") return;
+    if (host && !host.begin(() => host.presses?.current?.allow?.())) {
+      return setError(answerNotSentMessage(m));
+    }
     inFlight.current = true;
     setBusy(true);
     setError(null);
@@ -316,13 +351,17 @@ function LinkRequestSheet(props: {
       input === null ? null : await answer({ environmentId: props.environmentId, input });
     inFlight.current = false;
     setBusy(false);
-    if (result === null) return;
-    if (result._tag === "Success") {
-      setPasted({ key: "", code: "" });
+    if (result?._tag === "Success") {
+      onEnter({ pasted: { key: "", code: "" } });
       props.onClose();
-    } else if (!isAtomCommandInterrupted(result)) {
-      setError(linkRequestFailureMessage(squashAtomCommandFailure(result), m));
+      return host?.settle(null);
     }
+    const failure =
+      result === null || isAtomCommandInterrupted(result)
+        ? null
+        : linkRequestFailureMessage(squashAtomCommandFailure(result), m);
+    if (failure !== null) setError(failure);
+    host?.settle(failure ?? answerNotSentMessage(m));
   };
 
   return (
@@ -382,7 +421,7 @@ function LinkRequestSheet(props: {
                 separated={index > 0}
                 disabled={busy}
                 onPress={() => {
-                  setChoice(machine.environmentId);
+                  onEnter({ choice: machine.environmentId });
                   setError(null);
                 }}
               />
@@ -394,7 +433,7 @@ function LinkRequestSheet(props: {
               separated={machines.length > 0}
               disabled={busy}
               onPress={() => {
-                setChoice(ANOTHER_ADDRESS);
+                onEnter({ choice: ANOTHER_ADDRESS });
                 setError(null);
               }}
             />
@@ -406,7 +445,7 @@ function LinkRequestSheet(props: {
               accessibilityLabel={gt`Address`}
               placeholder="https://machine.tailnet.ts.net"
               value={address}
-              onChangeText={setAddress}
+              onChangeText={(next) => onEnter({ address: next })}
               editable={!busy}
               autoCorrect={false}
               autoCapitalize="none"
@@ -445,7 +484,7 @@ function LinkRequestSheet(props: {
                   accessibilityLabel={gt`Pairing code`}
                   placeholder={gt`Paste the code`}
                   value={pairingCode}
-                  onChangeText={(code) => setPasted({ key: targetKey, code })}
+                  onChangeText={(code) => onEnter({ pasted: { key: targetKey, code } })}
                   editable={!busy}
                   autoCorrect={false}
                   autoCapitalize="none"
@@ -482,7 +521,7 @@ function LinkRequestSheet(props: {
                   selected={choice.access === access}
                   separated={index > 0}
                   disabled={busy}
-                  onPress={() => setAccess(choice.access)}
+                  onPress={() => onEnter({ access: choice.access })}
                 />
               ))}
             </SettingsSection>

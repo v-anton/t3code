@@ -13,6 +13,8 @@ import {
   type SecretRequestReply,
   type SecretRequestSource,
 } from "@t3tools/client-runtime/secret-request";
+import type { RequestAnswerHost } from "@t3tools/client-runtime/state/request-answer-host";
+import { answerNotSentMessage } from "@t3tools/client-runtime/state/needs-you-copy";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -42,6 +44,7 @@ import type { SecretTextInputHandle } from "../../components/ui/SecretTextInput.
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useAnswerPresses } from "../../lib/useAnswerPresses";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { Button } from "../../components/ui/Button";
 import { Chip } from "../../components/ui/Chip";
@@ -66,8 +69,9 @@ const EMPTY_SECRET_PROVIDERS: ServerSettings["secretProviders"] = {};
 
 export function SecretRequestCard(props: {
   readonly environmentId: EnvironmentId;
-  readonly projectedItem: OrchestrationV2ProjectedTurnItem;
+  readonly projectedItem: Pick<OrchestrationV2ProjectedTurnItem, "item" | "visibility">;
   readonly iconColor: ColorValue;
+  readonly host?: RequestAnswerHost;
 }) {
   const m = useMessages();
   const { item, visibility } = props.projectedItem;
@@ -79,6 +83,7 @@ export function SecretRequestCard(props: {
         environmentId={props.environmentId}
         item={item}
         iconColor={props.iconColor}
+        host={props.host}
       />
     );
   }
@@ -102,10 +107,11 @@ function PendingSecretRequestForm(props: {
   readonly environmentId: EnvironmentId;
   readonly item: SecretRequestItem;
   readonly iconColor: ColorValue;
+  readonly host: RequestAnswerHost | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
-  const { item } = props;
+  const { item, host } = props;
   const answer = useAtomCommand(serverEnvironment.answerSecretRequest, {
     label: "answer secret request",
     // The failure cause holds the request; keep it out of the console.
@@ -151,8 +157,11 @@ function PendingSecretRequestForm(props: {
     return true;
   });
   const requestKey = `${props.environmentId}\u0000${item.threadId}`;
+  const hosted = host !== undefined;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- register the mounted request as a paste target for this thread
   useEffect(() => {
+    // The thread's own card takes what is pasted there, not one that is open somewhere else.
+    if (hosted) return;
     const requests = pendingRequests.get(requestKey) ?? new Set<FillSecret>();
     const take = (value: string) => fill(value);
     pendingRequests.set(requestKey, requests.add(take));
@@ -160,11 +169,13 @@ function PendingSecretRequestForm(props: {
       requests.delete(take);
       if (!requests.size) pendingRequests.delete(requestKey);
     };
-  }, [requestKey]);
+  }, [requestKey, hosted]);
 
   const send = async (reply: SecretRequestReply) => {
     const input = secretRequestAnswerInput(item, reply);
     if (input === null || inFlight.current) return;
+    const again = reply.type === "decline" ? "decline" : "send";
+    if (host && !host.begin(() => host.presses?.current?.[again]?.())) return;
     inFlight.current = true;
     setSubmitting(true);
     setError(null);
@@ -178,13 +189,17 @@ function PendingSecretRequestForm(props: {
     });
     if (result._tag === "Success") {
       setReference("");
+      host?.settle(null);
       return;
     }
     setValues(typed);
-    if (!isAtomCommandInterrupted(result)) {
-      setError(secretRequestFailureMessage(squashAtomCommandFailure(result), m));
-    }
+    const failure = isAtomCommandInterrupted(result)
+      ? null
+      : secretRequestFailureMessage(squashAtomCommandFailure(result), m);
+    if (host) host.settle(failure ?? answerNotSentMessage(m));
+    else setError(failure);
   };
+  const decline = () => void send({ type: "decline" });
   const save = (typed: Readonly<Record<string, string>>) => {
     if (source === null) {
       void send({ type: "save", values: typed });
@@ -199,6 +214,7 @@ function PendingSecretRequestForm(props: {
       ? secretRequestAnswerInput(item, { type: "save", values }) !== null
       : reference.trim().length > 0;
   const link = secretRequestLink(item);
+  useAnswerPresses(host, { send: () => canSave && save(values), decline });
 
   return (
     <View className="mb-3 gap-3 rounded-[20px] border border-border bg-card-alt p-4">
@@ -335,7 +351,7 @@ function PendingSecretRequestForm(props: {
         label={gt`Save securely`}
         tone="primary"
         fullWidth
-        disabled={submitting || !canSave}
+        disabled={submitting || !canSave || host?.held}
         onPress={() => save(values)}
       />
       <View className="flex-row items-center justify-between gap-2">
@@ -359,8 +375,8 @@ function PendingSecretRequestForm(props: {
         <Button
           label={gt({ context: "verb, refuses the secret request" })`Decline`}
           tone="text"
-          disabled={submitting}
-          onPress={() => void send({ type: "decline" })}
+          disabled={submitting || host?.held}
+          onPress={decline}
         />
       </View>
     </View>

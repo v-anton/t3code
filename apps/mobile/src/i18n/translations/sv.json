@@ -7073,6 +7073,7 @@
   "136e886dfbe5951a": "Röstinspelaren är inte redo. Försök igen.",
   "8aa3e3ac3bbc5255": "Uppdatera T3 Code för att transkribera i en miljö.",
   "60fbd9ca94b40a70": ["Skäl för ", ["title"]],
+  "6e6338dff630da85": ["Svara ", { "i": 1, "v": "v" }, "? Tryck på"],
   "15cf3d003cde7ed7": [{ "i": 1, "v": "v" }, " kräver en anledning."],
   "9de4e24c9273b496": "Den här anslutningen kan läsa körningar men inte svara på dem.",
   "f1ae872f1ad79221": ["Anslut ", ["machine"]],

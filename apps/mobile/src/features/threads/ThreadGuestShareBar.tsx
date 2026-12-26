@@ -1,6 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
+  answerFailure,
+  type RequestAnswerHost,
+} from "@t3tools/client-runtime/state/request-answer-host";
+import {
   type AtomCommandResult,
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -21,6 +25,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import { useEnvironmentScope } from "../../state/session";
 import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useAnswerPresses } from "../../lib/useAnswerPresses";
 import { GUEST_PENDING_BUBBLE_CLASS_NAME, GuestMessageName } from "./guestMessageStyle";
 
 const NO_GUEST_SHARE_ATOM = Atom.make<ThreadGuestShare | null>(null);
@@ -128,9 +133,10 @@ export function ThreadGuestPendingMessage(props: {
   readonly bubbleMaxWidth: number | `${number}%`;
   /** The feed's own attachment rendering, so the owner sees the files before Send. */
   readonly renderAttachments: (attachments: ReadonlyArray<ChatAttachment>) => ReactNode;
+  readonly host?: RequestAnswerHost;
 }) {
   const m = useMessages();
-  const { threadRef, guestName, message } = props;
+  const { threadRef, guestName, message, host } = props;
   const gt = useGT();
   const canOperate = useEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope);
   const resolveGuestMessage = useAtomCommand(
@@ -141,7 +147,12 @@ export function ThreadGuestPendingMessage(props: {
   const [busy, setBusy] = useState(false);
 
   const resolve = async (decision: "send" | "dismiss") => {
-    if (busy) return;
+    if (busy || !canOperate) return;
+    if (
+      host &&
+      !host.begin(() => host.presses?.current?.[decision === "send" ? "allow" : "decline"]?.())
+    )
+      return;
     setBusy(true);
     const result = await resolveGuestMessage({
       environmentId: threadRef.environmentId,
@@ -153,12 +164,17 @@ export function ThreadGuestPendingMessage(props: {
       },
     });
     setBusy(false);
+    if (host) return host.settle(answerFailure(result, m));
     alertOnFailure(
       decision === "send" ? gt`Could not send guest message` : gt`Could not dismiss guest message`,
       result,
       m,
     );
   };
+  useAnswerPresses(host, {
+    allow: () => void resolve("send"),
+    decline: () => void resolve("dismiss"),
+  });
 
   return (
     <View className="items-end pb-5">
@@ -177,14 +193,14 @@ export function ThreadGuestPendingMessage(props: {
             label={gt`Dismiss`}
             tone="secondary"
             accessibilityLabel={gt`Dismiss message from ${{ guestName }}`}
-            disabled={busy}
+            disabled={busy || host?.held}
             onPress={() => void resolve("dismiss")}
           />
           <Button
             label={gt({ context: "verb, button" })`Send`}
             tone="primary"
             accessibilityLabel={gt`Send message from ${{ guestName }}`}
-            disabled={busy}
+            disabled={busy || host?.held}
             onPress={() => void resolve("send")}
           />
         </View>

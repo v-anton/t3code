@@ -7275,6 +7275,7 @@
   "136e886dfbe5951a": "O gravador de voz não está pronto. Tente novamente.",
   "8aa3e3ac3bbc5255": "Atualize o T3 Code para transcrever em um ambiente.",
   "60fbd9ca94b40a70": ["Motivo para ", ["title"]],
+  "6e6338dff630da85": ["Responder ", { "i": 1, "v": "v" }, "? Pressione"],
   "15cf3d003cde7ed7": [{ "i": 1, "v": "v" }, " precisa de um motivo."],
   "9de4e24c9273b496": "Esta conexão pode ler execuções, mas não respondê-las.",
   "f1ae872f1ad79221": ["Conectar ", ["machine"]],
