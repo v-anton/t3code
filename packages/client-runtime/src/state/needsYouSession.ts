@@ -9,7 +9,7 @@ import { compareNeedsYouEntries, type NeedsYouBody, type NeedsYouEntry } from ".
  * How long answers are ignored once focus moves by itself or a request comes on screen. A second
  * press lands within this time on a request nobody has read yet.
  */
-const SETTLE_MS = 500;
+export const NEEDS_YOU_SETTLE_MS = 500;
 
 /** One opening of the queue: where the focus is, and what became of each answer. */
 export interface NeedsYouSession {
@@ -143,7 +143,7 @@ function moveOn(session: NeedsYouSession, id: string, now: number): NeedsYouSess
     id,
     (key) => open.has(key),
   );
-  return { ...focusOn(session, next), answersFrom: now + SETTLE_MS };
+  return { ...focusOn(session, next), answersFrom: now + NEEDS_YOU_SETTLE_MS };
 }
 
 /** Where the session picks, an entry takes the focus that nothing has. */
@@ -153,7 +153,7 @@ function pickFirst(session: NeedsYouSession, now: number): NeedsYouSession {
   const first = needsYouRows(session).find((entry) => takesFocus(session, entry));
   return first === undefined
     ? session
-    : { ...session, focused: first, answersFrom: now + SETTLE_MS };
+    : { ...session, focused: first, answersFrom: now + NEEDS_YOU_SETTLE_MS };
 }
 
 /** The entry a link named takes the focus. One that no longer waits leaves the user the list. */
@@ -161,7 +161,7 @@ function openLinked(session: NeedsYouSession, loading: boolean, now: number): Ne
   if (session.linked === null) return pickFirst(session, now);
   const focused = session.listed.find((entry) => entry.id === session.linked);
   if (focused !== undefined) {
-    return { ...session, focused, linked: null, answersFrom: now + SETTLE_MS };
+    return { ...session, focused, linked: null, answersFrom: now + NEEDS_YOU_SETTLE_MS };
   }
   return loading ? session : { ...session, linked: null, wentBack: true };
 }
@@ -192,7 +192,7 @@ function answered(session: NeedsYouSession, sent: NeedsYouEntry, now: number): N
   if (shown && entry.kind !== "guest") return finish(kept, sent.id, now);
   // The entry stays: a guest can have more messages, and a run can pause again before the reply.
   return session.focused?.id === sent.id
-    ? { ...kept, answersFrom: now + SETTLE_MS }
+    ? { ...kept, answersFrom: now + NEEDS_YOU_SETTLE_MS }
     : pickFirst(kept, now);
 }
 
@@ -209,7 +209,7 @@ function failed(
     return pickFirst({ ...settled, errors: new Map(session.errors).set(sent.id, error) }, now);
   }
   return session.focused?.id === sent.id
-    ? { ...settled, answersFrom: now + SETTLE_MS }
+    ? { ...settled, answersFrom: now + NEEDS_YOU_SETTLE_MS }
     : pickFirst(settled, now);
 }
 
@@ -254,7 +254,7 @@ function listed(
   // answer or leave.
   return waits === isListed(session, focused.id) && same.has(focused.id)
     ? next
-    : { ...next, answersFrom: now + SETTLE_MS };
+    : { ...next, answersFrom: now + NEEDS_YOU_SETTLE_MS };
 }
 
 /** The rules of the queue. Focus leaves an entry only when the user moves it or an answer lands. */
@@ -361,7 +361,7 @@ function isBodyOf(entry: NeedsYouEntry, body: NeedsYouBody): boolean {
 export const needsYouAnswersFrom = (
   session: NeedsYouSession,
   body: NeedsYouBody | null | undefined,
-): number => Math.max(session.answersFrom, body == null ? 0 : body.readAt + SETTLE_MS);
+): number => Math.max(session.answersFrom, body == null ? 0 : body.readAt + NEEDS_YOU_SETTLE_MS);
 
 /** Whether the focused entry can be answered now: it waits, it has been read, and focus rested. */
 export function needsYouTakesAnswer(

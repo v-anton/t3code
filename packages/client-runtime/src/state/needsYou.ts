@@ -302,7 +302,7 @@ export function createNeedsYouAtoms<R, E>(
     readonly threadsLoadingAtom: Atom.Atom<boolean>;
     readonly connectionPhaseAtom: (
       environmentId: EnvironmentId,
-    ) => Atom.Atom<EnvironmentConnectionPhase | null>;
+    ) => Atom.Atom<EnvironmentConnectionPhase | null | undefined>;
     /** The enabled environments' configs. */
     readonly serverConfigsAtom: Atom.Atom<
       ReadonlyMap<

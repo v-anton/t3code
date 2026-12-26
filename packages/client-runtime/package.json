@@ -157,6 +157,7 @@
     "./state/item-support": "./src/state/itemSupport.ts",
     "./state/models": "./src/state/models.ts",
     "./state/needs-you": "./src/state/needsYou.ts",
+    "./state/needs-you-copy": "./src/state/needsYouCopy.ts",
     "./state/needs-you-session": "./src/state/needsYouSession.ts",
     "./state/new-thread-project": "./src/state/newThreadProject.ts",
     "./state/orchestration": "./src/state/orchestration.ts",
