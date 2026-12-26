@@ -261,6 +261,11 @@ export interface OrchestratorMcpServiceShape {
     scope: McpInvocationScope,
     taskId: NodeId,
   ) => Effect.Effect<{ readonly elsewhere?: true }, OrchestratorMcpFailure>;
+  /** Whether `interruptThread` may stop this thread and every task under it. */
+  readonly assertStoppable: (
+    scope: McpInvocationScope,
+    threadId: ThreadId,
+  ) => Effect.Effect<void, OrchestratorMcpFailure>;
   readonly createThreads: (
     scope: McpInvocationScope,
     input: OrchestratorMcpCreateThreadsInput,
@@ -2398,11 +2403,11 @@ const make = Effect.gen(function* () {
   });
 
   /**
-   * Stopping a task's thread stops every task under it, each a write to a thread its user may have
-   * raised above the caller's modes or freed of its profile since. Checked before any is stopped.
+   * Stopping a thread stops every task under it, each a write to a thread its user may have raised
+   * above the caller's modes or freed of its profile since. Checked before any is stopped.
    */
   const assertStoppable = Effect.fn("OrchestratorMcpService.assertStoppable")(function* (
-    scope: McpThreadInvocationScope,
+    scope: McpInvocationScope,
     limits: Pick<OrchestrationV2AppThread, "runtimeMode" | "interactionMode">,
     threadId: ThreadId,
   ): Effect.fn.Return<void, OrchestratorMcpFailure> {
@@ -4747,6 +4752,11 @@ const make = Effect.gen(function* () {
         ...(result.run?.output === undefined ? {} : { output: result.run.output.value }),
       } satisfies OrchestratorMcpThreadWaitResult;
     }),
+    assertStoppable: Effect.fnUntraced(function* (scope, threadId) {
+      if (scope.profiled === undefined) return;
+      const { limits } = yield* loadCaller(scope, []);
+      yield* assertStoppable(scope, limits, threadId);
+    }),
     interruptThread: Effect.fn("OrchestratorMcpService.interruptThread")(function* (scope, input) {
       const { parent, limits, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);
       yield* assertLiveCallerForOtherThread(scope, parent, target);
@@ -4756,6 +4766,7 @@ const make = Effect.gen(function* () {
       // A peer from before `stop` drops it when decoding, so it interrupts
       // the run instead, as this call did then.
       if (input.stop === true) {
+        if (scope.profiled !== undefined) yield* assertStoppable(scope, limits, input.threadId);
         const commandId = stableCommandId({ scope, requestKey: key, operation: "thread-stop" });
         const reason = agentStopReason(input.reason);
         // The cause goes to the log; the caller learns only that the stop failed.

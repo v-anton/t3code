@@ -97,9 +97,10 @@ model.
     another process opens that file after the check. A caller under it starts and drives work only in
     its own workspace, in a new worktree of the project, or in threads that it or one of its threads
     started, since an agent working elsewhere would open the files for it.
-  - T3's own follower of a task on a linked environment has no caller, so it has no profile. A cancel
-    under a profile therefore fails unless that environment confirms it, and is never left to the
-    follower. Stopping a thread still stops the tasks it delegated there, because that only ends work.
+  - A thread may cancel a task that it started on a linked environment even with `paths`, as it may
+    here, because that only ends its own work. T3's own follower of such a task has no caller, so it
+    has no profile. A cancel under a profile therefore fails unless that environment confirms it, and
+    is never left to the follower. Stopping a thread also stops the tasks it delegated there.
 - **Local MCP commands belong to one provider session.** Only its current credential can use its
   gateway routes. Worktrees of the same project share discovery replies on disk. Keep credentials,
   command arguments and environment settings out of those files.

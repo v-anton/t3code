@@ -43,9 +43,10 @@ const handlers = {
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         yield* requestedProfiles(input.capabilityProfile);
-        return PeerForwarding.remoteTarget(scope, input.target?.environmentId) === undefined
-          ? {}
-          : { elsewhere: true as const };
+        if (PeerForwarding.remoteTarget(scope, input.target?.environmentId) === undefined)
+          return {};
+        if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
+        return { elsewhere: true as const };
       }),
   ),
   task_status: McpToolAccess.actsAsCaller("read", ({ taskId }) =>
@@ -340,13 +341,22 @@ const handlers = {
       return { environmentId, ...result };
     }),
   ),
-  t3_thread_interrupt: McpToolAccess.writesThreads(
-    (input) => [input.threadId],
-    (input) =>
+  t3_thread_interrupt: McpToolAccess.withFacts(
+    McpToolAccess.writesThreads(
+      (input) => [input.threadId],
+      (input) =>
+        Effect.gen(function* () {
+          const scope = yield* McpInvocationContext.McpInvocationContext;
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          return yield* service.interruptThread(scope, input);
+        }),
+    ),
+    ({ threadId, stop }) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-        return yield* service.interruptThread(scope, input);
+        if (stop === true) yield* service.assertStoppable(scope, threadId);
+        return {};
       }),
   ),
   t3_thread_force_stop: McpToolAccess.writesThreads(
