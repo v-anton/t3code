@@ -288,19 +288,22 @@ function LinkRequestDialog(props: {
   const ready = machineReady && (useExisting || canMint || pairingCode.trim().length > 0);
 
   // In its thread a closed dialog starts over, so a reopened one never shows the last answer or its
-  // pairing code. A list the user goes back and forth in keeps what they entered.
-  const close = () => {
-    props.onOpenChange(false);
+  // pairing code. A list the user goes back and forth in keeps what they entered. Opening resets
+  // too, as an answer can still fail after the card closed the dialog.
+  const [wasOpen, setWasOpen] = useState(props.open);
+  if (wasOpen !== props.open) {
+    setWasOpen(props.open);
     setManualFor(null);
     setMintFailed(new Set());
     setStep("machine");
     setError(null);
-    if (host) return;
-    setChoice(null);
-    setAddress(item.url ?? "");
-    setAccess(linkRequestDefaultAccess(item));
-    setPasted({ key: "", code: "" });
-  };
+    if (!host) {
+      setChoice(null);
+      setAddress(item.url ?? "");
+      setAccess(linkRequestDefaultAccess(item));
+      setPasted({ key: "", code: "" });
+    }
+  }
 
   // Settles to the answer to send, an error to show, or nothing to do.
   const prepareAnswer = async () => {
@@ -344,7 +347,7 @@ function LinkRequestDialog(props: {
     setBusy(false);
     if (result?._tag === "Success") {
       // The card switches to its answered row once the item updates.
-      close();
+      props.onOpenChange(false);
       return host?.settle(null);
     }
     const failure =
@@ -364,8 +367,7 @@ function LinkRequestDialog(props: {
       onOpenChange={(next) => {
         // An answer that lands after a close would still link, and would close a reopened dialog.
         if (!next && busy) return;
-        if (next) props.onOpenChange(true);
-        else close();
+        props.onOpenChange(next);
       }}
     >
       <WizardPopup>
@@ -537,7 +539,12 @@ function LinkRequestDialog(props: {
               <T>Back</T>
             </Button>
           ) : (
-            <Button variant="outline" type="button" disabled={busy} onClick={close}>
+            <Button
+              variant="outline"
+              type="button"
+              disabled={busy}
+              onClick={() => props.onOpenChange(false)}
+            >
               <T>Cancel</T>
             </Button>
           )}
