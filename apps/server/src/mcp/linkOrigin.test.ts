@@ -36,6 +36,7 @@ import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
+import * as PersistenceFixtures from "../../testkit/PersistenceFixtures.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -876,6 +877,114 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
       assert.equal(reply?.text, "Which colour?\nGreen");
       assert.equal(reply?.createdBy, "agent");
       assert.equal(reply?.creationSource, "mcp");
+    }),
+  );
+
+  it.effect("lets an agent read what only the user can answer, but never answer it", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = yield* usersOwnThread;
+      const now = yield* DateTime.now;
+      const nodeId = NodeId.make("node:user-only");
+      const approvalId = RuntimeRequestId.make("request:user-only-approval");
+      const cardId = TurnItemId.make("turn-item:user-only-card");
+      const run = PersistenceFixtures.makeRun(threadId, RunId.make("run:user-only"), now, {
+        status: "running",
+        rootNodeId: nodeId,
+      });
+      const asked = { runId: run.id, nodeId, status: "waiting" as const, completedAt: null };
+      for (const event of [
+        PersistenceFixtures.runEvent("user-only:run", "run.created", run),
+        PersistenceFixtures.nodeUpdatedEvent(
+          "user-only:node",
+          PersistenceFixtures.makeNode(threadId, nodeId, now, { runId: run.id }),
+        ),
+        {
+          id: EventId.make("user-only:approval"),
+          type: "runtime-request.updated" as const,
+          threadId,
+          occurredAt: now,
+          payload: {
+            id: approvalId,
+            nodeId,
+            providerTurnId: null,
+            nativeRequestRef: null,
+            kind: "command" as const,
+            status: "pending" as const,
+            responseCapability: {
+              type: "live" as const,
+              providerSessionId: ProviderSessionId.make("session:user-only"),
+            },
+            createdAt: now,
+            resolvedAt: null,
+          },
+        },
+        PersistenceFixtures.turnItemUpdatedEvent(
+          "user-only:approval-item",
+          PersistenceFixtures.makeTurnItem(threadId, TurnItemId.make("item:approval"), now, {
+            ...asked,
+            type: "approval_request",
+            requestId: approvalId,
+            requestKind: "command",
+            prompt: "npm publish",
+            reason: "Writes outside the workspace",
+          }),
+        ),
+        PersistenceFixtures.turnItemUpdatedEvent(
+          "user-only:card",
+          PersistenceFixtures.makeTurnItem(threadId, cardId, now, {
+            ...asked,
+            type: "secret_request",
+            label: "npm token",
+            reason: "To publish",
+            url: "https://npm.example/tokens?invite=private-code",
+            secretStatus: "pending",
+          }),
+        ),
+      ]) {
+        yield* projections.apply(event);
+      }
+      const before = yield* projections.getThreadProjection(threadId);
+
+      const listed = yield* call(trusted, "t3_pending_request", { action: "list", threadId });
+      assert.deepEqual(listed.structuredContent, {
+        requestIds: [],
+        userOnly: [
+          { requestId: approvalId, type: "approval", kind: "command" },
+          { requestId: cardId, type: "card", kind: "secret" },
+        ],
+      });
+      for (const [requestId, says] of [
+        [
+          approvalId,
+          {
+            type: "approval",
+            kind: "command",
+            prompt: "npm publish",
+            reason: "Writes outside the workspace",
+          },
+        ],
+        [cardId, { type: "card", kind: "secret", label: "npm token", reason: "To publish" }],
+      ] as const) {
+        const read = yield* call(trusted, "t3_pending_request", {
+          action: "read",
+          threadId,
+          requestId,
+        });
+        // The card's URL is the user's: its query can carry a credential.
+        assert.deepEqual(read.structuredContent, { requestId, ...says });
+        for (const answers of [undefined, { value: "accept" }]) {
+          const refused = yield* call(trusted, "t3_pending_request", {
+            action: "respond",
+            threadId,
+            requestId,
+            ...(answers === undefined ? {} : { answers }),
+          });
+          assert.equal(failureCode(refused), "invalid_request");
+          assert.include(JSON.stringify(refused.content), "Only the user can answer this.");
+        }
+      }
+      assert.deepEqual(yield* projections.getThreadProjection(threadId), before);
     }),
   );
 });

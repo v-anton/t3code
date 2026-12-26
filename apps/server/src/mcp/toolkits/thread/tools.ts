@@ -20,11 +20,13 @@ import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   OrchestratorMcpModelSelection,
+  OrchestratorMcpUserCardKind,
   clampedPositiveInt,
 } from "@t3tools/contracts/orchestratorMcp";
 import {
   RuntimeMode,
   ProviderInteractionMode,
+  ProviderRequestKind,
   ProviderUserInputAnswers,
 } from "@t3tools/contracts/providerPolicy";
 import { ScheduledTask } from "@t3tools/contracts/scheduledTask";
@@ -159,10 +161,16 @@ const question = Schema.Struct({
   initialAnswer: Schema.optional(Schema.String),
   required: Schema.optional(Schema.Boolean),
 });
+/** An approval, or a card that asks for a secret or a link. The agent may name it, not answer it. */
+const userOnlyRequest = Schema.Struct({
+  requestId: RuntimeRequestId,
+  type: Schema.Literals(["approval", "card"]),
+  kind: Schema.Union([ProviderRequestKind, OrchestratorMcpUserCardKind]),
+});
 const PendingRequestTool = Tool.make("t3_pending_request", {
   ...commandTool,
   description:
-    "Pending user questions in a thread. Omit `threadId` for this thread. list: their ids; approvals are not listed. read: one by `requestId`. respond: answer one with `answers`; this cannot approve a permission request.",
+    "What a thread asks its user. Omit `threadId` for this thread. list: question ids; `userOnly` has approvals and cards. read: one by `requestId`. respond: answer a question with `answers`; you cannot answer the rest.",
   parameters: Schema.Struct({
     action: Schema.Literals(["list", "read", "respond"]),
     environmentId: OrchestratorMcpEnvironmentTarget,
@@ -171,8 +179,18 @@ const PendingRequestTool = Tool.make("t3_pending_request", {
     answers: Schema.optional(ProviderUserInputAnswers),
   }),
   success: Schema.Union([
-    Schema.Struct({ requestIds: Schema.Array(RuntimeRequestId) }),
+    Schema.Struct({
+      requestIds: Schema.Array(RuntimeRequestId),
+      // Omitted by a linked environment too old to list them.
+      userOnly: Schema.optional(Schema.Array(userOnlyRequest)),
+    }),
     Schema.Struct({ requestId: RuntimeRequestId, questions: Schema.Array(question) }),
+    Schema.Struct({
+      ...userOnlyRequest.fields,
+      label: Schema.optional(Schema.String),
+      prompt: Schema.optional(Schema.String),
+      reason: Schema.optional(Schema.String),
+    }),
     OrchestrationV2DispatchCommandResult,
   ]),
 })

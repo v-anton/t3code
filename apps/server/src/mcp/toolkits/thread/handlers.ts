@@ -5,6 +5,7 @@ import {
   type RuntimeRequestId,
   type RunId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2ThreadProjection,
@@ -35,6 +36,12 @@ import type * as ThreadManagement from "../../../orchestration-v2/ThreadManageme
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
+import {
+  describeUserOnlyRequest,
+  isUserCard,
+  loadPendingUserRequests,
+  type PendingUserOnlyRequest,
+} from "../../../orchestration-v2/pendingUserRequests.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
 import { ThreadToolkit } from "./tools.ts";
@@ -156,6 +163,65 @@ const readQuestion = Effect.fn("mcp.readQuestion")(function* (input: {
     });
   return { ...context, request, item };
 });
+
+const pendingRequests = Effect.fn("mcp.pendingRequests")(function* (threadId?: ThreadId) {
+  const { threads, projection } = yield* readThread(threadId);
+  return {
+    threads,
+    threadId: projection.thread.id,
+    requests: yield* loadPendingUserRequests(threads.getThreadRecords, projection.thread.id).pipe(
+      Effect.mapError(unavailable),
+    ),
+  };
+});
+
+/** The request when only the user can answer it. An agent may learn what it asks for, not more. */
+const userOnlyRequest = Effect.fn("mcp.userOnlyRequest")(function* (input: {
+  threadId?: ThreadId | undefined;
+  requestId: RuntimeRequestId;
+}) {
+  const { threads, threadId, requests } = yield* pendingRequests(input.threadId);
+  const request = requests.find(({ id }) => id === input.requestId);
+  return request === undefined || request.type === "question"
+    ? undefined
+    : { threads, threadId, request };
+});
+
+const describeRequest = Effect.fn("mcp.describeRequest")(function* ({
+  threads,
+  threadId,
+  request,
+}: {
+  threads: Pick<ThreadManagement.ThreadManagementService["Service"], "getThreadRecords">;
+  threadId: ThreadId;
+  request: PendingUserOnlyRequest;
+}) {
+  const { turnItems } = yield* threads
+    .getThreadRecords(
+      threadId,
+      ["turnItems"],
+      request.type === "approval"
+        ? { turnItemRequestIds: [request.id] }
+        : { turnItemId: TurnItemId.make(request.id) },
+    )
+    .pipe(Effect.mapError(unavailable));
+  const approval = turnItems.find(
+    (item) => item.type === "approval_request" && item.requestId === request.id,
+  );
+  const card = turnItems.filter(isUserCard).find((item) => String(item.id) === request.id);
+  const prompt = approval?.type === "approval_request" ? approval.prompt : undefined;
+  const reason = approval?.type === "approval_request" ? approval.reason : card?.reason;
+  // A card's URL can carry a credential, so it stays with the user.
+  return {
+    requestId: request.id,
+    type: request.type,
+    kind: request.kind,
+    ...(request.type === "card" && request.label !== null ? { label: request.label } : {}),
+    ...(prompt === undefined ? {} : { prompt }),
+    ...(reason === undefined ? {} : { reason }),
+  };
+});
+
 /** A field the chosen action needs. `null` counts as given, as in `beforeRunId: null`. */
 const required = <A>(value: A | undefined, name: string) =>
   value === undefined
@@ -345,16 +411,21 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     McpToolAccess.reads((input) =>
       Effect.gen(function* () {
         if (input.action === "list") {
-          const { projection } = yield* readThread(input.threadId, ["runtimeRequests"], {
-            runtimeRequestStatuses: ["pending"],
-          });
+          const { requests } = yield* pendingRequests(input.threadId);
           return {
-            requestIds: projection.runtimeRequests
-              .filter((request) => request.kind === "user_input" && request.status === "pending")
-              .map((request) => request.id),
+            requestIds: requests.flatMap((request) =>
+              request.type === "question" ? [request.id] : [],
+            ),
+            userOnly: requests.flatMap((request) =>
+              request.type === "question"
+                ? []
+                : [{ requestId: request.id, type: request.type, kind: request.kind }],
+            ),
           };
         }
         const requestId = yield* required(input.requestId, "requestId");
+        const userOnly = yield* userOnlyRequest({ threadId: input.threadId, requestId });
+        if (userOnly !== undefined) return yield* describeRequest(userOnly);
         const { item } = yield* readQuestion({ threadId: input.threadId, requestId });
         return { requestId, questions: item.questions };
       }),
@@ -362,6 +433,13 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     writesThread((input) =>
       Effect.gen(function* () {
         const requestId = yield* required(input.requestId, "requestId");
+        const userOnly = yield* userOnlyRequest({ threadId: input.threadId, requestId });
+        if (userOnly !== undefined) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: `Only the user can answer this. ${describeUserOnlyRequest(userOnly.request).limit} Tell the user what waits in thread ${userOnly.threadId}.`,
+          });
+        }
         const answers = yield* required(input.answers, "answers");
         const answeredBy = McpInvocationContext.callerThread(
           yield* McpInvocationContext.McpInvocationContext,
