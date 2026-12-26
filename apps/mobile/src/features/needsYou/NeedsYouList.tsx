@@ -32,8 +32,8 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import { useProjects } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
 import { needsYou } from "../../state/needsYou";
-import { environmentStatusText } from "../connection/environmentStatusText";
 import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
+import { selectedThreadRowColors } from "../threads/thread-list-row-appearance";
 
 const NOT_READ = Atom.make(AsyncResult.success(null));
 const ESTIMATED_ROW_HEIGHT = 64;
@@ -135,7 +135,10 @@ function EntryRow(props: {
   readonly place: string;
   readonly onPick: (id: string) => void;
 }) {
-  const { entry, state } = props;
+  const { entry, selected, state } = props;
+  const muted = selected
+    ? selectedThreadRowColors.mutedForegroundClassName
+    : "text-foreground-muted";
   const gt = useGT();
   const m = useMessages();
   const asks = useNeedsYouAsks(entry, props.read);
@@ -143,15 +146,19 @@ function EntryRow(props: {
   return (
     <RowPressable
       accessibilityRole="button"
-      accessibilityState={{ selected: props.selected, busy: state === "sending" }}
+      accessibilityState={{ selected, busy: state === "sending" }}
       onPress={() => props.onPick(entry.id)}
       className={cn(
-        "min-h-14 flex-row items-start gap-3 px-4 py-2.5 active:bg-subtle",
-        props.selected && "bg-subtle-strong",
+        "min-h-14 flex-row items-start gap-3 px-4 py-2.5",
+        selected ? "bg-thread-selected" : "active:bg-subtle",
         state === "gone" && "opacity-60",
       )}
     >
-      <View className="h-5 w-5 items-center justify-center">
+      <View
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+        className="h-5 w-5 items-center justify-center"
+      >
         {state === "sending" ? (
           <AppActivityIndicator size="small" />
         ) : state === "failed" ? (
@@ -168,18 +175,21 @@ function EntryRow(props: {
         <View className="flex-row items-baseline gap-2">
           <Text
             textRole="body"
-            className="min-w-0 flex-1 font-t3-medium text-foreground"
+            className={cn(
+              "min-w-0 flex-1 font-t3-medium",
+              selected ? selectedThreadRowColors.foregroundClassName : "text-foreground",
+            )}
             numberOfLines={1}
           >
             {entry.title}
           </Text>
           {entry.since === null ? null : (
-            <Text textRole="footnote" className="text-right text-foreground-muted tabular-nums">
+            <Text textRole="footnote" className={cn("text-right tabular-nums", muted)}>
               <RelativeTime timestamp={entry.since} />
             </Text>
           )}
         </View>
-        <Text textRole="footnote" className="text-foreground-muted" numberOfLines={2}>
+        <Text textRole="footnote" className={muted} numberOfLines={2}>
           {state === "gone" ? (
             noLongerWaitsMessage(m)
           ) : state === "failed" ? (
@@ -190,7 +200,7 @@ function EntryRow(props: {
           {parent === null ? "" : ` · ${needsYouRelation(parent, m)}`}
         </Text>
         {props.place === "" ? null : (
-          <Text textRole="footnote" className="text-foreground-muted" numberOfLines={1}>
+          <Text textRole="footnote" className={muted} numberOfLines={1}>
             {props.place}
           </Text>
         )}
@@ -253,7 +263,6 @@ export function NeedsYouList(props: {
 }) {
   const { session, readCards } = props;
   const gt = useGT();
-  const m = useMessages();
   const insets = useSafeAreaInsets();
   const loading = useAtomValue(needsYou.loadingAtom);
   const failed = useAtomValue(needsYou.failedWorkflowsAtom);
@@ -295,14 +304,12 @@ export function NeedsYouList(props: {
       : null;
   const machines = new Map(environments.map((each) => [each.environmentId, each]));
   const placeOf = (entry: NeedsYouEntry) => {
-    const machine = machines.get(entry.environmentId);
-    const away = entry.section === "unreachable";
+    const showsMachine = environments.length > 1 || entry.section === "unreachable";
     return [
       "projectId" in entry
         ? projectTitles?.get(`${entry.environmentId}:${entry.projectId}`)
         : undefined,
-      environments.length > 1 || away ? machine?.label : undefined,
-      away && machine ? environmentStatusText(machine.connection, m) : undefined,
+      showsMachine ? machines.get(entry.environmentId)?.label : undefined,
     ]
       .filter(Boolean)
       .join(" · ");
@@ -315,6 +322,11 @@ export function NeedsYouList(props: {
         : session.errors.has(entry.id)
           ? "failed"
           : null;
+  // A list at its top stays there, and one that fits on the screen has no other place to be.
+  const keepsReaderPlace = () => {
+    const state = list.current?.getState();
+    return state !== undefined && state.scroll > 0 && state.contentLength > state.scrollLength;
+  };
   return (
     // oxlint-disable-next-line t3code/require-registered-list-scroll -- the page lies below a solid bar, so nothing scrolls under it
     <LegendList
@@ -324,7 +336,11 @@ export function NeedsYouList(props: {
       getItemType={(item) => item.type}
       extraData={{ session, readCards, projectTitles, machines }}
       estimatedItemSize={ESTIMATED_ROW_HEIGHT}
-      maintainVisibleContentPosition={{ data: true, size: true }}
+      maintainVisibleContentPosition={{
+        data: true,
+        size: true,
+        shouldRestorePosition: keepsReaderPlace,
+      }}
       contentInsetAdjustmentBehavior="never"
       contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
       renderItem={({ item }) =>

@@ -5,6 +5,7 @@ import {
   needsYouKeyHints,
   needsYouLabel,
   needsYouRelation,
+  noLongerWaitsMessage,
 } from "@t3tools/client-runtime/state/needs-you-copy";
 import {
   createNeedsYouSessionAtom,
@@ -203,7 +204,7 @@ export function NeedsYouRouteScreen({ route }: StaticScreenProps<NeedsYouParams>
             }
             detail={
               needsYouRows(session).length === 0 ? null : (
-                <RequestPane entry={focused} onOpen={actions.open}>
+                <RequestPane entry={focused} gone={status === "gone"} onOpen={actions.open}>
                   {kept.map(requestOf)}
                   {focused === null || focused.kind === "card" ? null : requestOf(focused)}
                 </RequestPane>
@@ -219,6 +220,7 @@ export function NeedsYouRouteScreen({ route }: StaticScreenProps<NeedsYouParams>
 
 function RequestPane(props: {
   readonly entry: NeedsYouEntry | null;
+  readonly gone: boolean;
   readonly onOpen: (entry: NeedsYouEntry) => void;
   readonly children: ReactNode;
 }) {
@@ -243,6 +245,7 @@ function RequestPane(props: {
         <RequestHeading
           key={entry.id}
           entry={entry}
+          gone={props.gone}
           onShow={() => scroll.current?.scrollTo({ y: 0, animated: false })}
           onOpen={() => onOpen(entry)}
         />
@@ -255,6 +258,7 @@ function RequestPane(props: {
 /** Mounted once for each request, as two in a row can have the same title. */
 function RequestHeading(props: {
   readonly entry: NeedsYouEntry;
+  readonly gone: boolean;
   readonly onShow: () => void;
   readonly onOpen: () => void;
 }) {
@@ -285,14 +289,24 @@ function RequestHeading(props: {
         <Text textRole="title" className="min-w-0 shrink font-t3-bold text-foreground">
           {entry.title}
         </Text>
-        <SymbolView name="chevron.right" size={14} tintColorClassName="accent-chevron" />
+        <SymbolView
+          accessibilityElementsHidden
+          importantForAccessibility="no"
+          name="chevron.right"
+          size={14}
+          tintColorClassName="accent-chevron"
+        />
       </View>
       <View className="flex-row items-start gap-2">
-        <View className="pt-0.5">
+        <View
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          className="pt-0.5"
+        >
           <NeedsYouKindIcon kind={entry.kind} />
         </View>
         <Text textRole="footnote" className="min-w-0 flex-1 text-foreground-muted">
-          {asks}
+          {props.gone ? noLongerWaitsMessage(m) : asks}
           {parent === null ? "" : ` · ${needsYouRelation(parent, m)}`}
           {entry.since === null ? null : (
             <>

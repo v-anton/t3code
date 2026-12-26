@@ -49,6 +49,8 @@ export function NeedsYouEntryRow(props: { readonly pane: "screen" | "sidebar" })
       )}
     >
       <SymbolView
+        accessibilityElementsHidden
+        importantForAccessibility="no"
         name="tray"
         size={18}
         tintColorClassName="accent-warning-foreground"
@@ -71,6 +73,8 @@ export function NeedsYouEntryRow(props: { readonly pane: "screen" | "sidebar" })
             )}`}
       </Text>
       <SymbolView
+        accessibilityElementsHidden
+        importantForAccessibility="no"
         name="chevron.right"
         size={12}
         tintColorClassName={
