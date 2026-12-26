@@ -2704,7 +2704,7 @@ const make = Effect.gen(function* () {
           : "completed";
     const terminal = isTerminalTaskStatus(status);
     const requests = taskAwaits({ ...task, status })
-      ? remoteDelegation.pendingRequests(task.id)
+      ? yield* remoteDelegation.pendingRequests(task.id)
       : [];
     if (
       acknowledgeTerminal &&

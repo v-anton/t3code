@@ -95,7 +95,7 @@ type ThreadScope = McpInvocationContext.McpThreadInvocationScope;
 
 /** What a task's thread there waits on its user for, each request under its notice's key. */
 interface HeardRequests {
-  readonly questions: Map<string, RemoteRequest | undefined>;
+  readonly questions: Map<string, RemoteRequest>;
   /** Undefined for a notice read back after a restart, until the linked environment answers. */
   readonly userOnly: Map<string, RemoteRequest | undefined>;
   /** The linked environment's own name for `userOnly`, sent back so only a change answers. */
@@ -163,7 +163,7 @@ export class RemoteDelegation extends Context.Service<
       task: OrchestrationV2Subagent,
     ) => Effect.Effect<OrchestratorMcpThreadRun["status"] | null>;
     /** What the task's thread there waits on its user for, as its follower last heard. */
-    readonly pendingRequests: (taskId: NodeId) => ReadonlyArray<RemoteRequest>;
+    readonly pendingRequests: (taskId: NodeId) => Effect.Effect<ReadonlyArray<RemoteRequest>>;
     /** Emits when `pendingRequests` has news for a blocking wait, at once if any wait already. */
     readonly requestChanges: (taskId: NodeId) => Stream.Stream<NodeId>;
     /**
@@ -845,7 +845,7 @@ const make = Effect.gen(function* () {
     parentThreadId: ThreadId,
     taskId: NodeId,
     heard: HeardRequests,
-    known: HeardRequests["questions"],
+    known: HeardRequests["userOnly"],
     pending: ReadonlyArray<RemoteRequest>,
   ) {
     const asked = new Map(pending.map((request) => [remoteNoticeKey(taskId, request), request]));
@@ -1104,7 +1104,7 @@ const make = Effect.gen(function* () {
         },
         {
           question: canonicalJsonDigest(
-            [...heard.questions.values()].flatMap((asked) => asked?.requestId ?? []).toSorted(),
+            [...heard.questions.values()].flatMap((asked) => asked.requestId ?? []).toSorted(),
           ),
           userOnly: heard.userOnlyCursor,
         },
@@ -1236,25 +1236,27 @@ const make = Effect.gen(function* () {
 
   const following = new Map<NodeId, { again: boolean; readonly heard: HeardRequests }>();
 
-  const pendingRequests: RemoteDelegation["Service"]["pendingRequests"] = (taskId) => {
-    const heard = following.get(taskId)?.heard;
-    return heard === undefined
-      ? []
-      : [...heard.questions.values(), ...heard.userOnly.values()].flatMap(
-          (request) => request ?? [],
-        );
-  };
+  const pendingRequests: RemoteDelegation["Service"]["pendingRequests"] = (taskId) =>
+    Effect.sync(() => {
+      const heard = following.get(taskId)?.heard;
+      return heard === undefined
+        ? []
+        : [...heard.questions.values(), ...heard.userOnly.values()].flatMap(
+            (request) => request ?? [],
+          );
+    });
 
   const requestChanges: RemoteDelegation["Service"]["requestChanges"] = (taskId) =>
     Stream.unwrap(
-      PubSub.subscribe(changedRequests).pipe(
-        Effect.map((changes) =>
-          Stream.concat(
-            Stream.fromIterable(pendingRequests(taskId).length === 0 ? [] : [taskId]),
-            Stream.fromSubscription(changes).pipe(Stream.filter((changed) => changed === taskId)),
-          ),
-        ),
-      ),
+      Effect.gen(function* () {
+        // Subscribed before the look, so no change falls between the two.
+        const changes = yield* PubSub.subscribe(changedRequests);
+        const pending = yield* pendingRequests(taskId);
+        return Stream.concat(
+          Stream.fromIterable(pending.length === 0 ? [] : [taskId]),
+          Stream.fromSubscription(changes).pipe(Stream.filter((changed) => changed === taskId)),
+        );
+      }),
     );
 
   /**
