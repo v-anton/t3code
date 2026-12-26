@@ -41,6 +41,7 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as WorktreeConflictReactor from "../orchestration-v2/WorktreeConflictReactor.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
@@ -353,6 +354,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
     Layer.provide(layerWrappedGit),
     Layer.provide(layerWrappedSetupRunner),
     Layer.provide(layerVcsBroadcaster),
+    Layer.provide(WorktreeConflictReactor.layer),
     Layer.provideMerge(layerSupport),
   );
 

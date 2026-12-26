@@ -29,6 +29,7 @@ import * as HostPowerMonitor from "../../../background/HostPowerMonitor.ts";
 import * as EventSink from "../../../orchestration-v2/EventSink.ts";
 import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
 import type * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as WorktreeConflictReactor from "../../../orchestration-v2/WorktreeConflictReactor.ts";
 import * as ManagedPolicy from "../../../policy/ManagedPolicy.ts";
 import * as ProjectSetupScriptRunner from "../../../project/ProjectSetupScriptRunner.ts";
 import * as DesktopTelemetryReceiver from "../../../resourceTelemetry/DesktopTelemetryReceiver.ts";
@@ -168,6 +169,7 @@ const handoffFrom = <A, E>(
     Layer.provide(layerWithSetupRecorder),
   );
   const layerWorktree = WorktreeMcpService.layer.pipe(
+    Layer.provide(WorktreeConflictReactor.layer),
     Layer.provideMerge(layerVcsStatusBroadcaster),
     Layer.provideMerge(layerWithSetupRecorder),
     Layer.provideMerge(Layer.succeed(McpInvocationContext.McpInvocationContext, scope)),

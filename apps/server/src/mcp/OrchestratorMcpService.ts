@@ -219,7 +219,7 @@ const THREAD_READ_TRUNCATED_NOTE =
 const THREAD_PULL_REQUEST_PREVIEW_LIMIT = 5;
 // Claude Code saves MCP results over ~25k tokens to a file instead of showing them. Bytes, not
 // chars: CJK text runs near one token per char, which a char budget lets through at 30k tokens.
-const THREAD_RESULT_MAX_BYTES = 30_000;
+export const THREAD_RESULT_MAX_BYTES = 30_000;
 
 function promptTitle(prompt: string): string {
   return graphemePrefix(firstLineTitle(prompt) ?? "", 80);

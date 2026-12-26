@@ -682,6 +682,44 @@ export const gitVersionAtLeast = (versionOutput: string, minor: number): boolean
   return major > 2 || (major === 2 && Number(match[2]) >= minor);
 };
 
+// Makes Git write new objects to `privateObjects` and read the repository's. Lists every object
+// directory Git resolved (`count-objects -v` output) flat, since nesting the repository's objects
+// one level deeper can pass Git's depth limit.
+export const privateObjectDirectoryEnv = (
+  platform: NodeJS.Platform,
+  privateObjects: string,
+  repositoryObjects: string,
+  countObjects: string,
+) => {
+  // Git prints an entry C-quoted when it needs quoting; quote the rest the same way, so a
+  // path holding the list separator stays one entry (Git 2.11.1+).
+  const quoted = (entry: string) =>
+    entry.startsWith('"') ? entry : `"${entry.replace(/[\\"]/g, "\\$&")}"`;
+  const alternates = [
+    repositoryObjects,
+    ...countObjects
+      .split("\n")
+      .flatMap((line) =>
+        line.startsWith("alternate: ") ? [line.slice("alternate: ".length)] : [],
+      ),
+  ];
+  return {
+    GIT_OBJECT_DIRECTORY: privateObjects,
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: alternates.map(quoted).join(platform === "win32" ? ";" : ":"),
+  } satisfies NodeJS.ProcessEnv;
+};
+
+/** Keeps the user's, the system's and inherited configuration away from a throwaway repository. */
+export const isolatedGitConfigEnv = (platform: NodeJS.Platform) => ({
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: platform === "win32" ? "NUL" : "/dev/null",
+  GIT_CONFIG_COUNT: "0",
+  GIT_CONFIG_PARAMETERS: undefined,
+  GIT_ATTR_NOSYSTEM: "1",
+  GIT_NO_REPLACE_OBJECTS: "1",
+  GIT_NO_LAZY_FETCH: "1",
+});
+
 function commitPathspecs(filePaths: readonly string[], fromStdin: boolean) {
   // Status paths are repository-relative, while cwd can be a subdirectory.
   const pathspecs = filePaths.map((file) => `:(top,literal)${file}`);
@@ -2484,34 +2522,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     );
   });
 
-  // Makes Git write new objects to `privateObjects` and read the repository's. Lists every object
-  // directory Git resolved (`count-objects -v` output) flat, since nesting the repository's objects
-  // one level deeper can pass Git's depth limit.
-  const privateObjectDirectoryEnv = (
-    privateObjects: string,
-    repositoryObjects: string,
-    countObjects: string,
-  ) => {
-    // Git prints an entry C-quoted when it needs quoting; quote the rest the same way, so a
-    // path holding the list separator stays one entry (Git 2.11.1+).
-    const quoted = (entry: string) =>
-      entry.startsWith('"') ? entry : `"${entry.replace(/[\\"]/g, "\\$&")}"`;
-    const alternates = [
-      repositoryObjects,
-      ...countObjects
-        .split("\n")
-        .flatMap((line) =>
-          line.startsWith("alternate: ") ? [line.slice("alternate: ".length)] : [],
-        ),
-    ];
-    return {
-      GIT_OBJECT_DIRECTORY: privateObjects,
-      GIT_ALTERNATE_OBJECT_DIRECTORIES: alternates
-        .map(quoted)
-        .join(hostPlatform === "win32" ? ";" : ":"),
-    } satisfies NodeJS.ProcessEnv;
-  };
-
   // Moves finished packs and loose objects into the repository, as Git's own quarantine does. A
   // pack's index goes last: Git reads a pack as soon as it sees the index.
   const adoptPrivateObjects = Effect.fn("GitVcsDriver.adoptPrivateObjects")(function* (
@@ -2898,7 +2908,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           env: {
             ...refreshEnv,
             ...sshEnv,
-            ...privateObjectDirectoryEnv(writableObjects, objectsPath, objectDirectories),
+            ...privateObjectDirectoryEnv(
+              hostPlatform,
+              writableObjects,
+              objectsPath,
+              objectDirectories,
+            ),
           },
         });
         // A repository nobody has listed refs for has no snapshot to replace, so it takes no
@@ -6078,6 +6093,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           const env = {
             GIT_INDEX_FILE: tempIndexPath,
             ...privateObjectDirectoryEnv(
+              hostPlatform,
               tempObjectsPath,
               path.resolve(physicalCwd, objectsValue),
               objectDirectories,
@@ -7232,15 +7248,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   // re-hashed on each read: seconds per read when status cannot save its refresh, as with an
   // fsmonitor index. Reads copy a private refreshed copy instead while the index is unchanged.
   const reviewIndexLocks = yield* KeyedLock.make<string>();
-  const isolatedConfig = {
-    GIT_CONFIG_NOSYSTEM: "1",
-    GIT_CONFIG_GLOBAL: hostPlatform === "win32" ? "NUL" : "/dev/null",
-    GIT_CONFIG_COUNT: "0",
-    GIT_CONFIG_PARAMETERS: undefined,
-    GIT_ATTR_NOSYSTEM: "1",
-    GIT_NO_REPLACE_OBJECTS: "1",
-    GIT_NO_LAZY_FETCH: "1",
-  };
+  const isolatedConfig = isolatedGitConfigEnv(hostPlatform);
   const reviewIndexCopies = new Map<
     string,
     { readonly directory: string; readonly stamp: string }

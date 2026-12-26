@@ -401,8 +401,12 @@ const taskFolderThread = Effect.fn(function* (state: State, options: Options) {
         ),
     ),
   );
-  /** Rewinds to the end of run `ordinal`, restoring files. */
-  const rewind = Effect.fnUntraced(function* (ordinal: number, requestId?: CommandId) {
+  /** Rewinds to the end of run `ordinal`. */
+  const rewind = Effect.fnUntraced(function* (
+    ordinal: number,
+    requestId?: CommandId,
+    restoreFiles = true,
+  ) {
     const checkpointId = yield* ids.allocate
       .checkpoint({ checkpointScopeId: rootScope.id, name: String(ordinal) })
       .pipe(Effect.orDie);
@@ -411,6 +415,7 @@ const taskFolderThread = Effect.fn(function* (state: State, options: Options) {
       providerThreadId,
       checkpointId,
       scopeId: rootScope.id,
+      restoreFiles,
       ...(requestId === undefined ? {} : { requestId }),
     });
   });
@@ -505,6 +510,24 @@ it.live("rewinds the project folder and every repository a discarded turn change
         shop: [],
         api: ["a.txt"],
       });
+    }),
+  ),
+);
+
+it.live("a rewind that keeps the files leaves no snapshot to compare the worktree by", () =>
+  withThread({ projectIsRepository: true }, (thread) =>
+    Effect.gen(function* () {
+      const { path, folders, write } = thread;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const newestSnapshot = store
+        .getLiveCheckouts(1)
+        .pipe(Effect.map(({ checkouts }) => checkouts.find(({ cwd }) => cwd === folders.api)?.ref));
+      yield* thread.turn(1, write(path.join(folders.api, "a.txt"), "1"));
+      yield* thread.turn(2, write(path.join(folders.api, "a.txt"), "2"));
+      yield* thread.rewind(1, undefined, false);
+      assert.isNull(yield* newestSnapshot);
+      yield* thread.turn(3, write(path.join(folders.api, "b.txt"), "3"));
+      assert.isString(yield* newestSnapshot);
     }),
   ),
 );

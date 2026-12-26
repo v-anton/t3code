@@ -8,6 +8,7 @@ import {
   RunId,
   MessageId,
   RuntimeRequestId,
+  CheckpointRef,
   CheckpointScopeId,
   CheckpointId,
   EnvironmentId,
@@ -406,6 +407,54 @@ export interface RestoreIsolationThread {
     OrchestrationV2ThreadShell["lineage"],
     "parentThreadId" | "relationshipToParent"
   >;
+}
+
+const LiveCheckoutRow = Schema.Struct({
+  cwd: Schema.String,
+  thread_folder: Schema.NullOr(Schema.String),
+  thread_id: ThreadId,
+  live: Schema.BooleanFromBit,
+  newest: Schema.BooleanFromBit,
+  thread_count: Schema.Number,
+  captured_at: Schema.NullOr(Schema.String),
+  ref: Schema.NullOr(CheckpointRef),
+});
+const decodeLiveCheckoutRows = Schema.decodeUnknownEffect(Schema.Array(LiveCheckoutRow));
+const ForkOriginRow = Schema.Struct({
+  scope_id: CheckpointScopeId,
+  cwd: Schema.String,
+  source_cwd: Schema.String,
+  snapshot: Schema.String,
+  captured_at: Schema.NullOr(Schema.String),
+});
+const decodeForkOriginRows = Schema.decodeUnknownEffect(Schema.Array(ForkOriginRow));
+
+/** A folder where a thread that is not settled, archived or deleted still works. */
+export interface LiveCheckout {
+  readonly cwd: string;
+  /** `cwd`, and for a repository inside a task folder that folder too: its threads work there. */
+  readonly folders: ReadonlyArray<string>;
+  /** Its first live threads: subagents and side chats last, then newest snapshot first. */
+  readonly threadIds: ReadonlyArray<ThreadId>;
+  readonly threadCount: number;
+  /**
+   * The folder's newest snapshot, whoever's turn took it. No `ref` when none shows what the folder
+   * holds: nothing was captured, or a rewind discarded the newest one and kept its files.
+   */
+  readonly capturedAt: string | null;
+  readonly ref: CheckpointRef | null;
+}
+
+/** Where a worktree made for a fork got its files. */
+export interface ForkOrigin {
+  readonly cwd: string;
+  readonly sourceCwd: string;
+  /** The fork's root scope, whose fork-point ref names the snapshot it started from. */
+  readonly scopeId: CheckpointScopeId;
+  /** The run that snapshot was taken after, or the source thread for the one before its first run. */
+  readonly snapshot: string;
+  /** Null once the source thread was rewound to before it. */
+  readonly capturedAt: string | null;
 }
 
 export interface ProjectionCheckpointRefresh {
@@ -1289,6 +1338,14 @@ export interface ProjectionStoreV2Shape {
   /** Every thread's checkpoint scope folders, unordered, read at once for restore checks. */
   readonly getCheckpointScopeCwds: () => Effect.Effect<
     ReadonlyMap<ThreadId, ReadonlyArray<{ readonly cwd: string }>>,
+    ProjectionStoreV2Error
+  >;
+  /** Every folder a live thread works in, tracked repositories included, with its newest snapshot. */
+  readonly getLiveCheckouts: (threadLimit: number) => Effect.Effect<
+    {
+      readonly checkouts: ReadonlyArray<LiveCheckout>;
+      readonly forkOrigins: ReadonlyArray<ForkOrigin>;
+    },
     ProjectionStoreV2Error
   >;
   /**
@@ -15047,6 +15104,109 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.mapError(shellSnapshotReadError),
       );
 
+    const getLiveCheckouts = Effect.fn("ProjectionStore.getLiveCheckouts")(function* (
+      threadLimit: number,
+    ) {
+      const rows = yield* sql`
+          WITH scopes AS MATERIALIZED (
+            SELECT s.scope_id, s.thread_id, json_extract(s.payload_json, '$.cwd') AS cwd,
+              coalesce(json_extract(t.payload_json, '$.worktreePath'), p.workspace_root)
+                AS thread_folder,
+              t.archived_at IS NULL
+                AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
+                -- A thread that moved keeps its old folder here until its next turn.
+                AND (json_extract(s.payload_json, '$.repositoryPath') IS NOT NULL
+                  OR json_extract(s.payload_json, '$.cwd') IS coalesce(
+                    json_extract(t.payload_json, '$.worktreePath'), p.workspace_root)) AS live,
+              json_extract(t.payload_json, '$.lineage.relationshipToParent') IS 'subagent'
+                OR json_extract(t.payload_json, '$.lineage.sideChat') IS 1 AS hidden
+            FROM orchestration_v2_projection_checkpoint_scopes s
+            JOIN orchestration_v2_projection_threads t
+              ON t.thread_id = s.thread_id AND t.deleted_at IS NULL
+            LEFT JOIN projection_projects p ON p.project_id = t.project_id
+          ), newest AS MATERIALIZED (
+            SELECT s.*, (
+              SELECT c.checkpoint_id FROM orchestration_v2_projection_checkpoints c
+              WHERE c.scope_id = s.scope_id
+                AND (c.status = 'ready'
+                  OR (c.status = 'stale' AND json_extract(c.payload_json, '$.filesKept') IS 1))
+              ORDER BY c.captured_at DESC, c.ordinal_within_scope DESC LIMIT 1
+            ) AS checkpoint_id
+            FROM scopes s WHERE s.cwd IN (SELECT cwd FROM scopes WHERE live)
+          ), ranked AS (
+            SELECT n.cwd, n.thread_folder, n.thread_id, n.live, n.checkpoint_id, c.status,
+              c.captured_at,
+              ROW_NUMBER() OVER (
+                PARTITION BY n.cwd ORDER BY c.captured_at DESC, c.ordinal_within_scope DESC
+              ) = 1 AS newest,
+              ROW_NUMBER() OVER (
+                PARTITION BY n.cwd, n.live ORDER BY n.hidden, c.captured_at DESC, n.thread_id
+              ) AS thread_rank,
+              SUM(n.live) OVER (PARTITION BY n.cwd) AS thread_count
+            FROM newest n
+            LEFT JOIN orchestration_v2_projection_checkpoints c
+              ON c.checkpoint_id = n.checkpoint_id
+          )
+          SELECT r.cwd, r.thread_folder, r.thread_id, r.live, r.newest, r.thread_count,
+            r.captured_at,
+            CASE WHEN r.newest AND r.status = 'ready' THEN (
+              SELECT json_extract(c.payload_json, '$.ref')
+              FROM orchestration_v2_projection_checkpoints c
+              WHERE c.checkpoint_id = r.checkpoint_id
+            ) END AS ref
+          FROM ranked r
+          WHERE r.newest OR (r.live AND r.thread_rank <= ${threadLimit})
+          ORDER BY r.cwd, r.thread_rank
+        `.pipe(Effect.flatMap(decodeLiveCheckoutRows));
+      const forks = yield* sql`
+          SELECT s.scope_id, c.captured_at,
+            json_extract(f.payload_json, '$.worktreePath') AS cwd,
+            coalesce(json_extract(source.payload_json, '$.worktreePath'), p.workspace_root)
+              AS source_cwd,
+            coalesce(json_extract(f.payload_json, '$.forkedFrom.runId'), source.thread_id)
+              AS snapshot
+          FROM orchestration_v2_projection_threads f
+          JOIN orchestration_v2_projection_checkpoint_scopes s ON s.thread_id = f.thread_id
+            AND json_extract(s.payload_json, '$.repositoryPath') IS NULL
+          JOIN orchestration_v2_projection_threads source
+            ON source.thread_id = json_extract(f.payload_json, '$.lineage.parentThreadId')
+          JOIN projection_projects p ON p.project_id = source.project_id
+          JOIN orchestration_v2_projection_checkpoint_scopes source_scope
+            ON source_scope.thread_id = source.thread_id
+            AND json_extract(source_scope.payload_json, '$.repositoryPath') IS NULL
+          LEFT JOIN orchestration_v2_projection_checkpoints c
+            ON c.scope_id = source_scope.scope_id AND c.status = 'ready'
+            AND CASE WHEN json_extract(f.payload_json, '$.forkedFrom.runId') IS NULL
+              THEN c.ordinal_within_scope = 0
+              ELSE c.run_id = json_extract(f.payload_json, '$.forkedFrom.runId') END
+          WHERE f.deleted_at IS NULL
+            AND json_extract(f.payload_json, '$.worktreePath') IS NOT NULL
+            AND json_extract(f.payload_json, '$.forkWorkspace.status') = 'ready'
+        `.pipe(Effect.flatMap(decodeForkOriginRows));
+      return {
+        checkouts: [...Map.groupBy(rows, (row) => row.cwd).values()].map((group): LiveCheckout => {
+          const { cwd } = group[0]!;
+          const newest = group.find((row) => row.newest);
+          const live = group.filter((row) => row.live);
+          return {
+            cwd,
+            folders: [...new Set([cwd, ...live.map((row) => row.thread_folder ?? cwd)])],
+            threadIds: [...new Set(live.map((row) => row.thread_id))],
+            threadCount: group[0]!.thread_count,
+            capturedAt: newest?.captured_at ?? null,
+            ref: newest?.ref ?? null,
+          };
+        }),
+        forkOrigins: forks.map((row): ForkOrigin => ({
+          cwd: row.cwd,
+          sourceCwd: row.source_cwd,
+          scopeId: row.scope_id,
+          snapshot: row.snapshot,
+          capturedAt: row.captured_at,
+        })),
+      };
+    }, Effect.mapError(shellSnapshotReadError));
+
     const getRestoreIsolationThreads = Effect.fn("ProjectionStore.getRestoreIsolationThreads")(
       function* (threadId: ThreadId, worktreePath: string) {
         const { rows, peerRows } = yield* sql.withTransaction(
@@ -15147,6 +15307,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getRuntimeResponseContext: readOnReader(getRuntimeResponseContext),
       getCheckpointContext: readOnReader(getCheckpointContext),
       getCheckpointScopeCwds: readOnReader(getCheckpointScopeCwds),
+      getLiveCheckouts: readOnReader(getLiveCheckouts),
       getRestoreIsolationThreads: readOnReader(getRestoreIsolationThreads),
       getCheckpointRefresh: readOnReader(getCheckpointRefresh),
       getCheckpointCaptureContext: readOnReader(getCheckpointCaptureContext),

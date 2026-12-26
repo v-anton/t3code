@@ -41,6 +41,7 @@ import {
   withVcsRefsPersistenceLock,
 } from "./vcsRefInvalidation.ts";
 import * as VcsStatuses from "./vcsStatuses.ts";
+import { applyWorktreeConflictsEvent, NO_WORKTREE_CONFLICTS_YET } from "./worktreeConflicts.ts";
 
 // Share freshness across search and pagination keys, but keep it local to this registry.
 const serverRefsRevisionAtom = Atom.family((_key: string) => Atom.make(0).pipe(Atom.keepAlive));
@@ -465,6 +466,20 @@ export function createVcsEnvironmentAtoms<R, E>(
       subscribe: ({ threadId }: { readonly threadId: ThreadId }) =>
         subscribe(WS_METHODS.subscribeWorktreeSetup, { threadId, includeProjectCheck: true }),
       idleTtlMs: VCS_STATUS_IDLE_TTL_MS,
+    }),
+    /** Only for a server with the `worktreeConflicts` capability. */
+    worktreeConflicts: createEnvironmentSubscriptionAtomFamily(runtime, {
+      label: "environment-data:vcs:worktree-conflicts",
+      subscribe: (_input: Record<string, never>) =>
+        subscribe(WS_METHODS.subscribeWorktreeConflicts, {}).pipe(
+          Stream.mapAccum(
+            () => NO_WORKTREE_CONFLICTS_YET,
+            (state, event) => {
+              const next = applyWorktreeConflictsEvent(state, event);
+              return [next, [next]] as const;
+            },
+          ),
+        ),
     }),
     cancelWorktreeSetup: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vcs:cancel-worktree-setup",
