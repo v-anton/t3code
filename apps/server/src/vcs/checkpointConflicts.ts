@@ -104,24 +104,21 @@ const describeBranch = (
 /** The folder that holds a file or folder, with its slash. Empty for the root. */
 const parentOf = (name: string) => name.slice(0, name.lastIndexOf("/", name.length - 2) + 1);
 
-/** The same changes under every name their paths have on either side of the renames. */
-const withOtherNames = (own: BranchPaths, renames: VcsDriver.VcsRenames): BranchPaths =>
-  renames.size === 0
-    ? own
-    : describeBranch(
-        own.base,
-        [...own.paths].flatMap(([path, status]) => {
-          const names = [path, ...(renames.get(path) ?? [])];
-          let folder = path;
-          do {
-            folder = parentOf(folder);
-            for (const other of renames.get(folder) ?? []) {
-              names.push(other + path.slice(folder.length));
-            }
-          } while (folder !== "");
-          return names.map((name) => [name, status] as const);
-        }),
-      );
+/** The same changes, only under the other names their paths have across the renames. */
+const underOtherNames = (own: BranchPaths, renames: VcsDriver.VcsRenames): BranchPaths =>
+  describeBranch(
+    own.base,
+    [...own.paths].flatMap(([path, status]) => {
+      const names = [...(renames.get(path) ?? [])];
+      let folder = path;
+      do {
+        folder = parentOf(folder);
+        for (const other of renames.get(folder) ?? [])
+          names.push(other + path.slice(folder.length));
+      } while (folder !== "");
+      return names.map((name) => [name, status] as const);
+    }),
+  );
 
 const share = (
   a: ReadonlySet<string> | ReadonlyMap<string, string>,
@@ -153,7 +150,7 @@ export const branchChangesMeet = (
   b === null ||
   pathsMeet(a, b) ||
   (renames.size > 0 &&
-    (pathsMeet(withOtherNames(a, renames), b) || pathsMeet(a, withOtherNames(b, renames))));
+    (pathsMeet(underOtherNames(a, renames), b) || pathsMeet(a, underOtherNames(b, renames))));
 
 /**
  * Merges two checkpoints in a throwaway repository that borrows the real one's objects. The user's
@@ -465,13 +462,14 @@ export const make = (
       gitFor("GitVcsDriver.checkpoints.checkBranchConflicts"),
       { cwd, from: ownA.base, to: ownB.base },
     );
-    const [namesA, namesB] = [
-      withOtherNames(ownA, defaultBranch.renames).paths,
-      withOtherNames(ownB, defaultBranch.renames).paths,
-    ];
+    const isChangedBy = (own: BranchPaths) => {
+      const others = underOtherNames(own, defaultBranch.renames).paths;
+      return (path: string) => own.paths.has(path) || others.has(path);
+    };
+    const [isInA, isInB] = [isChangedBy(ownA), isChangedBy(ownB)];
     // Left out only with proof: a conflict nobody is told about is worse than one too many.
     const paths = check.paths.filter(
-      (path) => (namesA.has(path) && namesB.has(path)) || !defaultBranch.paths.has(path),
+      (path) => (isInA(path) && isInB(path)) || !defaultBranch.paths.has(path),
     );
     return paths.length === 0
       ? ({ _tag: "Clean" } as const)
