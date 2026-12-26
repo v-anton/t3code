@@ -2,9 +2,14 @@ package expo.modules.t3nativecontrols
 
 import android.content.Context
 import android.os.Build
+import android.text.Spannable
 import android.view.KeyEvent
+import android.view.View
 import android.view.Window
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.InputMethodManager
+import android.widget.TextView
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -117,28 +122,30 @@ class T3KeyboardCommandsView(
     jumpModifier.onKeyEvent(event)
     val command = commandFor(event)?.takeIf { enabledCommands.contains(it) }
     val chord = event.action == KeyEvent.ACTION_DOWN && needsYouChords.any { it.matches(event) }
+    val focused = appContext.currentActivity?.window?.currentFocus
     val press =
-      if (enabledCommands.contains("needsYouKey")) queuePress(event, focusedTarget()) else null
+      if (enabledCommands.contains("needsYouKey")) queuePress(event, targetOf(focused)) else null
+    // Escape and Enter belong to the text that is still being composed.
+    if (press != null && composes(focused)) return true
     val payload = when {
       command != null -> mapOf("command" to command)
       chord -> mapOf("command" to "needsYou")
       press != null -> mapOf("command" to "needsYouKey", "press" to press)
       else -> return false
     }
-    if (press?.get("target") == "control") requestFocus()
+    val target = press?.get("target")
+    if (target == "control" || (target == "text" && press["key"] == "Escape")) takeFocus()
     // A chord that is held down opens the page once.
     if (!chord || event.repeatCount == 0) onCommand(payload)
     return true
   }
 
-  /** Where a press lands: in a text field, on a control it would press, or on neither. */
-  private fun focusedTarget(): String {
-    val focused = appContext.currentActivity?.window?.currentFocus ?: return "queue"
-    return when {
-      focused.onCheckIsTextEditor() -> "text"
-      focused.isClickable && !focused.isInTouchMode -> "control"
-      else -> "queue"
-    }
+  /** React Native ends typing only in text fields of its own, and the secret field is not one. */
+  private fun takeFocus() {
+    requestFocus()
+    val inputMethods =
+      context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+    inputMethods?.hideSoftInputFromWindow(windowToken, 0)
   }
 
   override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
@@ -165,20 +172,36 @@ class T3KeyboardCommandsView(
   }
 }
 
+/** Where a press lands: in a text field, on a control it would press, or on neither. */
+private fun targetOf(focused: View?): String = when {
+  focused == null -> "queue"
+  focused.onCheckIsTextEditor() -> "text"
+  focused.isClickable && !focused.isInTouchMode -> "control"
+  else -> "queue"
+}
+
+private fun composes(focused: View?): Boolean {
+  val text = (focused as? TextView)?.text as? Spannable
+  return text != null && BaseInputConnection.getComposingSpanStart(text) != -1
+}
+
 private val QUEUE_KEYS =
   setOf("ArrowUp", "ArrowDown", "Enter", "Escape", "a", "d", "j", "k") + ('1'..'9').map { "$it" }
 
 /** The press the Needs you page gets, or null for one that is not for its keys. */
 private fun queuePress(event: KeyEvent, target: String): Map<String, Any>? {
-  val key = keyName(event)?.takeIf { event.action == KeyEvent.ACTION_DOWN && it in QUEUE_KEYS }
-  val ctrlOrNone = !event.isShiftPressed && !event.isAltPressed && !event.isMetaPressed
+  // Some layouts type the digits with Shift.
+  val name =
+    if (event.isShiftPressed) event.unicodeChar.toChar().takeIf { it in '1'..'9' }?.toString()
+    else keyName(event)
+  val key = name?.takeIf { event.action == KeyEvent.ACTION_DOWN && it in QUEUE_KEYS }
   val sends = key == "Enter" && event.isCtrlPressed
   val taken = !event.isCtrlPressed && when (target) {
     "text" -> key == "Escape"
     "control" -> key != "Enter"
     else -> true
   }
-  if (key == null || !ctrlOrNone || !(sends || taken)) return null
+  if (key == null || event.isAltPressed || event.isMetaPressed || !(sends || taken)) return null
   return mapOf(
     "key" to key,
     "modifier" to if (sends) "mod" else "none",
@@ -196,6 +219,7 @@ private val NAMED_KEYS = mapOf(
   KeyEvent.KEYCODE_NUMPAD_ENTER to "Enter",
   KeyEvent.KEYCODE_ESCAPE to "Escape",
   KeyEvent.KEYCODE_TAB to "Tab",
+  KeyEvent.KEYCODE_SPACE to " ",
   KeyEvent.KEYCODE_DEL to "Backspace",
   KeyEvent.KEYCODE_FORWARD_DEL to "Delete",
   KeyEvent.KEYCODE_MOVE_HOME to "Home",

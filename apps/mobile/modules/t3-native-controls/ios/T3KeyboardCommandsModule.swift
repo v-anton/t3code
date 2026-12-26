@@ -85,7 +85,7 @@ public final class T3KeyboardCommandsView: ExpoView {
        input.markedTextRange != nil {
       return false
     }
-    if [#selector(moveInQueue(_:)), #selector(sendInQueue), #selector(leaveTextField)].contains(action) {
+    if [#selector(openNeedsYou), #selector(moveInQueue(_:)), #selector(sendInQueue), #selector(leaveTextField)].contains(action) {
       let input = window?.t3FirstResponder as? UITextInput
       if isCovered || input?.markedTextRange != nil { return false }
       if action == #selector(moveInQueue(_:)) { return input == nil }
@@ -276,8 +276,7 @@ public final class T3KeyboardCommandsView: ExpoView {
 
   private func takeQueuePress(_ press: UIPress) -> Bool {
     guard enabledCommands.contains("needsYouKey"), !isCovered,
-      let key = press.key, let name = key.t3QueueKey,
-      key.modifierFlags.subtracting([.alphaShift, .numericPad]).isEmpty
+      let name = press.key?.t3QueueKey
     else { return false }
     let target = queueTarget
     if target == "text" || (target == "control" && name == "Enter") { return false }
@@ -324,8 +323,14 @@ private extension UIKey {
     .keyboardA: "a", .keyboardD: "d", .keyboardJ: "j", .keyboardK: "k",
   ]
 
-  /// The name of a key the queue takes as a press, as in `KeyboardEvent.key`.
+  /// The name of a key the queue takes as a press, as in `KeyboardEvent.key`. Shift only types a
+  /// digit, which some layouts need it for.
   var t3QueueKey: String? {
+    let held = modifierFlags.subtracting([.alphaShift, .numericPad])
+    if held == .shift {
+      return characters.count == 1 && "123456789".contains(characters) ? characters : nil
+    }
+    guard held.isEmpty else { return nil }
     switch keyCode {
     case .keyboardEscape: return "Escape"
     case .keyboardReturnOrEnter, .keypadEnter: return "Enter"
