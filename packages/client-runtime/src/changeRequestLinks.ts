@@ -44,10 +44,24 @@ export function findProjectOnChangeRequestHost<Project extends ChangeRequestProj
   );
 }
 
+/** The projects of every connected environment but the link's own, in the environments' order. */
+function projectsElsewhere<Project extends ChangeRequestProject>(
+  projects: ReadonlyArray<Project>,
+  environmentId: EnvironmentId | undefined,
+  connectedEnvironmentIds: ReadonlyArray<EnvironmentId>,
+): ReadonlyArray<Project> {
+  return connectedEnvironmentIds.flatMap((connectedId) =>
+    connectedId === environmentId
+      ? []
+      : projects.filter((project) => project.environmentId === connectedId),
+  );
+}
+
 /**
  * Where every client opens a change request link in the app, or null for the browser. A link
  * opened into a pull request view may borrow any project on its host, so a mirror's or a
- * sibling repository's link still opens in the app.
+ * sibling repository's link still opens in the app. Read it in `project.environmentId`, which
+ * is another connected environment when the link's own has no project for it.
  */
 export function resolveChangeRequestLinkTarget<Project extends ChangeRequestProject>({
   url,
@@ -56,6 +70,7 @@ export function resolveChangeRequestLinkTarget<Project extends ChangeRequestProj
   environmentId,
   projectId,
   primaryEnvironmentId,
+  connectedEnvironmentIds = [],
   lendHostProject,
 }: {
   url: string;
@@ -66,6 +81,8 @@ export function resolveChangeRequestLinkTarget<Project extends ChangeRequestProj
   /** The project the link came from, tried first. */
   projectId?: ProjectId | undefined;
   primaryEnvironmentId?: EnvironmentId | null | undefined;
+  /** Environments reachable now, tried once the link's own has no project for it. */
+  connectedEnvironmentIds?: ReadonlyArray<EnvironmentId> | undefined;
   lendHostProject: boolean;
 }): {
   readonly project: Project;
@@ -93,7 +110,12 @@ export function resolveChangeRequestLinkTarget<Project extends ChangeRequestProj
         // A folder of several repositories has no remote of its own; the server reads its
         // pull requests through its tracked folders.
         candidates.find((candidate) => candidate.id === projectId && !candidate.repositoryIdentity))
-      : undefined);
+      : undefined) ??
+    // Last, even for an exact match: a link its own environment opens keeps that account's access.
+    (lendHostProject ? findProjectOnChangeRequestHost : findProjectForChangeRequest)(
+      projectsElsewhere(projects, environmentId, connectedEnvironmentIds),
+      link,
+    );
   if (project === undefined || !configLoaded(project.environmentId)) return null;
   return {
     project,
@@ -109,6 +131,7 @@ export function resolvePullRequestPreviewTarget({
   pullRequestsEnabled,
   url,
   projectId,
+  connectedEnvironmentIds = [],
   lendHostProject = false,
 }: {
   environmentId: EnvironmentId | null;
@@ -116,6 +139,7 @@ export function resolvePullRequestPreviewTarget({
   pullRequestsEnabled: boolean;
   url: string;
   projectId?: ProjectId | undefined;
+  connectedEnvironmentIds?: ReadonlyArray<EnvironmentId> | undefined;
   lendHostProject?: boolean | undefined;
 }): { environmentId: EnvironmentId; input: PullRequestRef } | null {
   if (!pullRequestsEnabled || environmentId === null) return null;
@@ -124,14 +148,21 @@ export function resolvePullRequestPreviewTarget({
   const candidates = projects
     .filter((candidate) => candidate.environmentId === environmentId)
     .sort((left, right) => Number(right.id === projectId) - Number(left.id === projectId));
-  const ownProject = findProjectForChangeRequest(candidates, parsed);
-  const project =
-    ownProject ??
-    (lendHostProject ? findProjectOnChangeRequestHost(candidates, parsed) : undefined) ??
-    candidates.find((candidate) => candidate.id === projectId && !candidate.repositoryIdentity);
+  const hostProject = findProjectOnChangeRequestHost(candidates, parsed);
+  const folder = candidates.find(
+    (candidate) => candidate.id === projectId && !candidate.repositoryIdentity,
+  );
+  const ownProject = findProjectForChangeRequest(
+    // As on click, another environment is read only once the link's own cannot open it.
+    hostProject === undefined && folder === undefined
+      ? projectsElsewhere(projects, environmentId, connectedEnvironmentIds)
+      : candidates,
+    parsed,
+  );
+  const project = ownProject ?? (lendHostProject ? hostProject : undefined) ?? folder;
   if (project === undefined) return null;
   return {
-    environmentId,
+    environmentId: project.environmentId,
     input: {
       projectId: project.id,
       host: parsed.authority ?? parsed.host,

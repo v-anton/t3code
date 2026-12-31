@@ -94,7 +94,7 @@ interface ResolvedLink {
 
 /**
  * The pull request an input resolves to: its title, author and state once the host answers,
- * and the bare host/repo #N line while it loads or when this environment can't read it.
+ * and the bare host/repo #N line while it loads or when no connected environment can read it.
  */
 function LinkPullRequestPreview({
   environmentId,

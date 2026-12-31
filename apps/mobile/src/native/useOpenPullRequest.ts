@@ -9,6 +9,7 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { useProjects, useThreadShell } from "../state/entities";
 import { tryOpenWebLink } from "../lib/openExternalUrl";
 import { appAtomRegistry } from "../state/atom-registry";
+import { connectedEnvironmentIdsAtom } from "../state/presentation";
 import { environmentServerConfigsAtom } from "../state/server";
 import { issueTrackerEnvironment } from "../state/issueTrackers";
 import { composerPullRequests } from "../state/pull-requests";
@@ -44,8 +45,12 @@ export function useNavigateToPullRequest(options?: { readonly replace?: boolean 
     const isLatestPress = takeLatestPress();
     // Read at press time so a config push does not hand every link a new handler.
     const serverConfigs = appAtomRegistry.get(environmentServerConfigsAtom);
-    const destination = nativePullRequestDestination(url, context, projects, (environmentId) =>
-      serverConfigs.has(environmentId),
+    const destination = nativePullRequestDestination(
+      url,
+      context,
+      projects,
+      (environmentId) => serverConfigs.has(environmentId),
+      appAtomRegistry.get(connectedEnvironmentIdsAtom),
     );
     if (!destination) {
       // An issue link from the same text opens the issue; anything else leaves for the browser.

@@ -11,6 +11,7 @@ export function nativePullRequestDestination(
   context: { environmentId: string; projectId: string } | null,
   projects: ReadonlyArray<Pick<EnvironmentProject, "id" | "environmentId" | "repositoryIdentity">>,
   configLoaded: (environmentId: EnvironmentId) => boolean,
+  connectedEnvironmentIds: ReadonlyArray<EnvironmentId>,
 ) {
   if (!context) return null;
   const target = resolveChangeRequestLinkTarget({
@@ -19,11 +20,12 @@ export function nativePullRequestDestination(
     configLoaded,
     environmentId: EnvironmentId.make(context.environmentId),
     projectId: ProjectId.make(context.projectId),
+    connectedEnvironmentIds,
     lendHostProject: true,
   });
   if (target === null) return null;
   return {
-    environmentId: context.environmentId,
+    environmentId: String(target.project.environmentId),
     projectId: String(target.project.id),
     repository: target.repository,
     number: target.number,

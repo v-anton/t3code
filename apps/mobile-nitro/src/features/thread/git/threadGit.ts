@@ -1,5 +1,4 @@
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
-import { resolveChangeRequestLinkTarget } from "@t3tools/client-runtime/change-request-links";
 import { type AtomCommandResult, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   changeRequestTerminologyFor,
@@ -40,7 +39,7 @@ import {
   readEnvironmentScope,
   useEnvironmentScope,
 } from "../../../state/server.ts";
-import { workspaceConnections } from "../../../state/threadList.ts";
+import { connectedEnvironmentIdsAtom, workspaceConnections } from "../../../state/threadList.ts";
 import {
   environmentProjects,
   environmentThreadDetails,
@@ -50,6 +49,7 @@ import {
 } from "../../../state/threads.ts";
 import { vcsActionManager, vcsEnvironment } from "../../../state/vcs.ts";
 import { showAlert, showToast } from "../../../ui/uikit.ts";
+import { pullRequestLinkParams } from "../../pull-requests/pullRequestPresentation.ts";
 
 type Navigation = StackNavigationProp<DetailRoutes>;
 
@@ -453,28 +453,19 @@ export function openThreadPullRequest(
   target: Pick<ThreadGitTarget, "environmentId" | "projectId">,
   url: string,
 ) {
-  const projects = appAtomRegistry.get(environmentProjects.projectsAtom);
-  const link = resolveChangeRequestLinkTarget({
+  const params = pullRequestLinkParams(
     url,
-    projects,
-    configLoaded: (environmentId) =>
+    target,
+    appAtomRegistry.get(environmentProjects.projectsAtom),
+    (environmentId) =>
       appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId)) !== null,
-    environmentId: target.environmentId,
-    projectId: target.projectId as never,
-    lendHostProject: true,
-  });
-  if (link === null) {
+    appAtomRegistry.get(connectedEnvironmentIdsAtom),
+  );
+  if (params === null) {
     openUrl(url);
     return;
   }
-  navigation.push("PullRequest", {
-    environmentId: target.environmentId,
-    projectId: link.project.id,
-    repository: link.repository,
-    number: link.number,
-    title: `#${link.number}`,
-    ...(link.host === undefined ? {} : { host: link.host }),
-  });
+  navigation.push("PullRequest", params);
 }
 
 export function openExistingPullRequest(

@@ -29,7 +29,11 @@ import {
   withShownPullRequestStats,
 } from "./pullRequestList.ts";
 import type { PullRequestActionSubject } from "@t3tools/client-runtime/pull-request-actions";
-import { pullRequestReviewSummary, resolveMergeMethod } from "./pullRequestPresentation.ts";
+import {
+  pullRequestLinkParams,
+  pullRequestReviewSummary,
+  resolveMergeMethod,
+} from "./pullRequestPresentation.ts";
 
 const projectId = ProjectId.make("project");
 
@@ -311,6 +315,46 @@ const commit = (oid: string, committedDate: string) => ({
   oid,
   messageHeadline: oid,
   committedDate,
+});
+
+describe("pullRequestLinkParams", () => {
+  it("opens a link only another connected environment can read in that environment", () => {
+    const local = EnvironmentId.make("local");
+    const remote = EnvironmentId.make("remote");
+    const project = (id: string, environmentId: EnvironmentId, kind: string, key: string) => ({
+      id: ProjectId.make(id),
+      environmentId,
+      repositoryIdentity: {
+        canonicalKey: key,
+        provider: SourceControlProviderKind.make(kind),
+        locator: {
+          source: "git-remote" as const,
+          remoteName: "origin",
+          remoteUrl: `https://${key}`,
+        },
+      },
+    });
+    const open = (connected: ReadonlyArray<EnvironmentId>) =>
+      pullRequestLinkParams(
+        "https://forge.test/acme/app/pulls/7",
+        { environmentId: local, projectId: "own" },
+        [
+          project("own", local, "github", "github.com/acme/web"),
+          project("elsewhere", remote, "forgejo", "forge.test/acme/app"),
+        ],
+        () => true,
+        connected,
+      );
+    expect(open([local, remote])).toEqual({
+      environmentId: "remote",
+      projectId: "elsewhere",
+      host: "forge.test",
+      repository: "acme/app",
+      number: 7,
+      title: "#7",
+    });
+    expect(open([local])).toBeNull();
+  });
 });
 
 describe("pullRequestReviewSummary", () => {

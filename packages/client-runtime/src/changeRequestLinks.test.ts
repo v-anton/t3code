@@ -92,6 +92,51 @@ describe("resolveChangeRequestLinkTarget", () => {
       }),
     ).toBeNull();
   });
+
+  it("opens a link its own environment has no project for through another connected one", () => {
+    const forge = (id: string, environmentId: EnvironmentId, path: string) => ({
+      id: ProjectId.make(id),
+      environmentId,
+      repositoryIdentity: {
+        canonicalKey: `forge.test/${path}`,
+        provider: SourceControlProviderKind.make("forgejo"),
+        displayName: path,
+        locator: {
+          source: "git-remote",
+          remoteName: "origin",
+          remoteUrl: `https://forge.test/${path}`,
+        },
+      } satisfies RepositoryIdentity,
+    });
+    const exact = forge("exact", remote, "acme/app");
+    const sameHost = forge("same-host", remote, "acme/tools");
+    const ownSameHost = forge("own-same-host", local, "acme/docs");
+    const folder = { id: ProjectId.make("folder"), environmentId: local, repositoryIdentity: null };
+    const target = (
+      linkProjects: ReadonlyArray<typeof exact | typeof folder>,
+      options: { connected?: ReadonlyArray<EnvironmentId>; lendHostProject?: boolean } = {},
+    ) =>
+      resolveChangeRequestLinkTarget({
+        url: "https://forge.test/acme/app/pulls/7",
+        projects: linkProjects,
+        configLoaded: loaded,
+        environmentId: local,
+        projectId: folder.id,
+        connectedEnvironmentIds: options.connected ?? [local, remote],
+        lendHostProject: options.lendHostProject ?? true,
+      })?.project;
+
+    expect(target([sibling, sameHost, exact])).toBe(exact);
+    expect(target([sibling, sameHost])).toBe(sameHost);
+    expect(target([sibling, sameHost], { lendHostProject: false })).toBeUndefined();
+    // Whatever the link's own environment opened before still opens there.
+    expect(target([exact, ownSameHost])).toBe(ownSameHost);
+    expect(target([exact, folder])).toBe(folder);
+    // A project id from the link's environment says nothing about a project elsewhere.
+    expect(target([{ ...folder, environmentId: remote }])).toBeUndefined();
+    // Configs outlive the connection, so a loaded one does not make a machine readable.
+    expect(target([sibling, exact], { connected: [local] })).toBeUndefined();
+  });
 });
 
 describe("resolvePullRequestPreviewTarget", () => {
@@ -120,6 +165,37 @@ describe("resolvePullRequestPreviewTarget", () => {
       input: { projectId: project.id, host: "github.com", repository: "acme/web", number: 7 },
     });
     expect(target("https://github.com/acme/other/pull/7")).toBeNull();
+  });
+
+  it("previews through another connected environment only what a click opens there", () => {
+    const remote = EnvironmentId.make("env-2");
+    const elsewhere = { ...project, id: ProjectId.make("project-2"), environmentId: remote };
+    const sibling = {
+      ...project,
+      repositoryIdentity: {
+        ...project.repositoryIdentity,
+        canonicalKey: "github.com/acme/other",
+        displayName: "acme/other",
+      },
+    };
+    const target = (
+      projects: ReadonlyArray<typeof project>,
+      connectedEnvironmentIds: ReadonlyArray<EnvironmentId>,
+    ) =>
+      resolvePullRequestPreviewTarget({
+        environmentId,
+        projects,
+        pullRequestsEnabled: true,
+        url: "https://github.com/acme/web/pull/7",
+        connectedEnvironmentIds,
+      });
+    expect(target([elsewhere], [environmentId, remote])).toEqual({
+      environmentId: remote,
+      input: { projectId: elsewhere.id, host: "github.com", repository: "acme/web", number: 7 },
+    });
+    expect(target([elsewhere], [environmentId])).toBeNull();
+    // The click borrows the sibling here, so the card does not ask the other machine.
+    expect(target([sibling, elsewhere], [environmentId, remote])).toBeNull();
   });
 
   it("previews a pull request under the link's own multi-repo folder project, which has no remote", () => {

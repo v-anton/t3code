@@ -173,6 +173,7 @@ import {
 import { issueTrackerEnvironment } from "../state/issueTrackers";
 import { useEnvironmentQuery } from "../state/query";
 import { readThreadCheckpointSummaries, readThreadShell, useProjects } from "../state/entities";
+import { useConnectedEnvironmentIds } from "../state/environments";
 import { environmentServerConfigsAtom, serverEnvironment } from "../state/server";
 import { shellEnvironment } from "../state/shell";
 import { assetEnvironment } from "../state/assets";
@@ -944,6 +945,7 @@ function useChatMarkdownState(
         ? revealInFileExplorerLabelForKind(revealInFileManager, messages)
         : revealInFileExplorerLabelForOs(revealInFileManager, messages);
   const projects = useProjects();
+  const connectedEnvironmentIds = useConnectedEnvironmentIds();
   const issueProjects = projects.filter((project) => project.environmentId === environmentId);
   const resolvedStreamingBlocks =
     streamingBlocks !== undefined
@@ -1412,6 +1414,7 @@ function useChatMarkdownState(
     openMarkdownMedia,
     projectId,
     projects,
+    connectedEnvironmentIds,
     issueProjects,
     issueTrackers,
     linkedThreadPullRequestFor,
@@ -1651,6 +1654,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
       openExternalLinkInPreview,
       projectId,
       projects,
+      connectedEnvironmentIds,
       issueProjects,
       issueTrackers,
       linkedThreadPullRequestFor,
@@ -1761,6 +1765,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
             pullRequestsEnabled,
             url: pullRequestCandidateUrl,
             projectId: resolvedProjectId,
+            connectedEnvironmentIds,
             lendHostProject: confirmBeforeOpen,
           })
         : null;

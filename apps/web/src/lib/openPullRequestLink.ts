@@ -30,7 +30,8 @@ import {
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readProject, readProjects, readThreadShell, useProjects } from "../state/entities";
 import { environmentServerConfigsAtom, serverEnvironment } from "../state/server";
-import { usePrimaryEnvironmentId } from "../state/environments";
+import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "../state/environments";
+import { environmentSummaries } from "../state/presentation";
 import { reviewEnvironment } from "../state/review";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
 
@@ -40,6 +41,7 @@ export function usePullRequestPreviewTarget(
   projectId: ProjectId | undefined,
 ) {
   const projects = useProjects();
+  const connectedEnvironmentIds = useConnectedEnvironmentIds();
   const pullRequestsEnabled = useAtomValue(
     serverEnvironment.configValueAtom(environmentId),
     (config) => config !== null,
@@ -50,6 +52,7 @@ export function usePullRequestPreviewTarget(
     pullRequestsEnabled,
     url,
     projectId,
+    connectedEnvironmentIds,
   });
 }
 
@@ -72,6 +75,7 @@ export function pullRequestLinkPanelTarget(input: {
     environmentId: input.environmentId,
     projectId: input.projectId,
     primaryEnvironmentId: input.primaryEnvironmentId,
+    connectedEnvironmentIds: appAtomRegistry.get(environmentSummaries.connectedEnvironmentIdsAtom),
     lendHostProject: input.lendHostProject,
   });
 }

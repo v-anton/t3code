@@ -10,6 +10,7 @@ const state = vi.hoisted(() => ({
   preview: vi.fn(),
   openLink: vi.fn(),
   projects: undefined as ReadonlyArray<unknown> | undefined,
+  connected: [] as ReadonlyArray<string>,
   threadShells: undefined as
     | Readonly<Record<string, { projectId: string; worktreePath: string | null }>>
     | undefined,
@@ -32,7 +33,23 @@ vi.mock("../state/server", async (original) => {
   const { Atom } = await import("effect/reactivity");
   return {
     ...(await original<typeof import("../state/server")>()),
-    environmentServerConfigsAtom: Atom.make(new Map([["local", {}]])),
+    environmentServerConfigsAtom: Atom.make(
+      new Map([
+        ["local", {}],
+        ["remote", {}],
+      ]),
+    ),
+  };
+});
+vi.mock("../state/presentation", async (original) => {
+  const { Atom } = await import("effect/reactivity");
+  const actual = await original<typeof import("../state/presentation")>();
+  return {
+    ...actual,
+    environmentSummaries: {
+      ...actual.environmentSummaries,
+      connectedEnvironmentIdsAtom: Atom.make(() => state.connected),
+    },
   };
 });
 
@@ -89,6 +106,7 @@ function ThreadPullRequestLink() {
 
 function setup() {
   state.projects = undefined;
+  state.connected = ["local"];
   state.threadShells = undefined;
   state.preview.mockReset().mockResolvedValue(AsyncResult.success({ sources: [] }));
   state.openLink.mockReset().mockResolvedValue(undefined);
@@ -160,4 +178,37 @@ it("opens a thread's pull request beside it when its project is a folder with no
     surfaces: [{ kind: "pull-request", projectId: "project", number: 86 }],
   });
   expect(state.openLink).not.toHaveBeenCalled();
+});
+
+it("opens a pull request only another connected environment can read in that environment", async () => {
+  setup();
+  state.projects = [
+    {
+      ...project,
+      repositoryIdentity: {
+        provider: "forgejo",
+        canonicalKey: "forge.test/acme/app",
+        displayName: "acme/app",
+        locator: {
+          source: "git-remote",
+          remoteName: "origin",
+          remoteUrl: "https://forge.test/acme/app.git",
+        },
+      },
+    },
+    { ...project, id: "elsewhere", environmentId: EnvironmentId.make("remote") },
+  ];
+  state.connected = ["local", "remote"];
+  await using screen = await render(
+    <AppAtomRegistryProvider>
+      <ThreadPullRequestLink />
+    </AppAtomRegistryProvider>,
+  );
+  await screen.getByRole("link", { name: "Pull request" }).click();
+  expect(useRightPanelStore.getState().byThreadKey[scopedThreadKey(threadRef)]).toMatchObject({
+    isOpen: true,
+    surfaces: [
+      { kind: "pull-request", environmentId: "remote", projectId: "elsewhere", number: 86 },
+    ],
+  });
 });

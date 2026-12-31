@@ -1,8 +1,11 @@
+import { resolveChangeRequestLinkTarget } from "@t3tools/client-runtime/change-request-links";
 import { pullRequestReviewerEntries } from "@t3tools/client-runtime/pull-request-reviewers";
 import {
   allowedPullRequestMergeMethods,
   type PullRequestActionSubject,
 } from "@t3tools/client-runtime/pull-request-actions";
+import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
+import { type EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type {
   PullRequestActivity,
   PullRequestCheck,
@@ -13,7 +16,36 @@ import type {
 import { msg, plural, part, select } from "gt-i18n";
 
 import type { MessageResolver } from "../../i18n/messages.ts";
+import type { DetailRoutes } from "../../routes.ts";
 import type { Theme } from "../../ui/theme.ts";
+
+/** apps/mobile's `nativePullRequestDestination`: a thread link's PR screen, or null for Safari. */
+export function pullRequestLinkParams(
+  url: string,
+  context: { readonly environmentId: EnvironmentId; readonly projectId: string },
+  projects: ReadonlyArray<Pick<EnvironmentProject, "id" | "environmentId" | "repositoryIdentity">>,
+  configLoaded: (environmentId: EnvironmentId) => boolean,
+  connectedEnvironmentIds: ReadonlyArray<EnvironmentId>,
+): DetailRoutes["PullRequest"] | null {
+  const link = resolveChangeRequestLinkTarget({
+    url,
+    projects,
+    configLoaded,
+    environmentId: context.environmentId,
+    projectId: ProjectId.make(context.projectId),
+    connectedEnvironmentIds,
+    lendHostProject: true,
+  });
+  if (link === null) return null;
+  return {
+    environmentId: link.project.environmentId,
+    projectId: link.project.id,
+    repository: link.repository,
+    number: link.number,
+    title: `#${link.number}`,
+    ...(link.host === undefined ? {} : { host: link.host }),
+  };
+}
 
 /** Select key for `{term, select, mr {…} cr {…} other {…}}` messages; takes the host's noun. */
 export function changeRequestTermKind(term: string): "pr" | "mr" | "cr" {

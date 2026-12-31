@@ -24,8 +24,15 @@ const nativePullRequestDestination = (
   url: string,
   linkContext: typeof context | null,
   linkProjects: typeof projects,
-  configLoaded: Parameters<typeof destination>[3] = () => true,
-) => destination(url, linkContext, linkProjects, configLoaded);
+  connected: ReadonlyArray<string> = ["remote"],
+) =>
+  destination(
+    url,
+    linkContext,
+    linkProjects,
+    () => true,
+    connected.map((id) => EnvironmentId.make(id)),
+  );
 
 describe("native PR entry points", () => {
   it("keeps a thread link in its own environment and handles renamed host path shapes", () => {
@@ -53,6 +60,22 @@ describe("native PR entry points", () => {
       nativePullRequestDestination("http://forgejo.test:3000/org/repo/pulls/3", context, projects)
         ?.host,
     ).toBe("forgejo.test:3000");
+  });
+
+  it("opens a link only another connected environment can read in that environment", () => {
+    const other = projects.map((entry) => ({
+      ...entry,
+      environmentId: EnvironmentId.make(entry.id === "forgejo" ? "other" : "remote"),
+    }));
+    const url = "http://forgejo.test:3000/org/repo/pulls/3";
+    expect(nativePullRequestDestination(url, context, other, ["remote", "other"])).toEqual({
+      environmentId: "other",
+      projectId: "forgejo",
+      host: "forgejo.test:3000",
+      repository: "org/repo",
+      number: 3,
+    });
+    expect(nativePullRequestDestination(url, context, other)).toBeNull();
   });
 
   it("leaves issues, unknown sites, and unscoped links to the external opener", () => {
